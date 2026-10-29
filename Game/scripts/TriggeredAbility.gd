@@ -46,6 +46,7 @@ enum GameEventType {
 	BEFORE_STRIKE,        # Before any strikes at a location
 	ON_REST,              # A creature rests in its location's camp
 	CARD_HEALED,          # A creature has damage removed by a healing effect
+	COUNTDOWN_REACHED_ZERO,  # A card's Countdown charge counter reached zero (fires before it's sacrificed)
 }
 
 enum TriggerCondition {
@@ -78,6 +79,7 @@ const EVENT_TO_SIGNAL = {
 	GameEventType.ON_REST: "card_rested",
 	GameEventType.BEFORE_STRIKE: "before_strike",
 	GameEventType.CARD_HEALED: "card_healed",
+	GameEventType.COUNTDOWN_REACHED_ZERO: "countdown_reached_zero",
 }
 
 var game_event_trigger: GameEventType
@@ -296,6 +298,8 @@ static func event_to_string(event: GameEventType) -> String:
 			return "BeforeStrike"
 		GameEventType.CARD_HEALED:
 			return "CardHealed"
+		GameEventType.COUNTDOWN_REACHED_ZERO:
+			return "CountdownReachedZero"
 	return "Unknown"
 
 static func string_to_event(event_str: String) -> GameEventType:
@@ -327,4 +331,6 @@ static func string_to_event(event_str: String) -> GameEventType:
 			return GameEventType.BEFORE_STRIKE
 		"CardHealed":
 			return GameEventType.CARD_HEALED
+		"CountdownReachedZero":
+			return GameEventType.COUNTDOWN_REACHED_ZERO
 	return GameEventType.CARD_ENTERED_PLAY  # Default
