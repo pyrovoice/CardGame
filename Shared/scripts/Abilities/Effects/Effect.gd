@@ -2,10 +2,19 @@ extends RefCounted
 class_name Effect
 
 ## Base class for all ability effects
-## Each effect type should extend this and implement execute()
+## Effects construct event data; the shared resolver and rules perform state changes.
+
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+var _event_creation_failed: bool = false
+var _event_creation_declined: bool = false
+var event_owner: GameEventScript.Owner
+var event_type: EffectType.Type
+
+func _init(type: EffectType.Type = EffectType.Type.NONE) -> void:
+	event_type = type
 
 # ─── Parsed Parameters (Instance Variables) ──────────────────────────────────
-# These are set by _parse_parameters() before execute() runs.
+# These are set by _parse_parameters() before create_events() runs.
 # Child classes can directly use these instead of parsing parameters dict.
 
 ## Common zone parameters
@@ -68,39 +77,20 @@ var only_same_location: bool
 var alternative_resolve_effect_type: String
 var alternative_resolve_parameters: Dictionary
 
-## Execute the effect and return the cards it acted on.
-## Return an empty array to signal the effect was suppressed (player skipped, condition not met,
-## not enough resources, etc.) — the sub-ability chain will NOT fire in that case.
-## Return a non-empty array for success; those cards become the new remembered set.
-## For effects that don't act on specific cards (e.g. AddGold, Draw), return [source_card_data]
-## as a "ran successfully" sentinel so the sub-ability still fires.
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
-	push_error("Effect.execute() must be implemented by subclass")
-	return []
+## Construct events without applying them. The parent resolves them in order.
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+	if event_type == EffectType.Type.NONE:
+		_event_creation_failed = true
+		push_error("Effect: specify an event type or implement create_events()")
+		return []
+	return [GameEventScript.new(event_type, parameters, source_card_data)]
 
-## Resolve the full effect lifecycle: parse → declare selections → execute → remember → sub-ability.
-## Called by EffectFactory instead of execute() directly.
-func resolve(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> void:
-	# Always parse parameters fresh for each resolution (effects can be reused)
-	_parse_parameters(parameters, source_card_data, game_context)
-	
-	# Check if the effect can execute (valid targets, conditions met)
-	if not can_execute(parameters, source_card_data, game_context):
-		var effect_script = get_script()
-		var effect_name = effect_script.resource_path.get_file().get_basename() if effect_script else "UnknownEffect"
-		print("🚫 [EFFECT] ", effect_name, " cannot execute - skipping effect and sub-ability")
-		return
-	
-	# Fulfil any declared selections before execute() so effects need not call game_context for UI
-	var requests: Array = declare_selections(parameters, source_card_data, game_context)
-	for request: SelectionRequest in requests:
-		SelectionRequest.current = request
-		request.with_casting_card(source_card_data).with_context("selection_for_" + get_class())
-		var selected = await game_context.start_card_selection()
-		parameters[request.result_key] = selected  # null = cancelled, [] = confirmed-empty
+## Resolve the full effect lifecycle: parse, select, create events, resolve, remember, follow up.
+func resolve(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
+	return await game_context.resolve_effect(self, parameters, source_card_data)
 
-	Effect.remembered_cards = await execute(parameters, source_card_data, game_context)
-	await _run_sub_ability(parameters, source_card_data, game_context)
+func _resolve(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
+	return await InstructionSequence.run(self, parameters, source_card_data, game_context)
 
 ## Validate that required parameters are present
 ## @param parameters: Dictionary - Effect parameters to validate
@@ -109,12 +99,11 @@ func validate_parameters(parameters: Dictionary) -> bool:
 	# Base implementation - override in subclasses for specific validation
 	return true
 
-## Declare player-selections this effect needs resolved before execute() is called.
+## Declare player-selections this effect needs resolved before create_events() is called.
 ## Override when the effect needs a player choice upfront.
 ## run() fulfils each SelectionRequest via game_context.start_card_selection() and
 ## injects the result into parameters[request.result_key] before calling execute().
-## Default: no selections needed (effects may still call game_context directly inside
-## execute(), but that is discouraged — declare_selections is the preferred path).
+## Default: no selections needed.
 func declare_selections(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array:
 	return []
 
@@ -125,22 +114,26 @@ func get_description(parameters: Dictionary) -> String:
 	return "Generic effect"
 
 ## Parse all parameters from the dictionary into instance variables.
-## Called by run() before execute(). Sets defaults for any missing parameters.
+## Called by resolve() before create_events(). Sets defaults for missing parameters.
 ## Child classes should NOT override this - all parsing is centralized here.
 func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> void:
 	# Zone parameters
+	event_owner = GameEventScript.infer_owner(parameters, source_card_data)
+	if event_owner != GameEventScript.Owner.UNASSIGNED:
+		parameters["eventOwner"] = event_owner
+	var player_perspective: bool = event_owner != GameEventScript.Owner.OPPONENT
 	var destination_str: String = parameters.get("Destination", "Battlefield")
-	dest_zone = parse_destination(destination_str, source_card_data.playerControlled)
-	print("🔍 [PARSE] Destination '", destination_str, "' for ", "player" if source_card_data.playerControlled else "opponent", "-controlled card → zone ", dest_zone, " (", GameZone.e.keys()[dest_zone] if dest_zone < GameZone.e.size() else "INVALID", ")")
+	dest_zone = parse_destination(destination_str, player_perspective)
+	print("🔍 [PARSE] Destination '", destination_str, "' for ", "player" if player_perspective else "opponent", "-controlled card → zone ", dest_zone, " (", GameZone.e.keys()[dest_zone] if dest_zone < GameZone.e.size() else "INVALID", ")")
 	
 	var origin_str: String = parameters.get("Origin", "Graveyard.Player")
-	origin_zone = parse_destination(origin_str, source_card_data.playerControlled)
-	print("🔍 [PARSE] Origin '", origin_str, "' for ", "player" if source_card_data.playerControlled else "opponent", "-controlled card → zone ", origin_zone, " (", GameZone.e.keys()[origin_zone] if origin_zone < GameZone.e.size() else "INVALID", ")")
+	origin_zone = parse_destination(origin_str, player_perspective)
+	print("🔍 [PARSE] Origin '", origin_str, "' for ", "player" if player_perspective else "opponent", "-controlled card → zone ", origin_zone, " (", GameZone.e.keys()[origin_zone] if origin_zone < GameZone.e.size() else "INVALID", ")")
 	
 	# Quantity parameters (handle various names)
-	num_cards = resolve_numeric(parameters.get("NumCard", parameters.get("Num", parameters.get("tokens_to_create", 1))))
-	amount = resolve_numeric(parameters.get("Amount", parameters.get("NumCards", 1)))
-	num_damage = resolve_numeric(parameters.get("NumDamage", 0))
+	num_cards = resolve_numeric(parameters.get("NumCard", parameters.get("Num", parameters.get("tokens_to_create", 1))), ResolutionContext.from_parameters(parameters))
+	amount = resolve_numeric(parameters.get("Amount", parameters.get("NumCards", 1)), ResolutionContext.from_parameters(parameters))
+	num_damage = resolve_numeric(parameters.get("NumDamage", 0), ResolutionContext.from_parameters(parameters))
 	
 	# Selection parameters
 	choice_type = parameters.get("Choice", "Random")
@@ -164,7 +157,7 @@ func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_
 	target = parameters.get("Target", "")
 	
 	# Modification
-	power_bonus = resolve_numeric(parameters.get("PowerBonus", 0))
+	power_bonus = resolve_numeric(parameters.get("PowerBonus", 0), ResolutionContext.from_parameters(parameters))
 	types = parameters.get("Types", "")
 	keyword = parameters.get("KW", "")
 	
@@ -210,14 +203,13 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	# Parse parameters to access instance variables for checking
 	_parse_parameters(parameters, source_card_data, game_context)
 	
-	# If targets are pre-selected (e.g., via spell targeting), bypass zone/validation checks
-	if not targets.is_empty():
-		return true
-	
 	# Check mandatory Condition$ if specified (use parsed instance variable)
 	if not condition.is_empty() and not game_context.check_effect_condition(condition, source_card_data):
 		print("🚫 [CAN_EXECUTE] Condition failed: ", condition)
 		return false
+
+	if not targets.is_empty():
+		return true
 
 	# If the effect specified ValidTargets, require that targets were actually resolved
 	if parameters.has("ValidTargets"):
@@ -231,51 +223,76 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 
 # ─── Sub-Ability + Remembered Cards ──────────────────────────────────────────
 
-## Cards affected by the last resolved effect.
-## Overwritten automatically by each effect after it acts on its targets.
-## Sub-abilities reference this set via Affected$ Card.Remembered.
-static var remembered_cards: Array[CardData] = []
-
-## Overwrite the remembered set with the given cards.
-static func remember(cards: Array[CardData]) -> void:
-	remembered_cards = cards
-
 ## Resolve Card.Remembered or Card.InFrontOfMe to their affected cards.
 ## Otherwise returns an empty array — caller should fall through to its own targeting.
 static func resolve_affected(parameters: Dictionary, source_card_data: CardData = null, game_context: Game = null) -> Array[CardData]:
 	if parameters.get("Affected", "") == "Card.Remembered":
-		return remembered_cards
+		return ResolutionContext.from_parameters(parameters).remembered_cards
 	if parameters.get("Affected", "") == "Card.InFrontOfMe" and source_card_data and game_context:
 		return game_context.get_creatures_in_front(source_card_data)
 	return []
 
-## Execute the sub-ability chain embedded in parameters, if one was defined (SubAbility$).
-## CardLoader pre-resolves the SVar name into subAbility_effect_type + subAbility_parameters
-## at load time. Call this at the end of execute() — or inside a success branch for
-## conditional sub-abilities (e.g. only when a cost is paid).
-func _run_sub_ability(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> void:
+func prepare_continuation(parameters: Dictionary, previous_result: Dictionary) -> Dictionary:
 	var sub_type_str: String = parameters.get("subAbility_effect_type", "")
 	if sub_type_str.is_empty():
-		return
+		return {}
 	var sub_type = EffectType.string_to_type(sub_type_str)
-	var sub_params: Dictionary = parameters.get("subAbility_parameters", {})
-	await EffectFactory.execute_effect(sub_type, sub_params, source_card_data, game_context)
+	var sub_params: Dictionary = parameters.get("subAbility_parameters", {}).duplicate()
+	var mode: String = parameters.get("subAbility_mode", "always")
+	if mode == "always" and (self is DraftEffect or self is RecycleEffect):
+		mode = "if_success"
+	if mode in ["if_success", "when_success"] and not previous_result["success"]:
+		return {}
+	if mode == "if_failure" and previous_result["success"]:
+		return {}
+	sub_params["PreviousResult"] = previous_result
+	if parameters.has("eventOwner"):
+		sub_params["eventOwner"] = parameters["eventOwner"]
+	if parameters.has("eventOwnerRole"):
+		sub_params["eventOwnerRole"] = parameters["eventOwnerRole"]
+	if parameters.has("EventContext"):
+		sub_params["EventContext"] = parameters["EventContext"].duplicate(true)
+	if parameters.has("TriggeredCardData"):
+		sub_params["TriggeredCardData"] = parameters["TriggeredCardData"]
+	if parameters.has("ReplacedCard"):
+		sub_params["ReplacedCard"] = parameters["ReplacedCard"]
+	return {"effect_type": sub_type, "parameters": sub_params, "queued": mode == "when_success"}
+
+static func _resolve_previous_values(parameters: Dictionary) -> void:
+	for key: String in ["Amount", "NumDamage", "NumCard", "Num", "NumCards", "PowerBonus"]:
+		if not parameters.has(key) or not parameters[key] is String:
+			continue
+		var expression: String = parameters[key]
+		if expression not in ["PreviousResult.Damage", "PreviousResult.LastAmount"]:
+			continue
+		if not parameters.has("PreviousResult"):
+			push_error("Effect: " + expression + " requires a previous result")
+			continue
+		var records: Array = parameters["PreviousResult"].get("events", [])
+		var value: int = 0
+		if expression == "PreviousResult.Damage":
+			for record: Dictionary in records:
+				if record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+					value += record.get("data", {}).get("amount", 0)
+		elif not records.is_empty():
+			value = records.back().get("data", {}).get("amount", 0)
+		parameters[key] = value
 
 ## Resolve a parameter value that may be a literal int or a runtime formula string.
-## Formulas are evaluated against Effect.remembered_cards at execution time.
+## Formulas are evaluated against the explicit resolution context at execution time.
 ##
 ## Supported formulas:
 ##   "Card.Remembered.Power"  → power of the first remembered card (0 if none)
 ##
 ## Example card text:  NumDmg$ Card.Remembered.Power
-static func resolve_numeric(value) -> int:
+static func resolve_numeric(value, context: ResolutionContext = null) -> int:
 	if value is int:
 		return value
 	if value is String:
 		match value:
 			"Card.Remembered.Power":
-				if not remembered_cards.is_empty():
-					return remembered_cards[0].power
+				if context and not context.remembered_cards.is_empty():
+					return context.remembered_cards[0].power
 				return 0
 		# Fall back to plain integer parse
 		if value.is_valid_int():
@@ -373,6 +390,7 @@ func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int,
 				.with_context(selection_context)\
 				.with_casting_card(source_card_data)
 		var result = await game_context.start_card_selection()
+		_event_creation_declined = result == null
 		# null = cancelled; treat as empty (no cards selected)
 		selected_cards.assign(result if result != null else [])
 	else:

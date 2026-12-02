@@ -6,7 +6,7 @@ class_name DraftEffect
 ##   Archetype$           — pool to draft from (e.g. "Punglynd")
 ##   Mandatory$           — false = show Skip button (default: true)
 ##   AlternativeResolve$  — SVar to run when pool is empty (can_execute=false)
-##                          Also executed inline when the player skips (Mandatory$ false)
+##                          Also executed by the sequencer when the player skips (Mandatory$ false)
 ##   SubAbility$          — SVar to run after a successful draft (the drafted card is remembered)
 
 func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
@@ -17,7 +17,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	# Draft-specific check: pool must not be empty
 	return not _get_draft_pool(parameters).is_empty()
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
 	# mandatory, archetype, and alternative_resolve are already parsed by _parse_parameters()
 	var pool = _get_draft_pool(parameters)
 
@@ -39,19 +39,16 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 	var chosen_index: int = await picker.choice_made
 
 	if chosen_index == -1:
-		# Player skipped — execute inline fallback if one is defined
-		if not alternative_resolve_effect_type.is_empty():
-			var fallback_type = EffectType.string_to_type(alternative_resolve_effect_type)
-			await EffectFactory.execute_effect(fallback_type, alternative_resolve_parameters, source_card_data, game_context)
+		_event_creation_declined = true
 		return []  # Skipped — sub-ability will not fire
 
-	# Create the chosen card template as a real card in the player's hand
-	var new_card = game_context.createCardData(choices[chosen_index], GameZone.e.HAND_PLAYER, source_card_data.playerOwned)
-
-	# Track for effects that reference "LastDrafted" (e.g. ReduceCost)
-	game_context.last_drafted_card = new_card
-
-	return [new_card]  # Non-empty — sub-ability fires with the drafted card as remembered
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["CardPool"] = [choices[chosen_index]]
+	event_params["NumCard"] = 1
+	event_params["DestinationZone"] = GameZone.e.HAND_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.HAND_COMMANDER
+	event_params["OwnerHand"] = true
+	event_params["OwnerDestinationZone"] = event_params["DestinationZone"]
+	return [GameEventScript.new(EffectType.Type.DRAFT, event_params, source_card_data)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Archetype")

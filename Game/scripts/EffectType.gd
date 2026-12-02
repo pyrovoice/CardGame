@@ -51,7 +51,8 @@ enum Type {
 	SHUFFLE,  # Shuffle deck
 	WEAKEN,  # Reduce a creature's power
 	HEAL,  # Heal damage off a resting creature
-	NONE
+	NONE,
+	REST
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -61,6 +62,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "DealDamage"
 		Type.HEAL:
 			return "Heal"
+		Type.REST:
+			return "Rest"
 		Type.PUMP:
 			return "Pump"
 		Type.DRAW:
@@ -128,6 +131,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.DEAL_DAMAGE
 		"Heal":
 			return Type.HEAL
+		"Rest":
+			return Type.REST
 		"Pump":
 			return Type.PUMP
 		"Draw":

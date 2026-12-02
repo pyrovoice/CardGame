@@ -6,22 +6,21 @@ class_name RelicDurabilityEffect
 ## This effect is attached as a universal BEGINNING_OF_TURN trigger on every card,
 ## but only fires when the card currently has the Relic type.
 
-func execute(_parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
 	# Re-check type at resolution time: the card may have lost the Relic type between
 	# trigger and resolution (e.g., another effect removed the type this same turn).
+	if not source_card_data:
+		push_error("RelicDurabilityEffect: an original source is required")
+		return []
 	if not source_card_data.hasType(CardData.CardType.RELIC):
 		print("⚠️ [RELIC] ", source_card_data.cardName, " is not a Relic at resolution time")
 		return []
 	
-	print("⏬ [RELIC] ", source_card_data.cardName, " durability: ", source_card_data.durability, " → ", source_card_data.durability - 1)
-	source_card_data.durability -= 1
-	
-	if source_card_data.durability <= 0:
-		print("💥 [RELIC] ", source_card_data.cardName, " durability depleted — sacrificing")
-		var sacrifice = SacrificeEffect.new()
-		await sacrifice.resolve({"Defined": "Self"}, source_card_data, game_context)
-
-	return []
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["Amount"] = 1
+	event_params["Targets"] = [source_card_data]
+	var event = GameEventScript.new(EffectType.Type.RELIC_DURABILITY_TICK, event_params, source_card_data)
+	return [event]
 
 func validate_parameters(_parameters: Dictionary) -> bool:
 	return true

@@ -23,7 +23,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	if not mandatory:
 		print("🔍 [RECYCLE CAN_EXECUTE] Optional recycle, returning true")
 		return true  # Optional recycle can always start — player decides at runtime
-	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if source_card_data.playerControlled else GameZone.e.GRAVEYARD_OPPONENT
+	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
 	var graveyard_size = game_context.game_data.get_cards_in_zone(graveyard_zone).size()
 	var result = graveyard_size >= num_cards
 	print("🔍 [RECYCLE CAN_EXECUTE] Mandatory recycle: graveyard_size=", graveyard_size, ", num_cards=", num_cards, ", result=", result)
@@ -41,9 +41,9 @@ func declare_selections(parameters: Dictionary, _source_card_data: CardData, _ga
 			.with_result_key("RecycleChoice")
 	]
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
 	# mandatory and num_cards are already parsed by _parse_parameters()
-	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if source_card_data.playerControlled else GameZone.e.GRAVEYARD_OPPONENT
+	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
 
 	var graveyard_cards = game_context.game_data.get_cards_in_zone(graveyard_zone)
 
@@ -67,12 +67,17 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 	cards_copy.shuffle()
 	var to_exile = cards_copy.slice(0, num_cards)
 
-	for card in to_exile:
-		print("♻️ [RECYCLE] Exiling ", card.cardName, " from graveyard")
-		await game_context.execute_move_card(card, GameZone.e.RECYCLE_ZONE, graveyard_zone)
-
-	print("♻️ [RECYCLE] Successfully recycled ", to_exile.size(), " card(s)")
-	return to_exile  # Non-empty — sub-ability fires
+	var events: Array[GameEventScript] = []
+	for card: CardData in to_exile:
+		var event_params: Dictionary = parameters.duplicate()
+		event_params["Targets"] = [card]
+		event_params["OriginZone"] = graveyard_zone
+		event_params["DestinationZone"] = GameZone.e.RECYCLE_ZONE
+		event_params["Cause"] = "Recycle"
+		event_params["dying_card"] = card
+		event_params["from_zone"] = graveyard_zone
+		events.append(GameEventScript.new(EffectType.Type.MOVE_CARD, event_params, source_card_data))
+	return events
 
 func validate_parameters(_parameters: Dictionary) -> bool:
 	return true

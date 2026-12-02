@@ -88,6 +88,11 @@ var trigger_conditions: Dictionary = {}  # Conditions that must be met (ValidCar
 var one_shot: bool = false  # If true, ability auto-removes after triggering once
 var cleanup_at_end_of_turn: bool = false  # If true, ability is removed at end of turn regardless
 
+func _event_callback() -> Callable:
+	if game_event_trigger in [GameEventType.CARD_DRAWN, GameEventType.CARD_HEALED, GameEventType.DAMAGE_DEALT]:
+		return _on_contextual_event
+	return _on_game_event
+
 func _init(p_owner: CardData, p_trigger: GameEventType, p_effect: EffectType.Type, game: Node = null):
 	super(p_owner)
 	game_event_trigger = p_trigger
@@ -119,8 +124,9 @@ func register_to_game(game: Node):
 		return
 	
 	# Connect to the signal
-	if not game.is_connected(signal_name, _on_game_event):
-		game.connect(signal_name, _on_game_event)
+	var callback: Callable = _event_callback()
+	if not game.is_connected(signal_name, callback):
+		game.connect(signal_name, callback)
 	
 	if refreshes_on_turn_start and not game.is_connected("between_turns", _on_refresh_signal):
 		game.connect("between_turns", _on_refresh_signal)
@@ -128,8 +134,9 @@ func register_to_game(game: Node):
 func unregister_from_game(game: Node):
 	"""Disconnect from game signal (called when card leaves play or is destroyed)"""
 	var signal_name = EVENT_TO_SIGNAL.get(game_event_trigger, "")
-	if not signal_name.is_empty() and game.has_signal(signal_name) and game.is_connected(signal_name, _on_game_event):
-		game.disconnect(signal_name, _on_game_event)
+	var callback: Callable = _event_callback()
+	if not signal_name.is_empty() and game.has_signal(signal_name) and game.is_connected(signal_name, callback):
+		game.disconnect(signal_name, callback)
 	
 	if game.is_connected("between_turns", _on_refresh_signal):
 		game.disconnect("between_turns", _on_refresh_signal)
@@ -139,12 +146,23 @@ func unregister_from_game(game: Node):
 func _on_refresh_signal() -> void:
 	refresh()
 
+func _on_contextual_event(event_card_data: CardData, event_details: Dictionary) -> void:
+	_queue_game_event(event_card_data, null, null, event_details)
+
 func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone = null):
 	"""Called when the relevant game event fires
 	
 	Note: Some signals emit additional parameters (e.g., card_changed_zones emits from_zone and to_zone).
 	These are used for Origin$ and Destination$ condition checking.
 	"""
+	var event_details: Dictionary = {}
+	if from_zone != null:
+		event_details["origin_zone"] = from_zone
+	if to_zone != null:
+		event_details["destination_zone"] = to_zone
+	_queue_game_event(event_card_data, from_zone, to_zone, event_details)
+
+func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_details: Dictionary) -> void:
 	var owner = get_owner()
 	if not owner:
 		return  # Owner was destroyed
@@ -165,7 +183,9 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 	print("⚡ [TRIGGER] ", owner.cardName, " ability triggered: ", ability_desc)
 	
 	# Package the event context
-	var event_context = {}
+	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
+	event_context["EventContext"]["event_type"] = game_event_trigger
+	event_context["EventContext"]["affected_card"] = event_card_data
 	if event_card_data:
 		event_context["TriggeredCardData"] = event_card_data
 	

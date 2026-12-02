@@ -38,7 +38,8 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 	# Execute payment: sacrifice cards
 	for sacrifice_card_data in payment_info.cards_to_sacrifice:
 		var dest_zone = GameZone.e.GRAVEYARD_PLAYER if sacrifice_card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
-		await game_context.execute_move_card(sacrifice_card_data, dest_zone)
+		# Starting the payment event pays the cost even if a replacement prevents the move.
+		await game_context.execute_move_card(sacrifice_card_data, dest_zone, GameZone.e.UNKNOWN, -1, "Sacrifice", source_card_data)
 	
 	# Execute payment: tap card if needed
 	if payment_info.card_to_tap:
@@ -48,13 +49,10 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 	await executeAbilityEffect(source_card_data, activated_ability, game_context)
 	activated_ability.mark_exhausted()
 	
-	# Resolve state-based actions after ability execution
-	game_context.resolveStateBasedAction()
-	
 	print("✅ [ACTIVATED] Completed ability activation")
 	return true
 
-func executeAbilityEffect(source_card_data: CardData, ability, game_context: Game):
+func executeAbilityEffect(source_card_data: CardData, ability, game_context: Game, event_context: Dictionary = {}):
 	"""
 	Unified method to execute ability effects - used for triggered and activated abilities.
 	After an ability is triggered or activated, this handles the actual effect execution.
@@ -101,6 +99,7 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 	
 	# Resolve targets at the ability level (before effect execution)
 	var resolved_parameters = effect_parameters.duplicate()
+	resolved_parameters.merge(event_context, true)
 
 	# Merge target conditions generically; effect classes decide how to resolve targets.
 	for condition_key in target_conditions.keys():
@@ -126,6 +125,8 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 
 	if requires_targets and (not resolved_parameters.has("Targets") or resolved_parameters.get("Targets", []).is_empty()):
 		print("⚠️ No valid targets resolved for required effect ", EffectType.type_to_string(effect_type_enum), " on ", source_card_data.cardName, " - cancelling effect")
+		if resolved_parameters.get("subAbility_mode", "") == "if_failure" or resolved_parameters.has("alternativeResolve_effect_type"):
+			await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 		return
 	
 	# Check if the primary effect can execute (valid targets exist, conditions met).
@@ -134,25 +135,10 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 	var can_exec = effect_for_check.can_execute(resolved_parameters, source_card_data, game_context) if effect_for_check else true
 	print("🔍 [ABILITY MGR] can_execute for ", EffectType.type_to_string(effect_type_enum), " = ", can_exec)
 	if effect_for_check and not can_exec:
-		var alt_type_str: String = resolved_parameters.get("alternativeResolve_effect_type", "")
-		if not alt_type_str.is_empty():
-			var alt_type = EffectType.string_to_type(alt_type_str)
-			var alt_params: Dictionary = resolved_parameters.get("alternativeResolve_parameters", {}).duplicate()
-			print("🔄 [ALTERNATIVE RESOLVE] '", EffectType.type_to_string(effect_type_enum), "' cannot execute, running '", alt_type_str, "'")
-			await EffectFactory.execute_effect(alt_type, alt_params, source_card_data, game_context)
-		else:
-			print("🚫 [ABILITY MGR] Effect cannot execute and no alternativeResolve - skipping")
+		await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 		return
 
-	# Apply replacement effects from the registry
-	# This happens before the effect executes
-	resolved_parameters = ReplacementEffectRegistry.apply_replacement_effects(
-		effect_type_enum, 
-		resolved_parameters, 
-		game_context
-	)
-	
-	# Execute the effect with resolved and modified parameters
+	# Individual events apply replacement effects during resolution.
 	await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 
 ## Replacement Effect System (Legacy - kept for compatibility)

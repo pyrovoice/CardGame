@@ -46,6 +46,7 @@ static func apply_replacement_effects(effect_type: EffectType.Type, effect_param
 	# Apply each applicable replacement effect
 	for effect in _replacement_effects:
 		if effect.applies_to(effect_type, modified_params, game_context):
+			effect.mark_applied()
 			modified_params = effect.apply_modification(modified_params, game_context)
 			applied_count += 1
 	

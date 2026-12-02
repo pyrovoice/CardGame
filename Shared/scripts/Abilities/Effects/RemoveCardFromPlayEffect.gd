@@ -5,12 +5,17 @@ class_name RemoveCardFromPlayEffect
 ## The card ceases to exist entirely (not graveyard, not exile)
 ## Used for replacement effects that need to prevent normal death
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
 	# defined is already parsed by _parse_parameters()
 	var card_to_remove: CardData = null
 	
 	if defined == "Self":
 		card_to_remove = source_card_data
+	elif defined == "ReplacedCard":
+		card_to_remove = parameters.get("ReplacedCard")
+		if not card_to_remove:
+			push_error("RemoveCardFromPlayEffect: ReplacedCard requires a replacement event")
+			return []
 	elif target_card:
 		card_to_remove = target_card
 	else:
@@ -21,28 +26,10 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 		print("⚠️ RemoveCardFromPlayEffect: card is null")
 		return []
 	
-	print("🗑️ [REMOVE] Completely removing ", card_to_remove.cardName, " from play")
-	
-	# Get the card's current zone
-	var current_zone = game_context.game_data.get_card_zone(card_to_remove)
-	if current_zone == GameZone.e.UNKNOWN:
-		print("⚠️ Card already not in any zone")
-		return []
-	
-	# Remove from zone tracking
-	game_context.game_data.remove_card_from_zone(card_to_remove)
-	
-	# Destroy the card view if it exists
-	var card_node = card_to_remove.get_card_object()
-	if card_node and is_instance_valid(card_node):
-		card_node.queue_free()
-	
-	# Clear the reference in CardData
-	card_to_remove.card_object = null
-	
-	print("✅ [REMOVE] ", card_to_remove.cardName, " has been completely removed from the game")
-	
-	return [card_to_remove]
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["TargetCard"] = card_to_remove
+	event_params["Targets"] = [card_to_remove]
+	return [GameEventScript.new(EffectType.Type.REMOVE_CARD_FROM_PLAY, event_params, source_card_data)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Defined") or parameters.has("TargetCard")

@@ -4,21 +4,34 @@ class_name SacrificeEffect
 ## Effect that sacrifices cards (moves them to their owner's graveyard)
 ## Can target specific cards or filter cards in play
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func _sacrifice_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: Game):
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["Targets"] = [card]
+	event_params["OriginZone"] = game_context.game_data.get_card_zone(card)
+	event_params["DestinationZone"] = GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
+	event_params["Cause"] = "Sacrifice"
+	event_params["dying_card"] = card
+	event_params["from_zone"] = event_params["OriginZone"]
+	if not GameZone.is_in_play(event_params["OriginZone"]):
+		return null
+	return GameEventScript.new(EffectType.Type.MOVE_CARD, event_params, source)
+
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
 	print("💀 [SACRIFICE] Executing sacrifice effect")
 	
-	var sacrificed: Array[CardData] = []
+	var cards: Array[CardData] = []
 
 	# target_card, defined, valid_card, and num_cards are already parsed by _parse_parameters()
 	if target_card:
-		await _sacrifice_card(target_card, game_context)
-		sacrificed.append(target_card)
+		cards.append(target_card)
 	else:
 		# Otherwise, gather cards matching criteria
 		# Handle "Defined$ Self" - sacrifice the source card
 		if defined == "Self":
-			await _sacrifice_card(source_card_data, game_context)
-			sacrificed.append(source_card_data)
+			if not source_card_data:
+				push_error("SacrificeEffect: Self requires an original source")
+				return []
+			cards.append(source_card_data)
 		else:
 			# Affected$ Card.Remembered overrides filter
 			var affected = Effect.resolve_affected(parameters)
@@ -33,28 +46,14 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 				return []
 			
 			var cards_to_sacrifice = matching_cards.slice(0, min(num_cards, matching_cards.size()))
-			for card in cards_to_sacrifice:
-				await _sacrifice_card(card, game_context)
-				sacrificed.append(card)
+			cards.append_array(cards_to_sacrifice)
 
-	return sacrificed
-
-func _sacrifice_card(card_data: CardData, game_context: Game):
-	"""Move a card to its owner's graveyard"""
-	if not card_data:
-		return
-	
-	# Check if card is in play
-	var current_zone = game_context.game_data.get_card_zone(card_data)
-	if not GameZone.is_in_play(current_zone):
-		print("⚠️ Cannot sacrifice ", card_data.cardName, " - not in play (zone: ", GameZone.e.keys()[current_zone], ")")
-		return
-	
-	# Determine graveyard zone based on owner
-	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
-	
-	print("💀 Sacrificing ", card_data.cardName, " to graveyard")
-	await game_context.execute_move_card(card_data, graveyard_zone, current_zone)
+	var events: Array[GameEventScript] = []
+	for card: CardData in cards:
+		var event = _sacrifice_card_event(card, parameters, source_card_data, game_context)
+		if event:
+			events.append(event)
+	return events
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	# Valid if we have TargetCard, Defined, or ValidCards

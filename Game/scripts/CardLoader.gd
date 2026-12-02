@@ -239,6 +239,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Pool"] = part.substr(6)
 		elif part.begins_with("Type$"):
 			parameters["Type"] = part.substr(6)
+		elif part.begins_with("Parameter$"):
+			parameters["Parameter"] = part.substr(11).strip_edges()
 		elif part.begins_with("Types$"):
 			parameters["Types"] = part.substr(7)
 		elif part.begins_with("Amount$"):
@@ -255,6 +257,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Destination"] = part.substr(13)
 		elif part.begins_with("Choice$"):
 			parameters["Choice"] = part.substr(8)
+		elif part.begins_with("Cause$"):
+			parameters["Cause"] = part.substr(7).strip_edges()
 		elif part.begins_with("Condition$"):
 			parameters["Condition"] = part.substr(11)
 		elif part.begins_with("Modif$"):
@@ -273,6 +277,15 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["followUp"] = part.substr(10)  # alias → subAbility
 		elif part.begins_with("IfPaid$"):
 			parameters["ifPaid"] = part.substr(8)      # alias → subAbility
+		elif part.begins_with("IfYouDo$"):
+			parameters["subAbility"] = part.substr(9).strip_edges()
+			parameters["subAbility_mode"] = "if_success"
+		elif part.begins_with("WhenYouDo$"):
+			parameters["subAbility"] = part.substr(11).strip_edges()
+			parameters["subAbility_mode"] = "when_success"
+		elif part.begins_with("IfYouDont$"):
+			parameters["subAbility"] = part.substr(11).strip_edges()
+			parameters["subAbility_mode"] = "if_failure"
 		elif part.begins_with("SubAbility$"):
 			parameters["subAbility"] = part.substr(12)
 		elif part.begins_with("Affected$"):
@@ -598,6 +611,8 @@ func _embed_sub_ability_chain(params: Dictionary, svar_effects: Dictionary) -> v
 	var sub_name: String = params.get("subAbility", "")
 	if sub_name.is_empty():
 		sub_name = params.get("ifPaid", "")    # alias: conditional sub-ability after cost paid
+		if not sub_name.is_empty():
+			params["subAbility_mode"] = "if_success"
 	if sub_name.is_empty():
 		sub_name = params.get("followUp", "") # alias: post-success chain (e.g. DraftEffect)
 	if sub_name.is_empty() or sub_name not in svar_effects:
@@ -654,6 +669,8 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 			replacement_conditions["ValidToken"] = part.substr(12)
 		elif part.begins_with("ValidCard$"):
 			replacement_conditions["ValidCard"] = part.substr(11)
+		elif part.begins_with("DrawStage$"):
+			replacement_conditions["DrawStage"] = part.substr(10).strip_edges()
 		elif part.begins_with("ReplaceWith$"):
 			effect_name = part.substr(13)
 		elif part.begins_with("Description$"):
@@ -684,15 +701,16 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 	# Build conditions with event type
 	var conditions = replacement_conditions.duplicate()
 	conditions["EventType"] = effect_type
+	if event_type == "Draw" and conditions.get("DrawStage", "Card") not in ["Instruction", "Card"]:
+		push_error("CardLoader: DrawStage must be Instruction or Card")
+		return null
 	
 	# Build modifications from effect parameters
 	var modifications = effect_parameters.duplicate()
 	# Store the original SVar name to execute (not the resolved effect_type)
 	modifications["effect_name"] = original_effect_name
 	
-	# Create the appropriate ReplacementEffect based on the event being replaced.
-	# CreateToken uses an in-place parameter modifier; every other event uses a full
-	# substitution (cancel the original event, run the ReplaceWith$ SVar chain instead).
+	# Explicit numeric modifiers change parameters; other SVars substitute events.
 	var replacement_effect_instance = _create_replacement_effect(card_data, event_type, conditions, modifications)
 	if not replacement_effect_instance:
 		push_error("Failed to create replacement effect for ", effect_name)
@@ -709,20 +727,17 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 
 # Helper to create appropriate ReplacementEffect instance based on the event being replaced
 func _create_replacement_effect(source: CardData, event_type_str: String, conditions: Dictionary, modifications: Dictionary) -> ReplacementEffect:
-	"""Create the appropriate ReplacementEffect subclass based on the event being replaced.
-	CreateToken uses an in-place parameter modifier (e.g. Goblin Emblem's "create one more").
-	Every other event uses a full substitution: cancel the event and run the ReplaceWith$ SVar chain instead."""
 	var effect: ReplacementEffect = null
-	
-	match event_type_str:
-		"CreateToken":
-			effect = ReplaceTokenEffect.new(source, conditions, modifications)
-		_:
-			effect = ReplaceEventEffect.new(source, conditions, modifications)
+	if modifications.has("Parameter") or (event_type_str == "Draw" and conditions.get("DrawStage", "Card") == "Instruction" and modifications.get("Type", "") in ["Multiply", "Add"]):
+		effect = preload("res://Shared/scripts/Abilities/ReplacementEffects/ReplaceNumericParameterEffect.gd").new(source, conditions, modifications)
+	elif event_type_str == "CreateToken":
+		effect = ReplaceTokenEffect.new(source, conditions, modifications)
+	else:
+		effect = ReplaceEventEffect.new(source, conditions, modifications)
 	
 	# Validate parameters
 	if not effect.validate_parameters(modifications):
-			print("⚠️ Invalid parameters for ", event_type_str)
+			push_error("CardLoader: invalid replacement parameters for " + event_type_str)
 			return null
 	
 	return effect

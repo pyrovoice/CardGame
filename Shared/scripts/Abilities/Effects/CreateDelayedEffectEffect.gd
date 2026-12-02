@@ -5,8 +5,8 @@ class_name CreateDelayedEffectEffect
 ## The ability is not attached to any card and persists independently
 ## Used for effects like "Sacrifice at end of turn" from spells
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
-	print("⏰ [CREATE DELAYED EFFECT] Creating delayed effect from ", source_card_data.cardName)
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+	print("⏰ [CREATE DELAYED EFFECT] Creating delayed effect from ", source_card_data.cardName if source_card_data else "Game")
 	
 	# trigger_event, nested_effect_type, nested_parameters, and targets are already parsed by _parse_parameters()
 	if nested_effect_type == EffectType.Type.NONE:
@@ -27,21 +27,11 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 	print("  Wrapped Effect: ", EffectType.type_to_string(nested_effect_type))
 	print("  Effect Parameters: ", effect_parameters)
 	
-	# Create the orphaned triggered ability
-	var orphaned_ability = TriggeredAbility.new(
-		source_card_data,
-		trigger_event,
-		nested_effect_type
-	)
-	orphaned_ability.effect_parameters = effect_parameters
-	orphaned_ability.one_shot = true
-	orphaned_ability.cleanup_at_end_of_turn = true
-	
-	game_context.register_orphaned_ability(orphaned_ability)
-	
-	print("✅ [CREATE DELAYED EFFECT] Registered: ", EffectType.type_to_string(nested_effect_type), " at ", trigger_event)
-	print("  Will auto-cleanup at end of turn if not fired")
-	return []
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["TriggerEvent"] = trigger_event
+	event_params["NestedEffectType"] = nested_effect_type
+	event_params["NestedParameters"] = effect_parameters
+	return [GameEventScript.new(EffectType.Type.CREATE_DELAYED_EFFECT, event_params, source_card_data)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	# Must have pre-parsed nested effect type
