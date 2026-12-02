@@ -3,10 +3,22 @@ class_name MoveCardEffect
 
 ## Effect that moves a card from one zone to another (e.g., graveyard stealing, library search)
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
-	print("🔍 [MOVE DEBUG] MoveCardEffect.execute called")
+func _move_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: Game, from_zone: GameZone.e = GameZone.e.UNKNOWN):
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["Targets"] = [card]
+	event_params["DestinationZone"] = dest_zone
+	event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
+	event_params["OwnerDestinationZone"] = dest_zone
+	event_params["OriginZone"] = game_context.game_data.get_card_zone(card) if from_zone == GameZone.e.UNKNOWN else from_zone
+	event_params["Cause"] = parameters.get("Cause", "Search" if GameZone.is_deck_zone(event_params["OriginZone"]) and choice_type == "Player" else "Move")
+	event_params["dying_card"] = card
+	event_params["from_zone"] = event_params["OriginZone"]
+	return GameEventScript.new(EffectType.Type.MOVE_CARD, event_params, source)
+
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+	print("🔍 [MOVE DEBUG] MoveCardEffect.create_events called")
 	print("  Parameters: ", parameters)
-	print("  Source card: ", source_card_data.cardName)
+	print("  Source card: ", source_card_data.cardName if source_card_data else "Game")
 	
 	# condition, defined, origin_zone, dest_zone, and targets are already parsed by _parse_parameters()
 	print("  Defined parameter: '", defined, "' (length: ", defined.length(), ")")
@@ -21,23 +33,21 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 	# Affected$ Card.Remembered — operate on remembered cards, bypassing zone filtering
 	var affected = Effect.resolve_affected(parameters)
 	if not affected.is_empty():
-		var moved: Array[CardData] = []
+		var moved: Array[GameEventScript] = []
 		for card in affected:
-			await game_context.execute_move_card(card, dest_zone)
-			moved.append(card)
+			moved.append(_move_card_event(card, parameters, source_card_data, game_context))
 		return moved
 	
 	# Pre-selected Targets (from upfront spell targeting via ValidTgts$) —
 	# move each specific card to the destination, regardless of its current zone.
 	if not targets.is_empty():
-		var moved: Array[CardData] = []
+		var moved: Array[GameEventScript] = []
 		for card in targets:
-			await game_context.execute_move_card(card, dest_zone)
-			moved.append(card)
+			moved.append(_move_card_event(card, parameters, source_card_data, game_context))
 		return moved
 	
 	# Determine perspective for zone resolution based on who controls the card
-	var from_player_perspective = source_card_data.playerControlled
+	var from_player_perspective: bool = event_owner != GameEventScript.Owner.OPPONENT
 	print("  From player perspective: ", from_player_perspective)
 	
 	print("  Origin zone enum: ", origin_zone, " (", GameZone.e.keys()[origin_zone] if origin_zone < GameZone.e.size() else "INVALID", ")")
@@ -50,16 +60,15 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 	
 	# Handle "Defined$ Self" - move the source card itself
 	if defined == "Self":
+		if not source_card_data:
+			push_error("MoveCardEffect: Self requires an original source")
+			return []
 		print("📦 [MOVE DEBUG] Moving self: ", source_card_data.cardName)
 		print("  Origin zone enum: ", origin_zone)
 		print("  Destination zone enum: ", dest_zone)
 		print("  Current zone before move: ", game_context.game_data.get_card_zone(source_card_data))
 		
-		await game_context.execute_move_card(source_card_data, dest_zone, origin_zone)
-		
-		print("  Current zone after move: ", game_context.game_data.get_card_zone(source_card_data))
-		print("  Card in graveyard? ", game_context.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).has(source_card_data))
-		return [source_card_data]
+		return [_move_card_event(source_card_data, parameters, source_card_data, game_context, origin_zone)]
 	
 	# Get cards from origin zone using GameData
 	var origin_cards: Array[CardData] = game_context.game_data.get_cards_in_zone(origin_zone)
@@ -79,11 +88,12 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 		return []
 	
 	# Move all selected cards
+	var moved: Array[GameEventScript] = []
 	for selected_card in selected_cards:
-		print("📦 ", source_card_data.cardName, " moves ", selected_card.cardName, " to destination")
-		await game_context.execute_move_card(selected_card, dest_zone, origin_zone)
+		print("📦 ", source_card_data.cardName if source_card_data else "Game", " moves ", selected_card.cardName, " to destination")
+		moved.append(_move_card_event(selected_card, parameters, source_card_data, game_context, origin_zone))
 	
-	return selected_cards
+	return moved
 
 func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
 	"""Returns false when no valid cards exist in the origin zone (or condition fails)."""

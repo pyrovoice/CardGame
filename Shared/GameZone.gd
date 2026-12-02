@@ -42,6 +42,9 @@ const _CAMP_OPPONENT_ZONES := [e.LOCATION_1_OPPONENT_CAMP, e.LOCATION_2_OPPONENT
 const _COMBAT_PLAYER_ZONES := [e.COMBAT_PLAYER_1, e.COMBAT_PLAYER_2, e.COMBAT_PLAYER_3]
 const _COMBAT_OPPONENT_ZONES := [e.COMBAT_OPPONENT_1, e.COMBAT_OPPONENT_2, e.COMBAT_OPPONENT_3]
 
+static func is_deck_zone(zone: e) -> bool:
+	return zone in [e.DECK_PLAYER, e.DECK_OPPONENT, e.DECK_COMMANDER, e.DECK_AGGRO, e.DECK_CONTROL, e.DECK_COMBO]
+
 # Helper to convert a location zone (camp or combat, either side) to its 0-based location index, or -1
 static func location_index_of(zone: e) -> int:
 	var idx = _CAMP_PLAYER_ZONES.find(zone)

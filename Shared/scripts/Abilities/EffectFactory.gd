@@ -9,6 +9,9 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 		EffectType.Type.DEAL_DAMAGE:
 			return DealDamageEffect.new()
 		
+		EffectType.Type.HEAL:
+			return HealGameEffect.new()
+		
 		EffectType.Type.PUMP:
 			return PumpEffect.new()
 
@@ -67,13 +70,10 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 			push_error("Unknown effect type: " + str(effect_type))
 			return null
 
-static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, game_context: Game):
+static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
 	"""Convenience method to create and run an effect in one call"""
 	var effect = create_effect(effect_type)
 	if effect:
-		if not effect.validate_parameters(parameters):
-			push_error("Invalid parameters for effect type: " + EffectType.type_to_string(effect_type))
-			return
-		await effect.resolve(parameters, source_card_data, game_context)
-	else:
-		push_error("Failed to create effect for type: " + EffectType.type_to_string(effect_type))
+		return await effect.resolve(parameters, source_card_data, game_context)
+	push_error("Failed to create effect for type: " + EffectType.type_to_string(effect_type))
+	return OperationResult.new(OperationResult.Status.FAILED)

@@ -50,7 +50,9 @@ enum Type {
 	SEARCH,  # Search library
 	SHUFFLE,  # Shuffle deck
 	WEAKEN,  # Reduce a creature's power
-	NONE
+	HEAL,  # Heal damage off a resting creature
+	NONE,
+	REST
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -58,6 +60,10 @@ static func type_to_string(effect_type: Type) -> String:
 	match effect_type:
 		Type.DEAL_DAMAGE:
 			return "DealDamage"
+		Type.HEAL:
+			return "Heal"
+		Type.REST:
+			return "Rest"
 		Type.PUMP:
 			return "Pump"
 		Type.DRAW:
@@ -123,6 +129,10 @@ static func string_to_type(effect_string: String) -> Type:
 	match normalized:
 		"DealDamage":
 			return Type.DEAL_DAMAGE
+		"Heal":
+			return Type.HEAL
+		"Rest":
+			return Type.REST
 		"Pump":
 			return Type.PUMP
 		"Draw":
@@ -187,7 +197,7 @@ static func is_valid_string(s: String) -> bool:
 # Get all available effect type strings
 static func get_all_strings() -> Array[String]:
 	return [
-		"DealDamage", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "AddType",
+		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "AddType",
 		"AddKeyword", "MoveCard", "SwitchPositions", "Destroy", "Bounce", "Exile", "Mill", 
 		"Discard", "Search", "Shuffle"
 	]

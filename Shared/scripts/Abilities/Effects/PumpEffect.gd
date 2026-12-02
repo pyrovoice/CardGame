@@ -3,7 +3,7 @@ class_name PumpEffect
 
 ## Effect that increases/decreases a creature's power temporarily
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
 	# power_bonus, valid_targets, duration, and targets are already parsed by _parse_parameters()
 	# Effects expect targets to be resolved by the caller, or via Affected$ Card.Remembered.
 	var preselected_targets: Array = targets
@@ -14,29 +14,17 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 		return []
 
 	var target_data: CardData = preselected_targets[0]
-	var target_node = target_data.get_card_object()
 	if not target_data:
 		print("⚠️ Target no longer exists")
 		return []
 		
-	print("✨ ", source_card_data.cardName, " pumps ", target_data.cardName, " by +", power_bonus, " power")
-	
-	# Apply the power boost
-	_apply_power_boost(target_data, power_bonus, duration)
-	
-	# Show buff animation
-	if target_node and is_instance_valid(target_node):
-		AnimationsManagerAL.show_floating_text(game_context, target_node.global_position, "+" + str(power_bonus) + " Power", Color.GREEN)
-
-	return [target_data]
-
-func _apply_power_boost(target_card_data: CardData, power_bonus: int, duration: String):
-	"""Apply a temporary power boost to a card"""
-	if power_bonus >= 0:
-		CardModifier.modify_card(target_card_data, "power_boost", {"amount": power_bonus}, duration)
-	else:
-		# Handle negative values as power reduction
-		CardModifier.modify_card(target_card_data, "power_reduction", {"amount": -power_bonus}, duration)
+	print("✨ ", source_card_data.cardName if source_card_data else "Game", " pumps ", target_data.cardName, " by +", power_bonus, " power")
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["Targets"] = [target_data]
+	event_params["PowerBonus"] = power_bonus
+	event_params["Duration"] = duration
+	var event = GameEventScript.new(EffectType.Type.PUMP, event_params, source_card_data)
+	return [event]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("PowerBonus")

@@ -127,6 +127,9 @@ func parse_card_data(card_text: String) -> CardData:
 	# Add automatic triggered abilities for special keywords
 	_add_keyword_triggered_abilities(card_data)
 	
+	# Let keywords (e.g. Exhaust) reconfigure abilities already attached to this card
+	KeywordRegistry.apply_existing_ability_configuration(card_data)
+	
 	# Parse additional costs
 	card_data.additionalCosts = parse_additional_costs(properties)
 	
@@ -236,6 +239,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Pool"] = part.substr(6)
 		elif part.begins_with("Type$"):
 			parameters["Type"] = part.substr(6)
+		elif part.begins_with("Parameter$"):
+			parameters["Parameter"] = part.substr(11).strip_edges()
 		elif part.begins_with("Types$"):
 			parameters["Types"] = part.substr(7)
 		elif part.begins_with("Amount$"):
@@ -252,6 +257,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Destination"] = part.substr(13)
 		elif part.begins_with("Choice$"):
 			parameters["Choice"] = part.substr(8)
+		elif part.begins_with("Cause$"):
+			parameters["Cause"] = part.substr(7).strip_edges()
 		elif part.begins_with("Condition$"):
 			parameters["Condition"] = part.substr(11)
 		elif part.begins_with("Modif$"):
@@ -270,6 +277,15 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["followUp"] = part.substr(10)  # alias → subAbility
 		elif part.begins_with("IfPaid$"):
 			parameters["ifPaid"] = part.substr(8)      # alias → subAbility
+		elif part.begins_with("IfYouDo$"):
+			parameters["subAbility"] = part.substr(9).strip_edges()
+			parameters["subAbility_mode"] = "if_success"
+		elif part.begins_with("WhenYouDo$"):
+			parameters["subAbility"] = part.substr(11).strip_edges()
+			parameters["subAbility_mode"] = "when_success"
+		elif part.begins_with("IfYouDont$"):
+			parameters["subAbility"] = part.substr(11).strip_edges()
+			parameters["subAbility_mode"] = "if_failure"
 		elif part.begins_with("SubAbility$"):
 			parameters["subAbility"] = part.substr(12)
 		elif part.begins_with("Affected$"):
@@ -546,6 +562,10 @@ func _convert_trigger_type_to_game_event(trigger_type: TriggerType.Type, conditi
 			return TriggeredAbility.GameEventType.STRIKE
 		TriggerType.Type.Card_DIES:
 			return TriggeredAbility.GameEventType.CARD_DIED
+		TriggerType.Type.RESTS:
+			return TriggeredAbility.GameEventType.ON_REST
+		TriggerType.Type.CARD_HEALED:
+			return TriggeredAbility.GameEventType.CARD_HEALED
 		TriggerType.Type.WOULD_FIGHT:
 			return TriggeredAbility.GameEventType.BEFORE_STRIKE
 		_:
@@ -591,6 +611,8 @@ func _embed_sub_ability_chain(params: Dictionary, svar_effects: Dictionary) -> v
 	var sub_name: String = params.get("subAbility", "")
 	if sub_name.is_empty():
 		sub_name = params.get("ifPaid", "")    # alias: conditional sub-ability after cost paid
+		if not sub_name.is_empty():
+			params["subAbility_mode"] = "if_success"
 	if sub_name.is_empty():
 		sub_name = params.get("followUp", "") # alias: post-success chain (e.g. DraftEffect)
 	if sub_name.is_empty() or sub_name not in svar_effects:
@@ -647,6 +669,8 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 			replacement_conditions["ValidToken"] = part.substr(12)
 		elif part.begins_with("ValidCard$"):
 			replacement_conditions["ValidCard"] = part.substr(11)
+		elif part.begins_with("DrawStage$"):
+			replacement_conditions["DrawStage"] = part.substr(10).strip_edges()
 		elif part.begins_with("ReplaceWith$"):
 			effect_name = part.substr(13)
 		elif part.begins_with("Description$"):
@@ -677,15 +701,16 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 	# Build conditions with event type
 	var conditions = replacement_conditions.duplicate()
 	conditions["EventType"] = effect_type
+	if event_type == "Draw" and conditions.get("DrawStage", "Card") not in ["Instruction", "Card"]:
+		push_error("CardLoader: DrawStage must be Instruction or Card")
+		return null
 	
 	# Build modifications from effect parameters
 	var modifications = effect_parameters.duplicate()
 	# Store the original SVar name to execute (not the resolved effect_type)
 	modifications["effect_name"] = original_effect_name
 	
-	# Create the appropriate ReplacementEffect based on the event being replaced.
-	# CreateToken uses an in-place parameter modifier; every other event uses a full
-	# substitution (cancel the original event, run the ReplaceWith$ SVar chain instead).
+	# Explicit numeric modifiers change parameters; other SVars substitute events.
 	var replacement_effect_instance = _create_replacement_effect(card_data, event_type, conditions, modifications)
 	if not replacement_effect_instance:
 		push_error("Failed to create replacement effect for ", effect_name)
@@ -702,20 +727,17 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 
 # Helper to create appropriate ReplacementEffect instance based on the event being replaced
 func _create_replacement_effect(source: CardData, event_type_str: String, conditions: Dictionary, modifications: Dictionary) -> ReplacementEffect:
-	"""Create the appropriate ReplacementEffect subclass based on the event being replaced.
-	CreateToken uses an in-place parameter modifier (e.g. Goblin Emblem's "create one more").
-	Every other event uses a full substitution: cancel the event and run the ReplaceWith$ SVar chain instead."""
 	var effect: ReplacementEffect = null
-	
-	match event_type_str:
-		"CreateToken":
-			effect = ReplaceTokenEffect.new(source, conditions, modifications)
-		_:
-			effect = ReplaceEventEffect.new(source, conditions, modifications)
+	if modifications.has("Parameter") or (event_type_str == "Draw" and conditions.get("DrawStage", "Card") == "Instruction" and modifications.get("Type", "") in ["Multiply", "Add"]):
+		effect = preload("res://Shared/scripts/Abilities/ReplacementEffects/ReplaceNumericParameterEffect.gd").new(source, conditions, modifications)
+	elif event_type_str == "CreateToken":
+		effect = ReplaceTokenEffect.new(source, conditions, modifications)
+	else:
+		effect = ReplaceEventEffect.new(source, conditions, modifications)
 	
 	# Validate parameters
 	if not effect.validate_parameters(modifications):
-			print("⚠️ Invalid parameters for ", event_type_str)
+			push_error("CardLoader: invalid replacement parameters for " + event_type_str)
 			return null
 	
 	return effect
@@ -1260,12 +1282,14 @@ func _duplicate_triggered_ability(original: TriggeredAbility, new_owner: CardDat
 	copy.effect_parameters = original.effect_parameters.duplicate()
 	copy.trigger_conditions = original.trigger_conditions.duplicate()
 	copy.targeting_requirements = original.targeting_requirements.duplicate()
+	_copy_ability_exhaustion_configuration(original, copy)
 	return copy
 
 func _duplicate_activated_ability(original: ActivatedAbility, new_owner: CardData) -> ActivatedAbility:
 	var copy = ActivatedAbility.new(new_owner, original.effect_type)
 	copy.effect_parameters = original.effect_parameters.duplicate()
 	copy.targeting_requirements = original.targeting_requirements.duplicate()
+	_copy_ability_exhaustion_configuration(original, copy)
 	for cost in original.activation_costs:
 		copy.activation_costs.append(cost.duplicate())
 	return copy
@@ -1291,7 +1315,13 @@ func _duplicate_replacement_ability(original: ReplacementAbility, new_owner: Car
 	var copy = ReplacementAbility.new(new_owner, original.effect_type, new_replacement_effect)
 	copy.effect_parameters = original.effect_parameters.duplicate()
 	copy.targeting_requirements = original.targeting_requirements.duplicate()
+	_copy_ability_exhaustion_configuration(original, copy)
 	return copy
+
+func _copy_ability_exhaustion_configuration(original: CardAbility, copy: CardAbility) -> void:
+	copy.exhausts_on_use = original.exhausts_on_use
+	copy.refreshes_on_turn_start = original.refreshes_on_turn_start
+	copy.is_one_time = original.is_one_time
 
 # Custom deep copy method for CardData objects to replace broken duplicate() method
 func duplicateCardScript(original: CardData) -> CardData:
@@ -1330,6 +1360,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	
 	# Deep copy abilities - each ability needs to reference the new card
 	for ability in original.triggered_abilities:
+		if ability.effect_type == EffectType.Type.RELIC_DURABILITY_TICK:
+			continue
 		copy.triggered_abilities.append(_duplicate_triggered_ability(ability, copy))
 	
 	for ability in original.activated_abilities:
@@ -1363,6 +1395,7 @@ func duplicateCardScript(original: CardData) -> CardData:
 	# It checks hasType(RELIC) before enqueuing, so non-Relic cards never pay the cost.
 	# If a card gains or loses the Relic type at runtime, this trigger handles it seamlessly.
 	var relic_trigger = TriggeredAbility.new(copy, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.RELIC_DURABILITY_TICK)
+	relic_trigger.exhausts_on_use = false
 	relic_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.TRIGGER_ZONES] = GameZone.parse_trigger_zones("Battlefield")
 	relic_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = "Self.IsType+Relic"
 	copy.triggered_abilities.append(relic_trigger)

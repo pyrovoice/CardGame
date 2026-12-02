@@ -22,43 +22,6 @@ func apply_modification(effect_context: Dictionary, _game_context: Game) -> Dict
 	
 	return modified_context
 
-func applies_to_specific(effect_context: Dictionary, _game_context: Game) -> bool:
-	"""Check ValidCard conditions against the event's source card"""
-	var valid_card = conditions.get("ValidCard", "Any")
-	if valid_card == "Any":
-		return true
-	
-	# Get the card the event is happening to (e.g. the dying card for a Death event)
-	var event_card = effect_context.get("dying_card")
-	if not event_card:
-		return false
-	
-	# Check if ValidCard condition matches
-	# For "Card.Self", check if the event card is the source card
-	if valid_card == "Card.Self":
-		return event_card == source_card_data
-	
-	# Parse more complex conditions like "Card.YouCtrl+Creature.Zombie"
-	var condition_parts = valid_card.split("+")
-	
-	for single_condition in condition_parts:
-		single_condition = single_condition.strip_edges()
-		
-		if single_condition == "Card.Self":
-			if event_card != source_card_data:
-				return false
-		elif single_condition == "Card.YouCtrl":
-			if not event_card.playerControlled:
-				return false
-		elif single_condition.begins_with("Creature."):
-			var required_subtype = single_condition.substr(9)
-			if not event_card.hasType(CardData.CardType.CREATURE):
-				return false
-			if not event_card.hasSubtype(required_subtype):
-				return false
-	
-	return true
-
 func validate_parameters(parameters: Dictionary) -> bool:
 	# Full-substitution replacements need an effect_name (the SVar to execute)
 	return parameters.has("effect_name")
