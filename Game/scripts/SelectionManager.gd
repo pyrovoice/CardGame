@@ -6,12 +6,24 @@ signal selection_cancelled()
 signal selection_started()  # Emitted when selection UI is shown and ready
 signal selection_updated(description: String, can_validate: bool)  # Emitted each time selection state changes
 
+class SpellTargetSelection:
+	var status: OperationResult.Status
+	# One slot per targeting effect; null preserves a skipped optional effect.
+	var targets: Array[CardData] = []
+	var success: bool:
+		get:
+			return status == OperationResult.Status.COMPLETED
+
+	func _init(p_status: OperationResult.Status, p_targets: Array[CardData] = []) -> void:
+		status = p_status
+		targets = p_targets.duplicate()
+
 # Comprehensive selection data structure for pre-specifying all card play choices
 class CardPlaySelections:
 	var additional_cost_selections: Array[CardData] = []  # Cards to sacrifice/pay additional costs (deprecated - use specific arrays)
 	var replace_target: CardData = null  # Target for Replace mechanism (if using Replace casting)
 	var sacrifice_targets: Array[CardData] = []  # Cards to sacrifice for SacrificePermanent costs
-	var spell_targets: Array[CardData] = []  # Targets for spells and abilities
+	var spell_targets: Array[CardData] = []  # Targeting-effect slots; null skips an optional effect.
 	var cancelled: bool = false
 	
 	func _init():

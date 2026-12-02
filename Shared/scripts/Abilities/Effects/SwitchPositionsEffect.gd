@@ -4,7 +4,10 @@ class_name SwitchPositionsEffect
 ## Effect that switches positions between two cards in combat
 ## Used by the Elusive keyword
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+	if not source_card_data:
+		push_error("SwitchPositionsEffect: an original source is required")
+		return []
 	# switch_with, only_same_location, and triggered_card_data are already parsed by _parse_parameters()
 	print("🔄 [SWITCH] ", source_card_data.cardName, " switching positions with: ", switch_with)
 	
@@ -53,22 +56,10 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 			print("⚠️ Cards are not in the same combat location")
 			return []
 	
-	# Perform the switch using game's new exchange function
-	print("🔄 Switching ", source_card_data.cardName, " with ", target_card_data.cardName)
-	var success = game_context.exchange_card_positions_in_combat(source_card_data, target_card_data)
-	
-	if success:
-		# Show visual feedback
-		var source_card = source_card_data.get_card_object()
-		if source_card and is_instance_valid(source_card):
-			AnimationsManagerAL.show_floating_text(
-				game_context, 
-				source_card.global_position, 
-				"Elusive!", 
-				Color.CYAN
-			)
-		return [source_card_data, target_card_data]
-	return []
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["TargetCard"] = target_card_data
+	event_params["Targets"] = [source_card_data, target_card_data]
+	return [GameEventScript.new(EffectType.Type.SWITCH_POSITIONS, event_params, source_card_data)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("SwitchWith")

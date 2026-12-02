@@ -91,5 +91,3 @@ func effective_min() -> int:
 func effective_max() -> int:
 	return max_count if max_count >= 0 else count
 
-
-

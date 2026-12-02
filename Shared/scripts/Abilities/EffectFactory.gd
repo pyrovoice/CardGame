@@ -8,9 +8,18 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 	match effect_type:
 		EffectType.Type.DEAL_DAMAGE:
 			return DealDamageEffect.new()
+
+		EffectType.Type.DESTROY:
+			return DestroyEffect.new()
+		
+		EffectType.Type.HEAL:
+			return HealGameEffect.new()
 		
 		EffectType.Type.PUMP:
 			return PumpEffect.new()
+
+		EffectType.Type.WEAKEN:
+			return WeakenEffect.new()
 		
 		EffectType.Type.ADD_KEYWORD:
 			return AddKeywordEffect.new()
@@ -60,17 +69,20 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 		EffectType.Type.RELIC_DURABILITY_TICK:
 			return RelicDurabilityEffect.new()
 		
+		EffectType.Type.COUNTDOWN_TICK:
+			return Effect.new(effect_type)
+
+		EffectType.Type.RAISE_COUNTDOWN:
+			return Effect.new(effect_type)
+		
 		_:
 			push_error("Unknown effect type: " + str(effect_type))
 			return null
 
-static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, game_context: Game):
+static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
 	"""Convenience method to create and run an effect in one call"""
 	var effect = create_effect(effect_type)
 	if effect:
-		if not effect.validate_parameters(parameters):
-			push_error("Invalid parameters for effect type: " + EffectType.type_to_string(effect_type))
-			return
-		await effect.resolve(parameters, source_card_data, game_context)
-	else:
-		push_error("Failed to create effect for type: " + EffectType.type_to_string(effect_type))
+		return await effect.resolve(parameters, source_card_data, game_context)
+	push_error("Failed to create effect for type: " + EffectType.type_to_string(effect_type))
+	return OperationResult.new(OperationResult.Status.FAILED)

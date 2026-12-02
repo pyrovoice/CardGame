@@ -8,20 +8,73 @@ class_name AbilityManager
 
 ## Ability execution methods
 
-func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbility, game_context: Game, pre_selections: SelectionManager.CardPlaySelections = null):
+func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbility, game_context: Game, pre_selections: SelectionManager.CardPlaySelections = null) -> bool:
 	print("🔥 [ACTIVATED] Activating ability on ", source_card_data.cardName)
 	
-	# First, check if costs can be paid
-	if not CardPaymentManagerAL.canPayCosts(activated_ability.activation_costs, source_card_data):
+	if not activated_ability.is_available():
+		print("⚠️ Ability is exhausted for ", source_card_data.cardName)
+		return false
+	
+	var cost_options := CardPaymentManagerAL.get_activation_cost_options(activated_ability)
+	if not CardPaymentManagerAL.canPayAnyActivationCost(activated_ability, source_card_data):
 		print("⚠️ Cannot pay activation costs for ", source_card_data.cardName)
 		return false
+
+	if pre_selections == null:
+		pre_selections = SelectionManager.CardPlaySelections.new()
+		var sacrifice_candidates: Array[CardData] = []
+		var selection_count := -1
+		for cost_option in cost_options:
+			if not CardPaymentManagerAL.canPayCosts(cost_option, source_card_data):
+				continue
+			for cost in cost_option:
+				if cost.get("type", "") != "SacrificeAtLocation":
+					continue
+				var count: int = cost.get("count", 1)
+				if selection_count < 0:
+					selection_count = count
+				elif selection_count != count:
+					push_error("Alternative SacrificeAtLocation costs must require the same number of cards")
+					return false
+				for candidate in CardPaymentManagerAL.get_sacrifice_candidates(cost, source_card_data):
+					if candidate not in sacrifice_candidates:
+						sacrifice_candidates.append(candidate)
+		if selection_count > 0:
+			if game_context.game_view.headless:
+				var default_candidates: Array[CardData] = []
+				for option_index in range(cost_options.size() - 1, -1, -1):
+					if not CardPaymentManagerAL.canPayCosts(cost_options[option_index], source_card_data):
+						continue
+					for cost in cost_options[option_index]:
+						if cost.get("type", "") == "SacrificeAtLocation":
+							var option_candidates := CardPaymentManagerAL.get_sacrifice_candidates(cost, source_card_data)
+							if option_candidates.size() >= selection_count:
+								default_candidates.assign(option_candidates.slice(0, selection_count))
+								break
+					if not default_candidates.is_empty():
+						break
+				pre_selections.sacrifice_targets.assign(default_candidates)
+			else:
+				SelectionRequest.reset().with_pool(sacrifice_candidates).with_count(selection_count).with_description("valid creature at this location").with_context("sacrifice_for_" + source_card_data.cardName).with_casting_card(source_card_data)
+				var selected = await game_context.start_card_selection()
+				if selected == null or selected.size() != selection_count:
+					return false
+				pre_selections.sacrifice_targets.assign(selected)
 	
 	var card_name_for_debug = source_card_data.cardName  # Store card name before potential destruction
 
-	
-	# Pay costs - payCosts returns info for game_context to execute
-	var payment_info = CardPaymentManagerAL.payCosts(activated_ability.activation_costs, source_card_data, pre_selections)
-	if not payment_info.success:
+	# Prefer the last matching branch so later, more specific alternatives take effect.
+	var payment_info: Dictionary = {}
+	var selected_cost_option := -1
+	for option_index in range(cost_options.size() - 1, -1, -1):
+		if not CardPaymentManagerAL.canPayCosts(cost_options[option_index], source_card_data):
+			continue
+		var option_payment: Dictionary = CardPaymentManagerAL.payCosts(cost_options[option_index], source_card_data, pre_selections)
+		if option_payment.get("success", false):
+			payment_info = option_payment
+			selected_cost_option = option_index
+			break
+	if not payment_info.get("success", false):
 		print("❌ Failed to pay activation costs for ", card_name_for_debug)
 		return false
 	
@@ -34,22 +87,24 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 	# Execute payment: sacrifice cards
 	for sacrifice_card_data in payment_info.cards_to_sacrifice:
 		var dest_zone = GameZone.e.GRAVEYARD_PLAYER if sacrifice_card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
-		await game_context.execute_move_card(sacrifice_card_data, dest_zone)
+		# Starting the payment event pays the cost even if a replacement prevents the move.
+		await game_context.execute_move_card(sacrifice_card_data, dest_zone, GameZone.e.UNKNOWN, -1, "Sacrifice", source_card_data)
 	
 	# Execute payment: tap card if needed
 	if payment_info.card_to_tap:
 		payment_info.card_to_tap.tap()
 	
 	# Execute the ability effect using CardData (which persists even if Card is freed)
-	await executeAbilityEffect(source_card_data, activated_ability, game_context)
-	
-	# Resolve state-based actions after ability execution
-	game_context.resolveStateBasedAction()
+	await executeAbilityEffect(source_card_data, activated_ability, game_context, {
+		"SacrificedCards": payment_info.cards_to_sacrifice,
+		"_AlternativeCostPaid": selected_cost_option > 0,
+	})
+	activated_ability.mark_exhausted()
 	
 	print("✅ [ACTIVATED] Completed ability activation")
 	return true
 
-func executeAbilityEffect(source_card_data: CardData, ability, game_context: Game):
+func executeAbilityEffect(source_card_data: CardData, ability, game_context: Game, event_context: Dictionary = {}):
 	"""
 	Unified method to execute ability effects - used for triggered and activated abilities.
 	After an ability is triggered or activated, this handles the actual effect execution.
@@ -96,6 +151,15 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 	
 	# Resolve targets at the ability level (before effect execution)
 	var resolved_parameters = effect_parameters.duplicate()
+	resolved_parameters.merge(event_context, true)
+	if resolved_parameters.get("_AlternativeCostPaid", false):
+		var parameter_keys: Array = resolved_parameters.keys()
+		for parameter_key in parameter_keys:
+			if parameter_key.begins_with("Alternative") and parameter_key.length() > "Alternative".length():
+				var base_key: String = parameter_key.substr("Alternative".length())
+				resolved_parameters[base_key] = resolved_parameters[parameter_key]
+				resolved_parameters.erase(parameter_key)
+	resolved_parameters.erase("_AlternativeCostPaid")
 
 	# Merge target conditions generically; effect classes decide how to resolve targets.
 	for condition_key in target_conditions.keys():
@@ -106,7 +170,7 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 	# If required targeting cannot be satisfied, cancel effect execution.
 	var has_preselected_targets = resolved_parameters.has("Targets") and not resolved_parameters.get("Targets", []).is_empty()
 	var has_targeting_spec = resolved_parameters.has("Target") or resolved_parameters.has("ValidCards") or resolved_parameters.has("ValidTargets")
-	var requires_targets = bool(target_conditions.get("required", false)) or EffectType.requires_targeting(effect_type_enum)
+	var requires_targets = (bool(target_conditions.get("required", false)) or EffectType.requires_targeting(effect_type_enum)) and not resolved_parameters.has("Affected")
 
 	if not has_preselected_targets and has_targeting_spec:
 		var resolved_targets = TargetResolver.resolve_targets(resolved_parameters, source_card_data, game_context)
@@ -121,6 +185,8 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 
 	if requires_targets and (not resolved_parameters.has("Targets") or resolved_parameters.get("Targets", []).is_empty()):
 		print("⚠️ No valid targets resolved for required effect ", EffectType.type_to_string(effect_type_enum), " on ", source_card_data.cardName, " - cancelling effect")
+		if resolved_parameters.get("subAbility_mode", "") == "if_failure" or resolved_parameters.has("alternativeResolve_effect_type"):
+			await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 		return
 	
 	# Check if the primary effect can execute (valid targets exist, conditions met).
@@ -129,25 +195,10 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 	var can_exec = effect_for_check.can_execute(resolved_parameters, source_card_data, game_context) if effect_for_check else true
 	print("🔍 [ABILITY MGR] can_execute for ", EffectType.type_to_string(effect_type_enum), " = ", can_exec)
 	if effect_for_check and not can_exec:
-		var alt_type_str: String = resolved_parameters.get("alternativeResolve_effect_type", "")
-		if not alt_type_str.is_empty():
-			var alt_type = EffectType.string_to_type(alt_type_str)
-			var alt_params: Dictionary = resolved_parameters.get("alternativeResolve_parameters", {}).duplicate()
-			print("🔄 [ALTERNATIVE RESOLVE] '", EffectType.type_to_string(effect_type_enum), "' cannot execute, running '", alt_type_str, "'")
-			await EffectFactory.execute_effect(alt_type, alt_params, source_card_data, game_context)
-		else:
-			print("🚫 [ABILITY MGR] Effect cannot execute and no alternativeResolve - skipping")
+		await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 		return
 
-	# Apply replacement effects from the registry
-	# This happens before the effect executes
-	resolved_parameters = ReplacementEffectRegistry.apply_replacement_effects(
-		effect_type_enum, 
-		resolved_parameters, 
-		game_context
-	)
-	
-	# Execute the effect with resolved and modified parameters
+	# Individual events apply replacement effects during resolution.
 	await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 
 ## Replacement Effect System (Legacy - kept for compatibility)
@@ -294,7 +345,7 @@ static func place_token_at_location(token_card: Card, location: Node3D):
 	token_card.call_deferred("_set_token_rotation")
 	
 	if location.has_method("getNextEmptyLocation"):
-		# This is a PlayerBase
+		# Place in a container that provides empty positions.
 		var target_pos = location.getNextEmptyLocation()
 		if target_pos != Vector3.INF:
 			# Use position relative to parent
@@ -373,8 +424,26 @@ func isValidCardCondition(condition: String, triggerSource_data: CardData, abili
 	
 	return false
 
-func evaluateCondition(condition: String, triggeringCard_data: CardData, game: Game = null) -> bool:
+func evaluateCondition(condition: String, triggeringCard_data: CardData, game: Game = null, compare_card_data: CardData = null) -> bool:
 	"""Evaluate trigger conditions like Self.Attacked+ThisTurn"""
+	for op: String in [">=", "<=", "==", ">", "<"]:
+		if op in condition:
+			var sides: PackedStringArray = condition.split(op, false, 1)
+			if sides.size() != 2:
+				push_warning("Invalid comparison condition: " + condition)
+				return false
+			var left = _resolve_condition_value(sides[0].strip_edges(), triggeringCard_data, compare_card_data)
+			var right = _resolve_condition_value(sides[1].strip_edges(), triggeringCard_data, compare_card_data)
+			if left == null or right == null:
+				push_warning("Could not resolve comparison condition: " + condition)
+				return false
+			match op:
+				">=": return left >= right
+				"<=": return left <= right
+				"==": return left == right
+				">": return left > right
+				"<": return left < right
+
 	# Parse condition format: Target.Property+Timing
 	# Example: Self.Attacked+ThisTurn
 	
@@ -429,9 +498,33 @@ func evaluateCondition(condition: String, triggeringCard_data: CardData, game: G
 				push_warning("AloneAtLocation condition requires a game context")
 				return false
 			return _is_alone_at_location(target_card_data, game)
+		"HasCountdown":
+			# e.g. "Self.HasCountdown+Active" - timing is unused, kept for format consistency
+			return target_card_data.countdown > 0
 		_:
 			push_warning("Unsupported condition property: " + property)
 			return false
+
+func _resolve_condition_value(ref: String, self_card: CardData, target_card: CardData):
+	var parts: PackedStringArray = ref.split(".")
+	if parts.size() != 2:
+		push_warning("Invalid comparison reference: " + ref)
+		return null
+	var card: CardData
+	match parts[0]:
+		"Self": card = self_card
+		"Target": card = target_card
+		_:
+			push_warning("Unsupported comparison reference: " + parts[0])
+			return null
+	if not card:
+		return null
+	match parts[1]:
+		"Power": return card.power
+		"Cost": return card.goldCost
+		_:
+			push_warning("Unsupported comparison property: " + parts[1])
+			return null
 
 func _is_alone_at_location(card_data: CardData, game: Game) -> bool:
 	"""Check whether card_data is the only creature its controller has at its current location (Camp or combat)"""

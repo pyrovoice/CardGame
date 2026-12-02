@@ -93,13 +93,12 @@ func getDamage():
 	return cardData.damage
 	
 func receiveDamage(v: int):
-	cardData.receiveDamage(v)
-	updateDisplay()
-	
-	# Find the Game node and resolve state-based actions
 	var game_node = _find_game_node()
-	if game_node and game_node.has_method("resolveStateBasedAction"):
-		game_node.resolveStateBasedAction()
+	if not game_node:
+		push_error("Card.receiveDamage: card is not attached to a game")
+		return
+	var event_script = load("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+	await game_node.event_resolver.resolve(event_script.new(EffectType.Type.DEAL_DAMAGE, {"Targets": [cardData], "NumDamage": v, "Cause": "System"}, null), game_node)
 
 func _find_game_node() -> Node:
 	"""Find the Game node by traversing up the tree"""

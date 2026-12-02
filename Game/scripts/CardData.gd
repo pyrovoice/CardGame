@@ -14,6 +14,7 @@ var goldCost: int
 var colors: Array[CardColor] = []  # Colors this card belongs to (empty = colorless)
 var rarity: Rarity = Rarity.COMMON
 var durability: int = 3  # Relic durability; decremented each turn while in play as a Relic
+var countdown: int = 0  # Countdown charge counters; 0 = not a Countdown card
 
 # Core properties with _ prefix are modified through _get() interception
 var _types: Array[CardType] = []
@@ -52,6 +53,10 @@ var is_facedown: bool = true  # Whether the card is face-down
 
 func receiveDamage(v: int):
 	damage += v
+	dirty_data.emit()
+
+func heal(v: int):
+	damage = max(damage - v, 0)
 	dirty_data.emit()
 
 func getDamage() -> int:
@@ -358,6 +363,10 @@ func subscribe_to_game_signals(game: Node):
 	"""Subscribe to game signals and register all abilities"""
 	# Register all triggered abilities to game signals
 	for ability in triggered_abilities:
+		ability.register_to_game(game)
+	
+	# Register activated abilities (refresh-on-turn-start listener only)
+	for ability in activated_abilities:
 		ability.register_to_game(game)
 	
 	# Apply static abilities to game

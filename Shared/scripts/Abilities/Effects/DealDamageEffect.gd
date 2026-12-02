@@ -3,7 +3,7 @@ class_name DealDamageEffect
 
 ## Effect that deals damage to a target
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
 	# num_damage, valid_targets, and targets are already parsed by _parse_parameters()
 	# Pre-resolved targets from AbilityManager, or fall back to Affected$ Card.Remembered
 	var preselected_targets: Array = targets
@@ -13,28 +13,11 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 		print("⚠️ DealDamageEffect missing pre-resolved Targets (ValidTargets=", valid_targets, ")")
 		return []
 
-	var target_data: CardData = preselected_targets[0]
-	var target_node: Card
-	if not target_data:
-		print("⚠️ Target no longer exists")
-		return []
-	
-	print("⚡ ", source_card_data.cardName, " deals ", num_damage, " damage to ", target_data.cardName)
-	
-	# Apply damage via CardData
-	target_data.receiveDamage(num_damage)
-	
-	# Show damage animation only if Card node exists
-	target_node = target_data.get_card_object()
-	if target_node and is_instance_valid(target_node):
-		AnimationsManagerAL.show_floating_text(game_context, target_node.global_position, "-" + str(num_damage), Color.RED)
-	
-	# Resolve state-based actions after damage
-	game_context.resolveStateBasedAction()
-
-	var affected: Array[CardData] = []
-	affected.assign(preselected_targets)
-	return affected
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["Targets"] = [preselected_targets[0]]
+	event_params["NumDamage"] = num_damage
+	var event = GameEventScript.new(EffectType.Type.DEAL_DAMAGE, event_params, source_card_data)
+	return [event]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("NumDamage")

@@ -18,7 +18,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	
 	return true
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
 	# targets, types, and duration are already parsed by _parse_parameters()
 	var target_cards: Array[CardData] = []
 	target_cards.assign(targets)
@@ -38,25 +38,15 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 		print("❌ No types specified for AddType effect")
 		return []
 
-	for target_card_data in target_cards:
-		_add_types_to_card(target_card_data, types, duration)
-
-	return target_cards
-
-func _add_types_to_card(target_card_data: CardData, types_string: String, duration: String):
-	"""Add types/subtypes to a card with specified duration"""
-
-	var type_parts = types_string.split(" ")
-
-	for type_part in type_parts:
-		type_part = type_part.strip_edges()
-		if type_part.is_empty():
-			continue
-
-		if CardData.isValidCardTypeString(type_part):
-			CardModifier.modify_card(target_card_data, "type", {"type": type_part}, duration)
-		else:
-			CardModifier.modify_card(target_card_data, "subtype", {"subtype": type_part}, duration)
+	var events: Array[GameEventScript] = []
+	for target_card_data: CardData in target_cards:
+		var event_params: Dictionary = parameters.duplicate()
+		event_params["Targets"] = [target_card_data]
+		event_params["Types"] = types
+		event_params["Duration"] = duration
+		var event = GameEventScript.new(EffectType.Type.ADD_TYPE, event_params, source_card_data)
+		events.append(event)
+	return events
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Types")

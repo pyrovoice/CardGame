@@ -6,11 +6,15 @@ enum Type {
 	CARD_DRAWN,
 	CARD_PLAYED,  # Card played from hand
 	CARD_ENTERS,  # Card entering the battlefield (played from hand or created by effects)
-	CARD_ATTACKS,  # Card moving from PlayerBase to CombatLocation
+	CARD_ATTACKS,  # Card moving from camp to a combat location
 	CHANGED_ZONE,  # Card changing zones (with Origin/Destination filtering)
 	PHASE,  # Phase-based triggers (beginning of turn, combat, end of turn)
 	STRIKE,  # Creature strikes in combat
-	Card_DIES  # Card going to graveyard from battlefield
+	Card_DIES,  # Card going to graveyard from battlefield
+	WOULD_FIGHT,  # Once per location, before strikes
+	RESTS,  # Creature rests in its location's camp
+	CARD_HEALED,  # A creature has damage removed by a healing effect
+	COUNTDOWN_ZERO  # A card's Countdown charge counter reached zero
 }
 
 # Convert trigger type enum to string representation
@@ -32,6 +36,14 @@ static func type_to_string(trigger_type: Type) -> String:
 			return "Strikes"
 		Type.Card_DIES:
 			return "CardDies"
+		Type.RESTS:
+			return "Rests"
+		Type.WOULD_FIGHT:
+			return "WouldFight"
+		Type.CARD_HEALED:
+			return "CardHealed"
+		Type.COUNTDOWN_ZERO:
+			return "CountdownZero"
 		_:
 			return "UNKNOWN"
 
@@ -54,6 +66,14 @@ static func string_to_type(trigger_string: String) -> Type:
 			return Type.STRIKE
 		"CardDies":
 			return Type.Card_DIES
+		"Rests":
+			return Type.RESTS
+		"WouldFight":
+			return Type.WOULD_FIGHT
+		"CardHealed":
+			return Type.CARD_HEALED
+		"CountdownZero":
+			return Type.COUNTDOWN_ZERO
 		# Support old format for backwards compatibility
 		"ChangesZone":
 			return Type.CHANGED_ZONE  # Legacy mapping
@@ -71,7 +91,7 @@ static func string_to_type(trigger_string: String) -> Type:
 
 # Get all available trigger type strings (in card file format)
 static func get_all_strings() -> Array[String]:
-	return ["CardDraw", "CardPlayed", "CardEnters", "StartAttack", "ChangedZone", "Phase"]
+	return ["CardDraw", "CardPlayed", "CardEnters", "StartAttack", "ChangedZone", "Phase", "WouldFight", "CardHealed", "CountdownZero"]
 
 # Check if a trigger type represents a card entering the battlefield
 static func is_battlefield_entry(trigger_type: Type) -> bool:

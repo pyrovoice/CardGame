@@ -6,5 +6,5 @@ Script:
 R:Event$ Death | ValidCard$ Card.Self | ActiveZones$ Battlefield | ReplaceWith$ SplitIntoHalves | Description$ If I would die, I split into Upper half and Lower half instead
 SVar:SplitIntoHalves$ CreateToken | TokenScript$ Upper half | SubAbility$ SplitLowerHalf
 SVar:SplitLowerHalf$ CreateToken | TokenScript$ Lower half | SubAbility$ RemoveZombie
-SVar:RemoveZombie$ RemoveCardFromPlay | Defined$ Self
+SVar:RemoveZombie$ RemoveCardFromPlay | Defined$ ReplacedCard
 CardText:If I would die, I split into Upper half and Lower half instead.

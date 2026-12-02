@@ -3,7 +3,7 @@ class_name CreateCardEffect
 
 ## Effect that creates a card from an archetype pool and adds it to hand
 
-func execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
 	# pool, include_legendary, num_cards, and modif are already parsed by _parse_parameters()
 	if pool.is_empty():
 		print("❌ No Pool specified for card creation")
@@ -32,46 +32,19 @@ func execute(parameters: Dictionary, source_card_data: CardData, game_context: G
 			print("⚠️ Archetype pool '", pool, "' has no non-legendary cards")
 			return []
 	
-	var created: Array[CardData] = []
-	# Create the cards
-	for i in range(num_cards):
-		# Add to appropriate hand - opponent cards go to their owning Lieutenant's hand (or the Commander's if none)
-		var dest_zone: GameZone.e
-		if source_card_data.playerControlled:
-			dest_zone = GameZone.e.HAND_PLAYER
-		else:
-			var lieutenant = game_context.game_data.get_lieutenant_data_by_role(source_card_data.lieutenant_role)
-			dest_zone = lieutenant.hand_zone if lieutenant else GameZone.e.HAND_COMMANDER
-
-		# Pick a random card from the pool
-		var random_index = randi() % card_pool.size()
-		var template_card: CardData = card_pool[random_index]
-		
-		# Create card data + view + movement through the centralized creation path.
-		var new_card_data = game_context.createCardData(
-			template_card,
-			dest_zone,
-			source_card_data.playerOwned
-		)
-		if not new_card_data:
-			continue
-		
-		# Apply modifiers if specified (e.g., "fleeting")
-		if not modif.is_empty():
-			_apply_modifier_to_card(new_card_data, modif)
-		
-		print("✨ Created card '", new_card_data.cardName, "' from archetype '", pool, "' into hand")
-		created.append(new_card_data)
-
-	return created
-
-func _apply_modifier_to_card(card_data: CardData, modifier: String):
-	"""Apply a modifier (like 'fleeting') to a created card"""
-	# Add the modifier as a keyword
-	# The add_keyword() method will automatically emit dirty_data signal
-	# which triggers Card to update its display
-	card_data.add_keyword(modifier)
-	print("  ✨ Applied modifier '", modifier, "' to ", card_data.cardName)
+	var destination: GameZone.e = GameZone.e.HAND_PLAYER
+	if event_owner == GameEventScript.Owner.OPPONENT:
+		var role: String = parameters.get("eventOwnerRole", source_card_data.lieutenant_role if source_card_data and not source_card_data.playerOwned else "")
+		var lieutenant = game_context.game_data.get_lieutenant_data_by_role(role)
+		destination = lieutenant.hand_zone if lieutenant else GameZone.e.HAND_COMMANDER
+	var event_params: Dictionary = parameters.duplicate()
+	event_params["CardPool"] = card_pool
+	event_params["NumCard"] = num_cards
+	event_params["DestinationZone"] = destination
+	event_params["OwnerHand"] = true
+	event_params["OwnerDestinationZone"] = destination
+	event_params["Modif"] = modif
+	return [GameEventScript.new(EffectType.Type.CREATE_CARD, event_params, source_card_data)]
 
 func _parse_archetype_pool(pool_string: String) -> CardLoader.Archetype:
 	"""Parse pool string like 'Archetype.Punglynd' into CardLoader.Archetype enum"""
