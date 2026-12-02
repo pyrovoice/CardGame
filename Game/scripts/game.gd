@@ -1619,6 +1619,7 @@ func start_card_selection():
 	if not request:
 		push_error("start_card_selection: SelectionRequest.current is null — call SelectionRequest.reset() first")
 		return null
+	await game_view.flush_resolved_events()
 	
 	# Handle casting card animation before handing off to SelectionManager
 	if request.casting_card and request.preselected.is_empty():
@@ -2186,7 +2187,9 @@ func resolve_queue():
 	"""Resolve all resolvables in the queue one by one"""
 	if effect_resolution_depth > 0 or event_batch_depth > 0 or is_checking_state_based_actions:
 		return
+	await game_view.flush_resolved_events()
 	await _settle_state_based_actions()
+	await game_view.flush_resolved_events()
 	if is_resolving_triggers:
 		print("⚠️ [RESOLVABLE QUEUE] Already resolving, skipping nested resolution")
 		return

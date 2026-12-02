@@ -123,6 +123,7 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 			"success": rule.application_succeeded, "data": rule.applied_data.duplicate()
 		}
 		record["status"] = OperationResult.Status.COMPLETED if rule.application_succeeded else rule.failure_status
+		game_context.game_view.queue_resolved_event(record)
 		var records: Array = rule.additional_records.duplicate()
 		records.append(record)
 		event.result = OperationResult.new(OperationResult.Status.COMPLETED if rule.application_succeeded else rule.failure_status, records, cards)

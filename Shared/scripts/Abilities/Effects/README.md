@@ -65,6 +65,14 @@ Opening-hand, turn-start, Lieutenant and ability draws share one pipeline:
 4. An unreplaced individual draw moves the current top card to hand and emits
    exactly one contextual draw notification.
 
+The view collects successful presentation outcomes until the resolution boundary,
+then groups compatible events by type. Deck-to-hand outcomes animate together,
+including draws created by replacements; canceled draws have no animation. Damage,
+healing, power changes and position-switch text are presented in separate type
+groups. Rules and notifications retain their original resolution order. Pending
+presentation is also flushed before an interactive card selection.
+Other movement and card-creation animations still run in their existing handlers.
+
 `Event$ Draw` replacements default to the Card stage. Use
 `DrawStage$ Instruction` on a replacement to intercept the whole instruction.
 Quantity modifiers use an in-place `Type$ Multiply` or `Type$ Add` and `Amount$`:

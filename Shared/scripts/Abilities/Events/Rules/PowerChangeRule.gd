@@ -23,8 +23,9 @@ func apply(game_context: Game) -> Array[CardData]:
 			CardModifier.modify_card(card, "power_boost", {"amount": amount}, duration)
 		else:
 			CardModifier.modify_card(card, "power_reduction", {"amount": -amount}, duration)
+	applied_data = {"amount": card.power - power_before, "target": card}
+	if event.event_type == EffectType.Type.PUMP:
 		var card_node: Card = card.get_card_object()
 		if card_node and is_instance_valid(card_node):
-			AnimationsManagerAL.show_floating_text(game_context, card_node.global_position, "+" + str(amount) + " Power", Color.GREEN)
-	applied_data = {"amount": card.power - power_before, "target": card}
+			applied_data["presentation"] = {"position": card_node.global_position, "text": "+" + str(amount) + " Power", "color": Color.GREEN}
 	return [card]

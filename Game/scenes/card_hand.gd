@@ -11,7 +11,8 @@ func arrange_card_fan(card: Card):
 func arrange_cards_fan(addedCards: Array[Card] = []):
 	# Add new cards to hand if any were provided
 	for c in addedCards:
-		GameUtility.reparentWithoutMoving(c, self)
+		if c.get_parent() != self:
+			GameUtility.reparentWithoutMoving(c, self)
 	# Get current cards and count after any reparenting
 	var cards = get_children()
 	var count = cards.size()

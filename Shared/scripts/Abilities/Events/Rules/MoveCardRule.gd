@@ -66,13 +66,11 @@ func apply(game_context: Game) -> Array[CardData]:
 	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1), deck_to_hand):
 		applied_data = {"origin_zone": origin, "destination_zone": destination, "target": card}
 		if deck_to_hand:
-			var cards: Array[CardData] = [card]
-			var hand: CardHand = game_context.game_view.get_zone_container(destination) as CardHand
-			var deck: Deck = game_context.game_view.get_zone_container(origin) as Deck
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
 				if lieutenant.hand_zone == destination:
 					card.lieutenant_role = lieutenant.role
-			await game_context.game_view.create_and_animate_drawn_cards(cards, destination == GameZone.e.HAND_PLAYER, hand, deck)
+			game_context.game_view.prepare_drawn_card(card, origin, destination)
+			applied_data["deck_to_hand"] = true
 		if deck_to_hand and event.parameters.get("DrawMovement", false) and event.parameters.get("Cause", "") != "Search":
 			applied_data["draw"] = true
 			await game_context.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, card, {

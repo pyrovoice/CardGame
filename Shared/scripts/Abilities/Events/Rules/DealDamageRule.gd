@@ -38,7 +38,7 @@ func apply(game_context: Game) -> Array[CardData]:
 	applied_data = {"amount": damage, "target": target}
 	var target_node: Card = target.get_card_object()
 	if target_node and is_instance_valid(target_node):
-		AnimationsManagerAL.show_floating_text(game_context, target_node.global_position, "-" + str(damage), Color.RED)
+		applied_data["presentation"] = {"position": target_node.global_position, "text": "-" + str(damage), "color": Color.RED}
 	if damage > 0:
 		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, {
 			"source": event.source, "cause": event.parameters.get("Cause", "Effect"),

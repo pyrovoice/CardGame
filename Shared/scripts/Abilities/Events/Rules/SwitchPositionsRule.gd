@@ -11,5 +11,5 @@ func apply(game_context: Game) -> Array[CardData]:
 		return []
 	var card_node: Card = event.source.get_card_object()
 	if card_node and is_instance_valid(card_node):
-		AnimationsManagerAL.show_floating_text(game_context, card_node.global_position, "Elusive!", Color.CYAN)
+		applied_data["presentation"] = {"position": card_node.global_position, "text": "Elusive!", "color": Color.CYAN}
 	return [event.source, target]

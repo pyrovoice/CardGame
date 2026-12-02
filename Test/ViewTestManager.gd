@@ -37,6 +37,125 @@ func runTests():
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
 
+class _FirstDrawReplacement extends ReplacementEffect:
+	var count: int = 0
+
+	func applies_to_specific(_context: Dictionary, _game_context: Game) -> bool:
+		return count == 0
+
+	func apply_modification(context: Dictionary, _game_context: Game) -> Dictionary:
+		count += 1
+		context["event_was_replaced"] = true
+		return context
+
+class _FirstDrawOwnerChange extends _FirstDrawReplacement:
+	const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
+	func apply_modification(context: Dictionary, _game_context: Game) -> Dictionary:
+		count += 1
+		context["eventOwner"] = GameEventScript.Owner.OPPONENT
+		return context
+
+class _MixedPresentationEffect extends Effect:
+	func create_events(_parameters: Dictionary, source: CardData, _game_context: Game) -> Array[GameEventScript]:
+		return [
+			GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {"Targets": [source], "NumDamage": 1}, source),
+			GameEventScript.new(EffectType.Type.HEAL, {"Targets": [source], "Amount": 1}, source),
+			GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {"Targets": [source], "NumDamage": 2}, source),
+		]
+
+func _start_draw_for_view_test(amount: int, result: Array) -> void:
+	result.append(await game.drawCard(amount, true, "TurnStart"))
+
+func _check_grouped_draw(replacement: ReplacementEffect, expected: int) -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var cards: Array[CardData] = []
+	for index in range(3):
+		cards.append(createCardFromName("Goblin", GameZone.e.DECK_PLAYER))
+	if replacement:
+		ReplacementEffectRegistry.register_replacement_effect(replacement)
+	var results: Array = []
+	_start_draw_for_view_test(2 if replacement else 3, results)
+	var active_draws: int = 0
+	for card_data: CardData in cards:
+		var card: Card = card_data.get_card_object()
+		if is_instance_valid(card) and card.getAnimator()._current_animation_name == "draw_card":
+			active_draws += 1
+	var deadline: int = Time.get_ticks_msec() + 5000
+	while results.is_empty() and Time.get_ticks_msec() < deadline:
+		await test_runner.get_tree().process_frame
+	if replacement:
+		ReplacementEffectRegistry.unregister_replacement_effect(replacement)
+	if not assert_test_false(results.is_empty(), "Draw animation must finish"):
+		return false
+	if not assert_test_equal(active_draws, expected, "All actual draws should animate in the same batch"):
+		return false
+	return assert_test_equal(results[0]["cards"].size(), expected, "Only actual draws should be animated")
+
+func test_multiple_draws_animate_as_a_group() -> bool:
+	return await _check_grouped_draw(null, 3)
+
+func test_cancelled_draw_is_excluded_from_animation_group() -> bool:
+	var provider: CardData = createCardFromName("Goblin", GameZone.e.GRAVEYARD_PLAYER)
+	var replacement := _FirstDrawReplacement.new(provider, {"EventType": EffectType.Type.DRAW}, {})
+	return await _check_grouped_draw(replacement, 1)
+
+func test_replaced_draws_animate_as_a_group() -> bool:
+	var provider: CardData = createCardFromName("Goblin", GameZone.e.GRAVEYARD_PLAYER)
+	var replacement := _FirstDrawReplacement.new(provider, {"EventType": EffectType.Type.DRAW}, {
+		"svar_data": {"effect_type": "Draw", "parameters": {"Amount": 2}}
+	})
+	return await _check_grouped_draw(replacement, 3)
+
+func test_redirected_draws_animate_from_each_deck_together() -> bool:
+	var provider: CardData = createCardFromName("Goblin", GameZone.e.GRAVEYARD_PLAYER)
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).clear()
+	var player_card: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	var opponent_card: CardData = createCardFromName("Goblin", GameZone.e.DECK_OPPONENT, false)
+	var replacement := _FirstDrawOwnerChange.new(provider, {"EventType": EffectType.Type.DRAW}, {})
+	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	var results: Array = []
+	_start_draw_for_view_test(2, results)
+	var player_view: Card = player_card.get_card_object()
+	var opponent_view: Card = opponent_card.get_card_object()
+	var both_animating: bool = is_instance_valid(player_view) and is_instance_valid(opponent_view) \
+		and player_view.getAnimator()._current_animation_name == "draw_card" \
+		and opponent_view.getAnimator()._current_animation_name == "draw_card"
+	var deadline: int = Time.get_ticks_msec() + 5000
+	while results.is_empty() and Time.get_ticks_msec() < deadline:
+		await test_runner.get_tree().process_frame
+	ReplacementEffectRegistry.unregister_replacement_effect(replacement)
+	if not assert_test_false(results.is_empty(), "Redirected draw animations must finish"):
+		return false
+	if not assert_test_true(both_animating, "Draws to both hands should animate together"):
+		return false
+	if not assert_test_equal(player_card.current_zone, GameZone.e.HAND_PLAYER, "The normal draw reaches the player hand"):
+		return false
+	return assert_test_equal(opponent_card.current_zone, GameZone.e.HAND_COMMANDER, "The redirected draw reaches the opponent hand")
+
+func test_mixed_event_types_have_separate_presentation_groups() -> bool:
+	var target: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	target._power = 10
+	var texts: Array[String] = []
+	var timestamps: Array[int] = []
+	var observer: Callable = func(child: Node) -> void:
+		if child is Label3D:
+			texts.append(child.text)
+			timestamps.append(Time.get_ticks_msec())
+	game.child_entered_tree.connect(observer)
+	var result: OperationResult = await game.resolve_effect(_MixedPresentationEffect.new(), {}, target)
+	game.child_entered_tree.disconnect(observer)
+	if not assert_test_true(result.success, "Mixed effect should resolve"):
+		return false
+	if not assert_test_equal(target.getDamage(), 2, "Presentation grouping must not reorder rules"):
+		return false
+	if not assert_test_equal(texts, ["-1", "-2", "+1"], "Damage and healing should be presented in separate type groups"):
+		return false
+	if not assert_test_true(timestamps[1] - timestamps[0] < 100, "Damage outcomes should start together"):
+		return false
+	return assert_test_true(timestamps[2] - timestamps[1] >= 1000, "Healing presentation should follow the damage group")
+
 func test_animation_completion():
 	"""Test that card animations complete properly and take measurable time"""
 	var card = createCardFromName("goblin pair", GameZone.e.HAND_PLAYER)

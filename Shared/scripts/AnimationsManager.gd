@@ -5,7 +5,7 @@ extends Node
 
 const DRAW_POS = Vector3(0, 2, 1)
 
-func show_floating_text(scene_node: Node3D, text_position: Vector3, text: String, color: Color):
+func show_floating_text(scene_node: Node3D, text_position: Vector3, text: String, color: Color) -> Tween:
 	"""Show floating text animation at the specified position"""
 	# Create a Label3D for the floating text
 	var floating_label = Label3D.new()
@@ -31,9 +31,8 @@ func show_floating_text(scene_node: Node3D, text_position: Vector3, text: String
 	floating_label.scale = Vector3.ZERO
 	tween.tween_property(floating_label, "scale", Vector3.ONE, 0.3)
 	
-	# Wait for animation to complete then clean up
-	await tween.finished
-	floating_label.queue_free()
+	tween.finished.connect(floating_label.queue_free)
+	return tween
 
 func animate_card_to_card_selection_position(card: Card):
 	"""Smoothly animate a card to the right and allow player to choose cards"""

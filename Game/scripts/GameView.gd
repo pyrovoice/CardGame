@@ -2,6 +2,8 @@
 extends Node3D
 class_name GameView
 
+signal presentations_flushed
+
 ## GameView - View Layer for Card Game
 ##
 ## Manages all visual representations (Card nodes, animations, scene tree)
@@ -46,6 +48,8 @@ var _btn_stack: Array[Dictionary] = []
 
 # Headless mode - skips all animations and visual updates
 var headless: bool = false
+var _pending_presentations: Array[Dictionary] = []
+var _presenting_events: bool = false
 
 const CARD_SCENE = preload("res://Game/scenes/Card.tscn")
 
@@ -623,38 +627,138 @@ func animate_combat_strike(attacker: Card, defender: Card) -> void:
 	if defender_tween:
 		await defender_tween.finished
 
-## Create and animate card views for drawing cards from deck
-## Returns array of created Card views (empty in headless mode)
-func create_and_animate_drawn_cards(cards_to_draw: Array[CardData], is_player: bool, target_hand: CardHand = null, source_deck: Deck = null) -> Array[Card]:
+func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
 	if headless:
-		return []
-	
-	var hand = target_hand if target_hand else (player_hand if is_player else commander_hand)
-	var _deck = source_deck if source_deck else (deck if is_player else deck_opponent)
-	var deck_position = _deck.global_position
-	var card_views: Array[Card] = []
-	
-	# Create Card views without adding to hand yet - zone UNKNOWN skips parenting and arrangement
-	for card_data in cards_to_draw:
-		var card_view = create_card_view(card_data, GameZone.e.UNKNOWN)
+		return
+	var hand: CardHand = get_zone_container(destination) as CardHand
+	var source_deck: Deck = get_zone_container(origin) as Deck
+	if not hand or not source_deck:
+		push_error("GameView: invalid deck-to-hand presentation zones")
+		return
+	var card_view: Card = card_data.get_card_object()
+	if not is_instance_valid(card_view):
+		card_view = create_card_view(card_data, GameZone.e.UNKNOWN)
+		if not card_view:
+			return
 		add_child(card_view)
-		card_view.global_position = deck_position
+	card_view.global_position = source_deck.global_position
+	GameUtility.reparentWithoutMoving(card_view, hand)
+	source_deck.update_size()
+
+func queue_resolved_event(record: Dictionary) -> void:
+	var data: Dictionary = record.get("data", {})
+	if record.get("success", false) and (data.get("deck_to_hand", false) or data.has("presentation")):
+		_pending_presentations.append(record)
+
+func flush_resolved_events() -> void:
+	if _presenting_events:
+		await presentations_flushed
+		return
+	_presenting_events = true
+	while not _pending_presentations.is_empty():
+		var records: Array[Dictionary] = _pending_presentations
+		_pending_presentations = []
+		await present_resolved_events(records)
+	_presenting_events = false
+	presentations_flushed.emit()
+
+func present_resolved_events(records: Array) -> void:
+	var event_groups: Dictionary = {}
+	for record: Dictionary in records:
+		if not record.get("success", false):
+			continue
+		var event_type: EffectType.Type = record.get("event_type", EffectType.Type.NONE)
+		if not event_groups.has(event_type):
+			event_groups[event_type] = []
+		event_groups[event_type].append(record)
+	for event_type: EffectType.Type in event_groups:
+		var group: Array = event_groups[event_type]
+		match event_type:
+			EffectType.Type.MOVE_CARD:
+				await _present_deck_to_hand_events(group)
+			EffectType.Type.DEAL_DAMAGE, EffectType.Type.HEAL, EffectType.Type.PUMP, EffectType.Type.SWITCH_POSITIONS:
+				await _present_floating_text_events(group)
+			_:
+				push_error("GameView: no presentation handler for " + EffectType.type_to_string(event_type))
+
+func _present_floating_text_events(records: Array) -> void:
+	if headless:
+		return
+	var tweens: Array[Tween] = []
+	for record: Dictionary in records:
+		var data: Dictionary = record.get("data", {})
+		var presentation: Dictionary = data["presentation"]
+		tweens.append(AnimationsManagerAL.show_floating_text(get_parent(), presentation["position"], presentation["text"], presentation["color"]))
+	for tween: Tween in tweens:
+		if tween.is_valid() and tween.is_running():
+			await tween.finished
+
+func _present_deck_to_hand_events(records: Array) -> void:
+	var groups: Dictionary = {}
+	for record: Dictionary in records:
+		var data: Dictionary = record.get("data", {})
+		if data.get("deck_to_hand", false):
+			var destination: GameZone.e = data["destination_zone"]
+			if not groups.has(destination):
+				groups[destination] = []
+			groups[destination].append(data)
+	var tweens: Array[Tween] = []
+	for destination: GameZone.e in groups:
+		var entries: Array[Dictionary] = []
+		var seen: Array[CardData] = []
+		for data: Dictionary in groups[destination]:
+			var card: CardData = data["target"]
+			if card.current_zone == destination and card not in seen:
+				seen.append(card)
+				entries.append(data)
+		if entries.is_empty():
+			continue
+		var hand: CardHand = get_zone_container(destination) as CardHand
+		if not hand:
+			push_error("GameView: unable to present deck-to-hand events for invalid zones")
+			continue
+		var tween: Tween = _start_draw_animations(entries, hand, destination == GameZone.e.HAND_PLAYER)
+		if tween:
+			tweens.append(tween)
+	for tween: Tween in tweens:
+		if tween.is_valid() and tween.is_running():
+			await tween.finished
+
+func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_player: bool) -> Tween:
+	if headless:
+		return null
+
+	var card_views: Array[Card] = []
+	var deck_positions: Array[Vector3] = []
+	var source_decks: Array[Deck] = []
+
+	for data: Dictionary in entries:
+		var card_data: CardData = data["target"]
+		var source_deck: Deck = get_zone_container(data["origin_zone"]) as Deck
+		if not source_deck:
+			push_error("GameView: unable to present a draw from an invalid deck")
+			continue
+		var card_view: Card = card_data.get_card_object()
+		if not is_instance_valid(card_view):
+			card_view = create_card_view(card_data, GameZone.e.UNKNOWN)
+			if not card_view:
+				continue
+			add_child(card_view)
+		card_view.global_position = source_deck.global_position
 		card_views.append(card_view)
+		deck_positions.append(source_deck.global_position)
+		if source_deck not in source_decks:
+			source_decks.append(source_deck)
 	
-	# Arrange into hand: reparents cards to hand at correct fan positions,
-	# preserves card_representation at deck_position (via setPositionWithoutMovingRepresentation)
 	hand.arrange_cards_fan(card_views)
 	
-	# Record the final world positions (hand.global + fan offset per card)
 	var final_positions: Array[Vector3] = []
 	for card in card_views:
 		final_positions.append(card.global_position)
 	
-	# Update deck visual size
-	_deck.update_size()
+	for source_deck: Deck in source_decks:
+		source_deck.update_size()
 	
-	# Animate each card — draw_card sets card_representation.global_position = from_pos itself,
-	# then tweens to final_position. go_to_rest() (priority 0) is killed by draw_card (priority 1).
 	var draw_position_base = Vector3(0, 2, 1)
 	var last_tween: Tween = null
 	for i in range(card_views.size()):
@@ -663,7 +767,7 @@ func create_and_animate_drawn_cards(cards_to_draw: Array[CardData], is_player: b
 		var draw_position = draw_position_base + Vector3(offset_x, 0, 0)
 		
 		var tween = card_view.getAnimator().draw_card(
-			deck_position,
+			deck_positions[i],
 			draw_position,
 			final_positions[i],
 			i * 0.1,
@@ -672,11 +776,7 @@ func create_and_animate_drawn_cards(cards_to_draw: Array[CardData], is_player: b
 		if tween:
 			last_tween = tween
 	
-	# Wait for the last card's tween to finish (it has the longest stagger delay)
-	if last_tween:
-		await last_tween.finished
-	
-	return card_views
+	return last_tween
 
 ## Update extra deck outline visibility
 func update_extra_deck_outline(has_castable_cards: bool) -> void:
