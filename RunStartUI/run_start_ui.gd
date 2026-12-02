@@ -1,7 +1,7 @@
 extends Control
 class_name RunStartUI
 
-const GAME_VIEW = "uid://diasc2vlc4hu1"
+const GAME_VIEW: String = "res://Game/scenes/game_controller.tscn"
 
 @onready var start: Button = $Button
 @onready var grid_container: GridContainer = $GridContainer
@@ -35,5 +35,11 @@ func _on_start_pressed() -> void:
 	if not pressed:
 		return
 	var archetype_id: String = pressed.get_meta("archetype_id")
-	DeckConfigAL.load_deck_from_file("res://DeckData/" + archetype_id.capitalize() + ".json")
-	get_tree().change_scene_to_file(GAME_VIEW)
+	if not DeckConfigAL.load_deck_from_file("res://DeckData/" + archetype_id.capitalize() + ".json"):
+		push_error("RunStartUI: unable to load the selected archetype")
+		return
+	AdventureRunAL.start_run()
+	var result: Error = get_tree().change_scene_to_file(GAME_VIEW)
+	if result != OK:
+		push_error("RunStartUI: unable to open the first fight: %s" % error_string(result))
+		AdventureRunAL.clear_run()

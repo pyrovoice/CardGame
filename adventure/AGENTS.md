@@ -19,7 +19,15 @@ This folder owns the systems that manage the player's **current run outside comb
 - A run has six bosses: three mid bosses and three ultimate bosses, alternating and starting with a mid boss. Winning the sixth boss ends the run in victory.
 - Do not use a Slay the Spire-style fixed branching node map as the travel model. The player should have flexible choices of actions while traveling and between fights; retain the boss-meter requirement without forcing a single predetermined route.
 
-## Exploration choices (objective, not yet implemented)
+## Implemented run flow
+
+- `run_state.gd` owns the current in-memory run, three-card offer, EP, boss meter, life, fight type and result. `adventure_run.gd` holds that state across scenes. Starting a new run creates fresh state.
+- `adventure_ui.tscn` offers event cards; hold or use keyboard accept to enter a fight, and drag a non-fight card to the highlighted right quarter to destroy it. Replacing an event leaves the other slots unchanged and keeps at least one fight available. The Challenge boss button is available while exploring, including before the meter reaches 10; it does not consume an offer card.
+- Run-start loads the selected deck and opens a normal first fight, without consuming an event offer. A victory opens Adventure for the player's next choice; defeat ends the run. Combat receives run life, resets shields, uses the Necromancer encounter as a placeholder, and reports win/loss once before returning to Adventure. Standalone combat continues to return to the main menu.
+- A normal victory grants 1 EP; a boss victory grants 5 EP and then subtracts 10 from the boss meter. Six boss wins end the run; losses end it in defeat. Elite fights and service execution are not implemented yet.
+- Services are shown as unavailable; they cannot charge EP. Healing is intended to offer a restored heart or an exploration-point reward, but its pricing and details are not implemented.
+
+## Exploration choices
 
 - Exploration mimics the in-game card destruction system: the player is offered three event cards at a time.
 - Event card types: fight encounter, shop, card removal service, card improvement service, healing service.

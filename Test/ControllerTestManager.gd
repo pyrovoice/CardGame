@@ -6814,3 +6814,310 @@ func test_player_interface_reports_any_player_activation_result() -> bool:
 	if not assert_test_true(any_player_result, "Any-player permission allows opponent Doom activation"):
 		return false
 	return assert_test_equal(doom.countdown, 3, "Interface activation applies the high-power alternative")
+
+func test_adventure_opening_fight_precedes_exploration() -> bool:
+	AdventureRunAL.start_run()
+	var run: AdventureRunState = AdventureRunAL.state
+	var offer: Array[AdventureRunState.EventKind] = run.offer.duplicate()
+	var starting_phase: AdventureRunState.Phase = run.phase
+	var fight_kind: AdventureRunState.FightKind = run.active_fight
+	var starting_slot: int = run.active_slot
+	game.game_data.player_life.setValue(3)
+	var destination: String = game._record_combat_result(true)
+	AdventureRunAL.clear_run()
+	if not assert_test_equal(starting_phase, AdventureRunState.Phase.IN_COMBAT, "A new run starts in its first fight"):
+		return false
+	if not assert_test_equal(fight_kind, AdventureRunState.FightKind.NORMAL, "The first fight is normal"):
+		return false
+	if not assert_test_equal(starting_slot, -1, "The opening fight does not consume an event"):
+		return false
+	if not assert_test_equal(destination, "res://adventure/adventure_ui.tscn", "Winning the opening fight opens Adventure"):
+		return false
+	if not assert_test_equal(run.phase, AdventureRunState.Phase.EXPLORING, "Victory enables exploration"):
+		return false
+	if not assert_test_equal(run.exploration_points, 1, "Opening victory grants a normal fight reward"):
+		return false
+	if not assert_test_equal(run.boss_meter, 1, "Opening victory advances the boss meter"):
+		return false
+	return assert_test_equal(run.offer, offer, "Opening victory preserves the choices for exploration")
+
+func test_adventure_opening_defeat_ends_run() -> bool:
+	AdventureRunAL.start_run()
+	var run: AdventureRunState = AdventureRunAL.state
+	game.game_data.player_life.setValue(0)
+	var destination: String = game._record_combat_result(false)
+	AdventureRunAL.clear_run()
+	if not assert_test_equal(destination, "res://adventure/adventure_ui.tscn", "Opening defeat opens the run result screen"):
+		return false
+	if not assert_test_equal(run.phase, AdventureRunState.Phase.LOST, "Opening defeat ends the run"):
+		return false
+	return assert_test_equal(run.exploration_points, 0, "Opening defeat gives no reward")
+
+func test_admin_win_fight_reports_adventure_victory_once() -> bool:
+	AdventureRunAL.start_run()
+	var run: AdventureRunState = AdventureRunAL.state
+	var combat := Game.new()
+	combat.game_data = GameData.new()
+	combat.game_data.player_life.setValue(2)
+	var console_scene: PackedScene = load("res://Game/scenes/AdminConsole.tscn")
+	var console: AdminConsole = console_scene.instantiate()
+	console.game = combat
+	test_runner.add_child(console)
+	var win_button: Button = console.get_node("WinFight")
+	win_button.pressed.emit()
+	win_button.pressed.emit()
+	var finished: bool = combat.combat_finished
+	console.free()
+	combat.free()
+	AdventureRunAL.clear_run()
+	if not assert_test_true(finished, "Admin win ends combat"):
+		return false
+	if not assert_test_equal(run.phase, AdventureRunState.Phase.EXPLORING, "Admin win continues to exploration"):
+		return false
+	if not assert_test_equal(run.life, 2, "Admin win preserves remaining life"):
+		return false
+	if not assert_test_equal(run.exploration_points, 1, "Repeated admin wins award EP only once"):
+		return false
+	return assert_test_equal(run.boss_meter, 1, "Admin win advances boss pacing normally")
+
+func test_adventure_event_offer_and_destroy() -> bool:
+	var run := AdventureRunState.new()
+	if not assert_test_equal(run.offer.size(), 3, "Adventure offers exactly three events"):
+		return false
+	var fight_slot: int = run.offer.find(AdventureRunState.EventKind.FIGHT)
+	if not assert_test_true(fight_slot >= 0, "Adventure always offers a fight"):
+		return false
+	if not assert_test_false(run.destroy_event(fight_slot), "Fight events cannot be destroyed"):
+		return false
+	var slot: int = 0 if fight_slot != 0 else 1
+	var other_slot: int = 3 - fight_slot - slot
+	var other: AdventureRunState.EventKind = run.offer[other_slot]
+	if not assert_test_true(run.destroy_event(slot), "Non-fight events can be destroyed"):
+		return false
+	if not assert_test_equal(run.offer[other_slot], other, "Unused offer slots are preserved"):
+		return false
+	if not assert_test_equal(run.exploration_points, 1, "Destroying an event grants one EP"):
+		return false
+	return assert_test_equal(run.boss_meter, 1, "Gaining EP raises the boss meter equally")
+
+func test_adventure_normal_fight_handoff_and_life() -> bool:
+	var run := AdventureRunState.new()
+	AdventureRunAL.state = run
+	var slot: int = run.offer.find(AdventureRunState.EventKind.FIGHT)
+	if not assert_test_true(run.begin_fight(slot), "A fight begins from its event card"):
+		return false
+	game.game_data.player_life.setValue(2)
+	var destination: String = game._record_combat_result(true)
+	AdventureRunAL.clear_run()
+	if not assert_test_equal(destination, "res://adventure/adventure_ui.tscn", "Combat returns to Adventure"):
+		return false
+	if not assert_test_equal(run.phase, AdventureRunState.Phase.EXPLORING, "A normal victory continues the run"):
+		return false
+	if not assert_test_equal(run.life, 2, "Remaining life is carried across fights"):
+		return false
+	if not assert_test_equal(run.exploration_points, 1, "A normal victory grants one EP"):
+		return false
+	if not assert_test_equal(run.boss_meter, 1, "Fight rewards also increase the boss meter"):
+		return false
+	return assert_test_true(run.offer.has(AdventureRunState.EventKind.FIGHT), "Replacement retains a playable fight")
+
+func test_adventure_defeat_ends_run_without_reward() -> bool:
+	var run := AdventureRunState.new()
+	run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT))
+	if not assert_test_true(run.finish_fight(false, 0), "Combat loss is recorded"):
+		return false
+	if not assert_test_equal(run.phase, AdventureRunState.Phase.LOST, "Loss ends the run"):
+		return false
+	if not assert_test_equal(run.exploration_points, 0, "A loss gives no fight reward"):
+		return false
+	return assert_test_false(run.finish_fight(false, 0), "A result cannot be applied twice")
+
+func test_adventure_boss_threshold_and_six_victories() -> bool:
+	var run := AdventureRunState.new()
+	run.exploration_points = 30
+	run.boss_meter = 10
+	if not assert_test_false(run.can_spend_points(1), "Spending EP is locked when a boss is pending"):
+		return false
+	if not assert_test_true(run.can_spend_points(0), "Free actions remain available when a boss is pending"):
+		return false
+	for index in range(6):
+		run.boss_meter = 10 if index != 1 else 12
+		var slot: int = run.offer.find(AdventureRunState.EventKind.FIGHT)
+		if not assert_test_true(run.begin_fight(slot), "A pending boss must be entered as a fight"):
+			return false
+		var expected: AdventureRunState.FightKind = AdventureRunState.FightKind.MID_BOSS if index % 2 == 0 else AdventureRunState.FightKind.ULTIMATE_BOSS
+		if not assert_test_equal(run.active_fight, expected, "Bosses alternate starting with a mid boss"):
+			return false
+		var before_ep: int = run.exploration_points
+		if not assert_test_true(run.finish_fight(true, 2), "Boss victory is accepted"):
+			return false
+		if not assert_test_equal(run.exploration_points, before_ep + 5, "Boss victory grants five EP"):
+			return false
+		if not assert_test_equal(run.boss_meter, 7 if index == 1 else 5, "Boss reward increases meter before subtracting ten"):
+			return false
+		if not assert_test_equal(run.bosses_won, index + 1, "Boss victory counts once"):
+			return false
+		if index < 5 and not assert_test_equal(run.phase, AdventureRunState.Phase.EXPLORING, "Run continues before sixth boss"):
+			return false
+	return assert_test_equal(run.phase, AdventureRunState.Phase.WON, "Sixth boss victory wins the run")
+
+func test_adventure_offer_replacement_preserves_fight() -> bool:
+	var run := AdventureRunState.new()
+	for _i in range(30):
+		var slot: int = run.offer.find(AdventureRunState.EventKind.FIGHT)
+		if not assert_test_true(slot >= 0, "Every offer contains an enterable fight"):
+			return false
+		if not assert_test_true(run.begin_fight(slot), "An offered fight can start"):
+			return false
+		if not assert_test_true(run.finish_fight(true, 3), "A fight can finish"):
+			return false
+		if run.phase == AdventureRunState.Phase.WON:
+			break
+	return assert_test_true(run.phase == AdventureRunState.Phase.EXPLORING or run.phase == AdventureRunState.Phase.WON, "Repeated fights keep valid run state")
+
+func test_adventure_combat_standalone_result_unchanged() -> bool:
+	AdventureRunAL.clear_run()
+	return assert_test_equal(game._record_combat_result(true), "res://MainMenu/scenes/MainMenu.tscn", "Standalone combat returns to the main menu")
+
+func test_adventure_spending_and_boss_lock() -> bool:
+	var run := AdventureRunState.new()
+	run.exploration_points = 4
+	run.boss_meter = 9
+	if not assert_test_true(run.spend_points(2), "Affordable EP services can be paid"):
+		return false
+	if not assert_test_equal(run.exploration_points, 2, "Service subtracts its data-provided cost"):
+		return false
+	if not assert_test_equal(run.boss_meter, 9, "Spending EP does not reduce the boss meter"):
+		return false
+	run.boss_meter = 10
+	if not assert_test_false(run.spend_points(1), "Boss pending blocks EP spending"):
+		return false
+	return assert_test_equal(run.exploration_points, 2, "Rejected payment does not spend EP")
+
+func test_adventure_early_boss_can_make_meter_negative() -> bool:
+	var run := AdventureRunState.new()
+	var before: Array[AdventureRunState.EventKind] = run.offer.duplicate()
+	if not assert_test_true(run.challenge_boss(), "Boss may be challenged at zero meter"):
+		return false
+	if not assert_test_equal(run.active_fight, AdventureRunState.FightKind.MID_BOSS, "The first early boss is a mid boss"):
+		return false
+	if not assert_test_true(run.finish_fight(true, 2), "Early boss victory is accepted"):
+		return false
+	if not assert_test_equal(run.boss_meter, -5, "Early boss reward and reduction can leave a negative meter"):
+		return false
+	if not assert_test_equal(run.exploration_points, 5, "Early boss still awards five EP"):
+		return false
+	if not assert_test_equal(run.offer, before, "Challenging a boss preserves all three offered events"):
+		return false
+	if not assert_test_true(run.challenge_boss(), "The next boss can be challenged early"):
+		return false
+	return assert_test_equal(run.active_fight, AdventureRunState.FightKind.ULTIMATE_BOSS, "The next boss alternates to ultimate")
+
+func test_adventure_screen_offers_cards_and_challenge_button() -> bool:
+	var run := AdventureRunState.new()
+	AdventureRunAL.state = run
+	var scene: PackedScene = load("res://adventure/adventure_ui.tscn")
+	var screen: Control = scene.instantiate()
+	test_runner.add_child(screen)
+	var cards: HBoxContainer = screen.get_node("Layout/Offer")
+	var boss: Button = screen.get_node("Layout/Boss")
+	var count: int = cards.get_child_count()
+	var boss_visible: bool = boss.visible
+	var boss_label: String = boss.text
+	var non_fight_slot: int = 0 if run.offer[0] != AdventureRunState.EventKind.FIGHT else 1
+	var card: AdventureEventCard = cards.get_child(non_fight_slot)
+	card._held = true
+	card._on_hold()
+	var service_message: String = screen.get_node("Layout/Message").text
+	card.destroy_requested.emit(non_fight_slot)
+	var refreshed_count: int = cards.get_child_count()
+	var ep: int = run.exploration_points
+	screen.free()
+	AdventureRunAL.clear_run()
+	if not assert_test_equal(count, 3, "Adventure screen renders three event cards"):
+		return false
+	if not assert_test_true(boss_visible and boss_label.contains("mid"), "Early boss button is visible"):
+		return false
+	if not assert_test_true(service_message.contains("not available yet"), "Unimplemented services report their status"):
+		return false
+	if not assert_test_equal(refreshed_count, 3, "Destroying a card refreshes exactly one offer slot"):
+		return false
+	return assert_test_equal(ep, 1, "The UI destruction action updates run state")
+
+func test_adventure_screen_mouse_hold_and_drag() -> bool:
+	var run := AdventureRunState.new()
+	AdventureRunAL.state = run
+	var scene: PackedScene = load("res://adventure/adventure_ui.tscn")
+	var screen: Control = scene.instantiate()
+	test_runner.add_child(screen)
+	await test_runner.get_tree().process_frame
+	var cards: HBoxContainer = screen.get_node("Layout/Offer")
+	var service_slot: int = 0 if run.offer[0] != AdventureRunState.EventKind.FIGHT else 1
+	var service: Control = cards.get_child(service_slot)
+	var start_pos: Vector2 = service.get_global_rect().get_center()
+	_adventure_mouse_button(start_pos, true)
+	await test_runner.get_tree().create_timer(AdventureEventCard.HOLD_SECONDS + 0.1).timeout
+	_adventure_mouse_button(start_pos, false)
+	await test_runner.get_tree().process_frame
+	var service_message: String = screen.get_node("Layout/Message").text
+	_adventure_mouse_button(start_pos, true)
+	var drop_pos := Vector2(screen.get_viewport_rect().size.x * 0.9, start_pos.y)
+	var motion := InputEventMouseMotion.new()
+	motion.position = drop_pos
+	motion.global_position = drop_pos
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	Input.parse_input_event(motion)
+	await test_runner.get_tree().process_frame
+	_adventure_mouse_button(drop_pos, false)
+	await test_runner.get_tree().process_frame
+	var points: int = run.exploration_points
+	var meter: int = run.boss_meter
+	screen.free()
+	AdventureRunAL.clear_run()
+	if not assert_test_true(service_message.contains("not available yet"), "Holding a service displays its status"):
+		return false
+	if not assert_test_equal(points, 1, "Dragging a service to the drop zone awards EP"):
+		return false
+	return assert_test_equal(meter, 1, "Dragging a service also advances the boss meter")
+
+func _adventure_mouse_button(position: Vector2, pressed: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.position = position
+	event.global_position = position
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = pressed
+	event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+	Input.parse_input_event(event)
+
+func test_adventure_combat_restores_shield_and_carries_life() -> bool:
+	var run := AdventureRunState.new()
+	run.life = 2
+	run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT))
+	AdventureRunAL.state = run
+	var scene: PackedScene = load("res://Game/scenes/game_controller.tscn")
+	var next_game: Game = scene.instantiate()
+	next_game.doStartGame = false
+	test_runner.add_child(next_game)
+	var life: int = next_game.game_data.player_life.getValue()
+	var shield: int = next_game.game_data.player_shield.getValue()
+	next_game.free()
+	CardPaymentManagerAL.set_game_context(game)
+	AdventureRunAL.clear_run()
+	if not assert_test_equal(life, 2, "Combat starts with life remaining from the run"):
+		return false
+	return assert_test_equal(shield, 3, "Shield is restored for each fight")
+
+func test_adventure_combat_result_is_reported_once() -> bool:
+	var run := AdventureRunState.new()
+	run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT))
+	AdventureRunAL.state = run
+	var isolated := Game.new()
+	isolated.game_data = GameData.new()
+	isolated.game_data.player_life.setValue(2)
+	isolated._finish_combat(true)
+	isolated._finish_combat(true)
+	isolated.free()
+	AdventureRunAL.clear_run()
+	if not assert_test_equal(run.exploration_points, 1, "Repeated combat-end checks award the fight only once"):
+		return false
+	return assert_test_equal(run.life, 2, "Reported result preserves remaining life")

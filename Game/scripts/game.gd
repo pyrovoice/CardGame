@@ -40,6 +40,7 @@ var state_based_actions_pending: bool = false
 var is_checking_state_based_actions: bool = false
 var state_based_defer_depth: int = 0
 var countdown_sacrifices: Array[GameEventScript] = []
+var combat_finished: bool = false
 
 # Orphaned abilities - triggered abilities not attached to any card (e.g., delayed effects)
 # These persist independently and clean up after resolution
@@ -109,6 +110,8 @@ func _ready() -> void:
 	# Initialize MVC architecture
 	# Model: Game state and data
 	game_data = GameData.new()
+	if AdventureRunAL.state and AdventureRunAL.state.phase == AdventureRunState.Phase.IN_COMBAT:
+		game_data.player_life.setValue(AdventureRunAL.state.life)
 	
 	# View: Visual representation (loaded from scene)
 	game_view.setup()
@@ -133,7 +136,8 @@ func _ready() -> void:
 		game_data.playerDeckList.consumable_cards = deck_list.consumable_cards
 		game_data.opponentDeckList.deck_cards = _build_default_opponent_deck()
 		# TODO: Replace with encounter selection once one exists; Necromancer is the only encounter for now.
-		game_data.encounter_deck_list = EncounterDeckList.load_from_file("res://DeckData/Opponents/Necromancer.json")
+		var encounter_path: String = AdventureRunState.ENCOUNTER_PATH
+		game_data.encounter_deck_list = EncounterDeckList.load_from_file(encounter_path)
 		# Register persistent archetype abilities
 		ArchetypeEffectLibrary.create_and_register(DeckConfigAL.current_archetype_id, self)
 	else:
@@ -1267,12 +1271,45 @@ func _apply_state_based_actions() -> void:
 	if dying_creatures.size() > 0:
 		print("  ✅ [SBA] Finished processing ", dying_creatures.size(), " death(s)")
 	if game_data.player_life.getValue() <= 0:
-		get_tree().change_scene_to_file("res://MainMenu/scenes/MainMenu.tscn")
+		_finish_combat(false)
+		return
 	if game_data.player_points.getValue() >= 6:
-		get_tree().change_scene_to_file("res://MainMenu/scenes/MainMenu.tscn")
+		_finish_combat(true)
+		return
 	_check_locations_capture()
 	# Check and highlight castable cards
 	highlightCastableCards()
+
+func _finish_combat(won: bool) -> void:
+	if combat_finished:
+		return
+	combat_finished = true
+	var destination: String = _record_combat_result(won)
+	if destination.is_empty():
+		combat_finished = false
+		return
+	call_deferred("_change_scene_after_combat", destination)
+
+func _record_combat_result(won: bool) -> String:
+	var destination: String = "res://MainMenu/scenes/MainMenu.tscn"
+	if AdventureRunAL.state and AdventureRunAL.state.phase == AdventureRunState.Phase.IN_COMBAT:
+		if not AdventureRunAL.state.finish_fight(won, maxi(0, game_data.player_life.getValue())):
+			push_error("Game: could not report the combat result")
+			return ""
+		destination = "res://adventure/adventure_ui.tscn"
+	return destination
+
+func _change_scene_after_combat(destination: String) -> void:
+	var result: Error = get_tree().change_scene_to_file(destination)
+	if result != OK:
+		push_error("Game: could not leave combat: %s" % error_string(result))
+
+func _exit_tree() -> void:
+	if game_data:
+		for zone: GameZone.e in GameZone.e.values():
+			if zone != GameZone.e.UNKNOWN:
+				for card: CardData in game_data.get_cards_in_zone(zone):
+					ReplacementEffectRegistry.unregister_all_for_card(card)
 
 func _refill_decks_at_end_of_turn():
 	"""Refill the player's deck and each Lieutenant's deck once low, called at end of turn.

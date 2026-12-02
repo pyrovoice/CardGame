@@ -8,18 +8,18 @@ var current_archetype_id: String = ""
 func setup_default_decks() -> void:
 	load_deck_from_file("res://DeckData/Punglynd.json")
 
-func load_deck_from_file(path: String) -> void:
+func load_deck_from_file(path: String) -> bool:
 	var file = FileAccess.open(path, FileAccess.READ)
 	if not file:
 		push_error("DeckConfig: could not open deck file: " + path)
-		return
+		return false
 
 	var json = JSON.new()
 	var err = json.parse(file.get_as_text())
 	file.close()
 	if err != OK:
 		push_error("DeckConfig: JSON parse error in '%s': %s" % [path, json.get_error_message()])
-		return
+		return false
 
 	var data: Dictionary = json.get_data()
 	current_archetype_id = (data.get("name", "") as String).to_lower()
@@ -33,6 +33,7 @@ func load_deck_from_file(path: String) -> void:
 
 	for card_name in data.get("cards", []):
 		player_deck_building_data.add_owned_card(card_name)
+	return true
 
 func _parse_color(color_str: String) -> CardData.CardColor:
 	match color_str.to_lower():

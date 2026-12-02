@@ -63,3 +63,11 @@ offset_top = 234.0
 offset_right = 737.0
 offset_bottom = 262.0
 text = "Draw Card"
+
+[node name="WinFight" type="Button" parent="."]
+layout_mode = 0
+offset_left = 651.0
+offset_top = 281.0
+offset_right = 737.0
+offset_bottom = 313.0
+text = "Win Fight"
