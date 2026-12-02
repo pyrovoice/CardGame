@@ -34,13 +34,31 @@ class CliRunnerTests(unittest.TestCase):
 
     def test_run_godot_rejects_bad_or_missing_results(self):
         for output in ("", run_tests.PREFIX + "not json\n",
-                       run_tests.PREFIX + '{"suite": "view"}\n'):
+                       run_tests.PREFIX + '{"suite": "view"}\n',
+                       (run_tests.PREFIX + '{"suite": "controller"}\n') * 2):
             with self.subTest(output=output):
                 completed = subprocess.CompletedProcess([], 0, stdout=output)
                 with mock.patch.object(run_tests.subprocess, "run", return_value=completed):
                     record, _, problem = run_tests.run_godot("godot", "controller", "--list", 5)
                 self.assertIsNone(record)
                 self.assertIsNotNone(problem)
+
+    def test_run_godot_reports_missing_executable(self):
+        with mock.patch.object(run_tests.subprocess, "run", side_effect=FileNotFoundError("missing")):
+            record, output, problem = run_tests.run_godot("missing", "view", "--list", 5)
+        self.assertIsNone(record)
+        self.assertEqual(output, "")
+        self.assertIn("Could not start Godot", problem)
+
+    def test_run_godot_accepts_view_record_and_passes_suite_argument(self):
+        record = {"suite": "view", "tests": ["test_animation_completion"]}
+        output = run_tests.PREFIX + json.dumps(record) + "\n"
+        completed = subprocess.CompletedProcess([], 0, stdout=output)
+        with mock.patch.object(run_tests.subprocess, "run", return_value=completed) as run:
+            actual, _, problem = run_tests.run_godot("godot", "view", "--list", 5)
+        self.assertEqual(actual, record)
+        self.assertIsNone(problem)
+        self.assertEqual(run.call_args.args[0][-2:], ["view", "--list"])
 
     def test_run_godot_rejects_nonzero_exit_even_with_result(self):
         output = run_tests.PREFIX + '{"suite": "controller", "tests": ["test_x"]}\n'
@@ -92,13 +110,112 @@ class CliRunnerTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(run.call_count, 1)
 
-    def test_view_and_both_suites_are_rejected(self):
-        for suite in ("view", "both"):
-            with self.subTest(suite=suite), mock.patch.object(run_tests, "run_godot") as run:
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
-                    run_tests.main(["--suite", suite])
-                self.assertEqual(exc.exception.code, 2)
-                run.assert_not_called()
+    def test_suite_selection_and_exact_test_filter(self):
+        test_names = {
+            "controller": ["test_shared", "test_controller"],
+            "view": ["test_shared", "test_view"],
+        }
+        cases = [
+            ([], [("controller", "--list"), ("controller", "test_shared"),
+                  ("controller", "test_controller")]),
+            (["--suite", "view"], [("view", "--list"), ("view", "test_shared"),
+                                   ("view", "test_view")]),
+            (["--suite", "both"], [("controller", "--list"), ("controller", "test_shared"),
+                                   ("controller", "test_controller"), ("view", "--list"),
+                                   ("view", "test_shared"), ("view", "test_view")]),
+            (["--suite", "view", "--test", "test_view"],
+             [("view", "--list"), ("view", "test_view")]),
+            (["--suite", "both", "--test", "test_view"],
+             [("controller", "--list"), ("view", "--list"), ("view", "test_view")]),
+            (["--suite", "both", "--test", "test_shared"],
+             [("controller", "--list"), ("controller", "test_shared"),
+              ("view", "--list"), ("view", "test_shared")]),
+        ]
+
+        def fake_run(_godot, suite, name, _timeout):
+            if name == "--list":
+                return {"suite": suite, "tests": test_names[suite]}, "", None
+            return {"suite": suite, "result": {
+                "test": name, "passed": True, "error": "", "duration_ms": 1
+            }}, "", None
+
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                with mock.patch.object(run_tests, "run_godot", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = run_tests.main(arguments + ["--jobs", "1"])
+                self.assertEqual(code, 0)
+                self.assertEqual([(call.args[1], call.args[2]) for call in run.call_args_list],
+                                 expected)
+
+    def test_unknown_test_in_both_suites_fails_after_both_discoveries(self):
+        def fake_run(_godot, suite, name, _timeout):
+            self.assertEqual(name, "--list")
+            return {"suite": suite, "tests": ["test_example"]}, "", None
+
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=fake_run) as run:
+            with contextlib.redirect_stdout(output):
+                code = run_tests.main(["--suite", "both", "--test", "test_missing"])
+        self.assertEqual(code, 1)
+        self.assertEqual([call.args[1] for call in run.call_args_list], ["controller", "view"])
+        self.assertIn("unknown test test_missing", output.getvalue())
+
+    def test_both_continues_after_one_discovery_failure(self):
+        def fake_run(_godot, suite, name, _timeout):
+            if suite == "controller":
+                return None, "", "Timed out"
+            if name == "--list":
+                return {"suite": suite, "tests": ["test_view"]}, "", None
+            return {"suite": suite, "result": {
+                "test": name, "passed": True, "error": "", "duration_ms": 1
+            }}, "", None
+
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=fake_run):
+            with contextlib.redirect_stdout(output):
+                code = run_tests.main(["--suite", "both", "--test", "test_view"])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR controller discovery: Timed out", output.getvalue())
+        self.assertIn("ASSERTIONS PASS view/test_view", output.getvalue())
+        self.assertNotIn("unknown test", output.getvalue())
+
+    def test_discovery_failure_does_not_claim_test_is_unknown(self):
+        def fake_run(_godot, suite, _name, _timeout):
+            if suite == "controller":
+                return None, "", "Timed out"
+            return {"suite": suite, "tests": ["test_view"]}, "", None
+
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=fake_run):
+            with contextlib.redirect_stdout(output):
+                code = run_tests.main(["--suite", "both", "--test", "test_missing"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("unknown test", output.getvalue())
+
+    def test_both_continues_after_controller_assertion_failure(self):
+        def fake_run(_godot, suite, name, _timeout):
+            if name == "--list":
+                return {"suite": suite, "tests": ["test_shared"]}, "", None
+            return {"suite": suite, "result": {
+                "test": name, "passed": suite == "view", "error": "failed",
+                "duration_ms": 1
+            }}, "", None
+
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=fake_run):
+            with contextlib.redirect_stdout(output):
+                code = run_tests.main(["--suite", "both", "--test", "test_shared"])
+        self.assertEqual(code, 1)
+        self.assertIn("ASSERTIONS FAIL controller/test_shared", output.getvalue())
+        self.assertIn("ASSERTIONS PASS view/test_shared", output.getvalue())
+
+    def test_invalid_suite_is_rejected(self):
+        with mock.patch.object(run_tests, "run_godot") as run:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                run_tests.main(["--suite", "invalid"])
+            self.assertEqual(exc.exception.code, 2)
+            run.assert_not_called()
 
     def test_empty_discovery_is_not_success(self):
         discovery = {"suite": "controller", "tests": []}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the controller test scenarios in isolated Godot processes."""
+"""Run controller and view test scenarios in isolated Godot processes."""
 
 import argparse
 from collections import Counter
@@ -77,8 +77,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"),
                         help="Godot executable (default: GODOT_BIN or godot on PATH)")
-    parser.add_argument("--suite", choices=("controller",), default="controller")
-    parser.add_argument("--test", help="Run one exact controller test name")
+    parser.add_argument("--suite", choices=("controller", "view", "both"), default="controller",
+                        help="Suite to run (default: controller)")
+    parser.add_argument("--test", help="Run an exact test name in the selected suite(s)")
     parser.add_argument("--timeout", type=float, default=30,
                         help="Maximum seconds per Godot process (default: 30)")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
@@ -98,7 +99,9 @@ def main(argv=None):
     passed = 0
     failed = 0
     tests_with_engine_errors = 0
-    suites = (args.suite,)
+    suites = ("controller", "view") if args.suite == "both" else (args.suite,)
+    test_found = False
+    discovery_failed = False
 
     def collect(suite, name, outcome):
         record, output, problem = outcome
@@ -118,6 +121,7 @@ def main(argv=None):
         if problem:
             print(f"ERROR {suite} discovery: {problem}", flush=True)
             infrastructure_failures += 1
+            discovery_failed = True
             continue
         tests = record.get("tests")
         if (not isinstance(tests, list) or not tests
@@ -125,12 +129,12 @@ def main(argv=None):
                 or len(tests) != len(set(tests))):
             print(f"ERROR {suite} discovery: invalid or empty test list", flush=True)
             infrastructure_failures += 1
+            discovery_failed = True
             continue
         if args.test:
             if args.test not in tests:
-                print(f"ERROR {suite}: unknown test {args.test}", flush=True)
-                infrastructure_failures += 1
                 continue
+            test_found = True
             tests = [args.test]
         print(f"\nRunning {len(tests)} {suite} test(s) with up to {args.jobs} workers", flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as executor:
@@ -157,6 +161,10 @@ def main(argv=None):
                     failed += 1
                     print(f"ASSERTIONS FAIL {suite}/{test_name}: "
                           f"{record['result']['error']}{error_suffix}", flush=True)
+
+    if args.test and not test_found and not discovery_failed:
+        print(f"ERROR {args.suite}: unknown test {args.test} in selected suite(s)", flush=True)
+        infrastructure_failures += 1
 
     if error_counts:
         print("\nGodot errors (counts across discovery and test processes):")

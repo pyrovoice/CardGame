@@ -1,9 +1,13 @@
 Automated game tests:
 - Install Godot 4.5 and Python 3. From the project root, run:
   python3 Test/run_tests.py --godot /path/to/godot
-- The command runs only controller tests. Use --test test_card_creation to run
-  one exact test. View tests remain available through the in-game test UI.
+- The default is the controller suite. Use --suite view for view tests or
+  --suite both for both suites. Use --test NAME to run an exact test name;
+  with both suites it runs in each suite containing that name, and fails if
+  neither contains it. For example:
+  python3 Test/run_tests.py --suite view --test test_animation_completion
   Controller tests skip view updates but still load the game scene and assets.
+  View tests use animations even though Godot runs with the headless display.
 - Each test runs in its own Godot process with isolated user data and a
   30-second timeout. Up to four tests run concurrently; use --jobs 1 for serial
   execution or --jobs N to set concurrency. Set --timeout SECONDS to change

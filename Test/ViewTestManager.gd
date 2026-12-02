@@ -67,6 +67,10 @@ class _MixedPresentationEffect extends Effect:
 func _start_draw_for_view_test(amount: int, result: Array) -> void:
 	result.append(await game.drawCard(amount, true, "TurnStart"))
 
+func _play_card_for_view_test(card: CardData, destination: GameZone.e, completed: Array) -> void:
+	await game.tryPlayCard(card, destination)
+	completed.append(true)
+
 func _check_grouped_draw(replacement: ReplacementEffect, expected: int) -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	var cards: Array[CardData] = []
@@ -236,32 +240,53 @@ func test_goblin_boss_extra_deck_casting():
 		return false
 
 func test_combat_zone_button_click():
-	"""Test clicking combat zone resolve button changes zone resolution state"""
-	# Setup: Create a creature and place it in a combat zone
+	"""Test starting and resolving combat with the combat zone button."""
 	setPlayerGold(99)
 	
-	# Get the first combat zone and place the card there via proper game mechanics
-	var combat_zone = game.game_view.combat_zones[0] as CombatZone
-	var first_ally_spot: GridContainer3D = combat_zone.getFirstEmptyLocation(true)
-	var card_template = CardLoaderAL.getCardByName("goblin pair")
-	var card_data = game.createCardData(card_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	var zone_index = game.game_view.get_combat_zones().find(combat_zone)
-	var dest_zone = (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
-	await game.execute_move_card(card_data, dest_zone)
-
-	var card_in_spot = first_ally_spot.get_child(0)
-	if not assert_test_equal(card_in_spot, card_data.get_card_object(), "Card should be placed in the combat spot (VIEW LAYER)"):
+	var combat_zone: CombatZone = game.game_view.combat_zones[0]
+	var combat_data: CombatLocationData = game.game_data.get_combat_zone_data(combat_zone)
+	var player_card: CardData = createCardFromName("goblin pair", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var opponent_card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	if not assert_test_not_null(player_card, "Player creature should be created"):
+		return false
+	if not assert_test_not_null(opponent_card, "Opponent creature should be created"):
 		return false
 	
-	# Check initial state - combat should not be resolved (DATA LAYER)
+	if not assert_test_false(combat_data.isCombatStarted, "Combat should initially be unstarted"):
+		return false
 	if not assert_test_false(game.game_data.is_combat_resolved(combat_zone), "Combat should initially be unresolved"):
 		return false
-	
-	# Click the combat button and wait for resolution
-	await clickCombatButton(combat_zone)
-	
-	# Verify the combat zone state has changed - it should now be resolved (DATA LAYER)
-	if not assert_test_true(game.game_data.is_combat_resolved(combat_zone), "Combat should be resolved after clicking the button"):
+
+	await game._on_left_click(combat_zone.resolve_fight_button)
+	if not assert_test_true(combat_data.isCombatStarted, "First click should start combat"):
+		return false
+	if not assert_test_false(game.game_data.is_combat_resolved(combat_zone), "First click should not resolve combat"):
+		return false
+	if not assert_test_equal(game.game_data.get_card_zone(opponent_card), GameZone.e.COMBAT_OPPONENT_1,
+			"First click should move the opponent creature from camp into combat"):
+		return false
+	if not assert_test_equal(opponent_card.get_card_object().get_parent(), combat_zone.opponent_side,
+			"Opponent creature should be displayed in the combat grid"):
+		return false
+	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"First click should leave the player creature in camp"):
+		return false
+
+	await game.tryMoveCard(player_card, combat_zone)
+	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.COMBAT_PLAYER_1,
+			"Player should be able to move the creature into combat"):
+		return false
+	if not assert_test_equal(player_card.get_card_object().get_parent(), combat_zone.ally_side,
+			"Player creature should be displayed in the combat grid"):
+		return false
+
+	game._on_left_click(combat_zone.resolve_fight_button)
+	var deadline: int = Time.get_ticks_msec() + 10000
+	while not game.game_data.is_combat_resolved(combat_zone) and Time.get_ticks_msec() < deadline:
+		await test_runner.get_tree().process_frame
+	if not assert_test_true(game.game_data.is_combat_resolved(combat_zone), "Second click should resolve combat"):
+		return false
+	if not assert_test_false(combat_data.isCombatStarted, "Combat should no longer be started after resolution"):
 		return false
 	
 	return true
@@ -286,18 +311,33 @@ func test_replace_ui_optional_selection() -> bool:
 	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
 	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
-	# Simulate user clicking confirm on the Replace UI without selecting a target (normal casting)
-	# Use call_deferred so _on_validate_pressed fires AFTER await selection_completed is set up
-	# (selection_started emits before the await line is reached, so sync calls won't work)
+	var selection_state := {"started": false, "optional": false, "empty": false, "button_enabled": false}
 	game.selection_manager.selection_started.connect(
 		func():
-			game.selection_manager.call_deferred("_on_validate_pressed"),
+			selection_state["started"] = true
+			selection_state["optional"] = game.selection_manager.current_selection.request.is_optional
+			selection_state["empty"] = game.selection_manager.current_selection.selected_cards.is_empty()
+			selection_state["button_enabled"] = not game.game_view.main_action_button.disabled
+			var confirm = func():
+				if selection_state["button_enabled"]:
+					game.game_view.main_action_button.pressed.emit()
+				else:
+					game.selection_manager.cancel_selection()
+			confirm.call_deferred(),
 		CONNECT_ONE_SHOT
 	)
 	
-	# Play the childbearer card - will open Replace UI, our handler confirms it immediately
 	await game.tryPlayCard(childbearer_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
+
+	if not assert_test_true(selection_state["started"], "Replace selection should be shown"):
+		return false
+	if not assert_test_true(selection_state["optional"], "Replace selection should be optional"):
+		return false
+	if not assert_test_true(selection_state["empty"], "No replacement target should be selected"):
+		return false
+	if not assert_test_true(selection_state["button_enabled"], "Confirm button should be enabled without a target"):
+		return false
 	
 	# Verify final state - both cards should be in play (normal casting)
 	var final_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
@@ -510,7 +550,8 @@ func test_cancel_cast_mid_selection() -> bool:
 		return false
 
 	# --- Second cast: start, select target, validate ---
-	game.tryPlayCard(bolt_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var cast_completed: Array = []
+	_play_card_for_view_test(bolt_card, GameZone.e.LOCATION_1_PLAYER_CAMP, cast_completed)
 	if not await waitForSelectionStart(30):
 		return false
 
@@ -521,9 +562,11 @@ func test_cancel_cast_mid_selection() -> bool:
 	await test_runner.get_tree().process_frame
 	game.selection_manager.validate_selection()
 
-	# Wait for cast animation and resolution to finish
-	await test_runner.get_tree().create_timer(1.5).timeout
-	await test_runner.get_tree().process_frame
+	var deadline: int = Time.get_ticks_msec() + 10000
+	while cast_completed.is_empty() and Time.get_ticks_msec() < deadline:
+		await test_runner.get_tree().process_frame
+	if not assert_test_false(cast_completed.is_empty(), "Cast should finish resolving within 10 seconds"):
+		return false
 
 	# Guard must be cleared after the cast completes
 	if not assert_test_null(game.current_casting_card, "Guard should be null after cast completes"):
