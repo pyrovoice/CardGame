@@ -25,6 +25,8 @@ const BUILTIN_RULES: Dictionary = {
 	EffectType.Type.PUMP: "res://Shared/scripts/Abilities/Events/Rules/PowerChangeRule.gd",
 	EffectType.Type.WEAKEN: "res://Shared/scripts/Abilities/Events/Rules/PowerChangeRule.gd",
 	EffectType.Type.REST: "res://Shared/scripts/Abilities/Events/Rules/RestRule.gd",
+	EffectType.Type.COUNTDOWN_TICK: "res://Shared/scripts/Abilities/Events/Rules/CountdownRule.gd",
+	EffectType.Type.RAISE_COUNTDOWN: "res://Shared/scripts/Abilities/Events/Rules/CountdownRule.gd",
 }
 
 var _rules: Dictionary = BUILTIN_RULES.duplicate()

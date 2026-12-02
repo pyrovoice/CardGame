@@ -42,6 +42,19 @@ individual operation, such as healing one creature. Movement events carry origin
 destination and cause so general movement replacements and cause-specific
 replacements can inspect the same operation.
 
+Countdown tick and raise operations use the shared `CountdownRule` and numeric
+replacement contract. Automatic Countdown triggers are recreated once per card
+copy and, like durability ticks, do not exhaust. At zero, custom triggers resolve
+while the card is still in play; its deferred sacrifice then uses the same movement
+resolver and inherited context/lineage. Triggers from each sacrifice resolve before
+the next pending sacrifice.
+
+`Destroy` builds per-card movement events with `Cause: Destroy`; destruction,
+death and movement replacements inspect those events. Location-bound destruction
+and `SacHere` costs include both Camps and combat rows of that location, never
+another location. Repeated activated `Cost$` branches remain mutually exclusive:
+the last payable branch matching the selected distinct cards wins.
+
 ## Drawing and searching
 
 Opening-hand, turn-start, Lieutenant and ability draws share one pipeline:

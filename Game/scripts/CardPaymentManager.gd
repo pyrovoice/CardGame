@@ -20,7 +20,7 @@ func canPayCosts(costs: Array[Dictionary], source_card_data: CardData) -> bool:
 	"""
 	if not current_game:
 		return false
-		
+	var total_gold: int = 0
 	for cost in costs:
 		var cost_type = cost.get("type", "")
 		match cost_type:
@@ -61,7 +61,8 @@ func canPayCosts(costs: Array[Dictionary], source_card_data: CardData) -> bool:
 			
 			"PayMana":
 				var amount = cost.get("amount", 0)
-				if current_game.game_data.player_gold.getValue() < amount:
+				total_gold += amount
+				if not current_game.game_data.has_gold(total_gold, source_card_data):
 					return false
 			
 			"Tap":
@@ -80,9 +81,12 @@ func canPayCosts(costs: Array[Dictionary], source_card_data: CardData) -> bool:
 	
 	return true
 
-func get_activation_cost_options(ability: ActivatedAbility) -> Array:
-	var options: Array = [ability.activation_costs]
-	options.append_array(ability.alternative_activation_costs)
+func get_activation_cost_options(ability: ActivatedAbility) -> Array[Array]:
+	var options: Array[Array] = [ability.activation_costs]
+	for alternative: Array in ability.alternative_activation_costs:
+		var costs: Array[Dictionary] = []
+		costs.assign(alternative)
+		options.append(costs)
 	return options
 
 func canPayAnyActivationCost(ability: ActivatedAbility, source_card_data: CardData) -> bool:
@@ -92,13 +96,13 @@ func canPayAnyActivationCost(ability: ActivatedAbility, source_card_data: CardDa
 	return false
 
 func get_sacrifice_candidates(cost: Dictionary, source_card_data: CardData) -> Array[CardData]:
-	"""Return cards matching a SacrificeAtLocation cost from either side of source's combat location."""
+	"""Return matching cards from both Camps and combat rows at the source's location."""
 	if not current_game:
 		return []
 	var location_index := GameZone.location_index_of(current_game.game_data.get_card_zone(source_card_data))
 	if location_index < 0:
 		return []
-	var candidate_zones := [GameZone.combat_zone_for(location_index, true), GameZone.combat_zone_for(location_index, false)]
+	var candidate_zones: Array[GameZone.e] = GameZone.zones_at_location(location_index)
 	var in_location: Array[CardData] = []
 	for zone in candidate_zones:
 		in_location.append_array(current_game.game_data.get_cards_in_zone(zone))
@@ -223,9 +227,9 @@ func payCosts(costs: Array[Dictionary], source_card_data: CardData, pre_selectio
 				if pre_selections == null or pre_selections.sacrifice_targets.size() != count:
 					return result
 				for selected_card in pre_selections.sacrifice_targets:
-					if selected_card not in candidates:
+					if selected_card not in candidates or selected_card in result.cards_to_sacrifice:
 						return result
-				result.cards_to_sacrifice.append_array(pre_selections.sacrifice_targets)
+					result.cards_to_sacrifice.append(selected_card)
 
 			"Sacrifice":
 				var target = cost.get("target", "")

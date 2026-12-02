@@ -296,7 +296,7 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 		elif part.begins_with("TargetCondition$"):
 			parameters["TargetCondition"] = part.substr(17)
 		elif part.begins_with("Alternative"):
-			var alternative_parts := part.split("$", false, 1)
+			var alternative_parts: PackedStringArray = part.split("$", false, 1)
 			if alternative_parts.size() == 2:
 				parameters[alternative_parts[0].strip_edges()] = alternative_parts[1].strip_edges()
 	
@@ -795,7 +795,7 @@ func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, 
 		elif part.begins_with("Activator$"):
 			ability_any_player = part.substr(10).strip_edges() == "Any"
 		elif part.begins_with("Alternative"):
-			var alternative_parts := part.split("$", false, 1)
+			var alternative_parts: PackedStringArray = part.split("$", false, 1)
 			if alternative_parts.size() == 2:
 				effect_parameters[alternative_parts[0].strip_edges()] = alternative_parts[1].strip_edges()
 	
@@ -1395,7 +1395,7 @@ func duplicateCardScript(original: CardData) -> CardData:
 	
 	# Deep copy abilities - each ability needs to reference the new card
 	for ability in original.triggered_abilities:
-		if ability.effect_type == EffectType.Type.RELIC_DURABILITY_TICK:
+		if ability.effect_type in [EffectType.Type.RELIC_DURABILITY_TICK, EffectType.Type.COUNTDOWN_TICK]:
 			continue
 		copy.triggered_abilities.append(_duplicate_triggered_ability(ability, copy))
 	
@@ -1438,6 +1438,7 @@ func duplicateCardScript(original: CardData) -> CardData:
 	# Add universal Countdown-tick trigger to every card.
 	# It checks countdown > 0 before enqueuing, so cards without a Countdown never pay the cost.
 	var countdown_trigger = TriggeredAbility.new(copy, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.COUNTDOWN_TICK)
+	countdown_trigger.exhausts_on_use = false
 	countdown_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.TRIGGER_ZONES] = GameZone.parse_trigger_zones("Battlefield")
 	countdown_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = "Self.HasCountdown+Active"
 	copy.triggered_abilities.append(countdown_trigger)

@@ -27,10 +27,6 @@ enum Type {
 	# Relic mechanics
 	RELIC_DURABILITY_TICK,  # Decrement relic durability; sacrifice at zero
 	
-	# Countdown mechanic
-	COUNTDOWN_TICK,  # Decrement a card's Countdown charge counter; resolve its effect and sacrifice at zero
-	RAISE_COUNTDOWN,  # Raise the source card's Countdown using the sacrificed creature's power
-	
 	# State-based event that can be intercepted by replacement effects
 	DEATH,  # A permanent would die (move from battlefield to graveyard)
 	CREATURE_ATTACK,  # A creature attacks with no blocker in its slot (Defender can intercept)
@@ -56,7 +52,9 @@ enum Type {
 	WEAKEN,  # Reduce a creature's power
 	HEAL,  # Heal damage off a resting creature
 	NONE,
-	REST
+	REST,
+	COUNTDOWN_TICK,  # Decrement Countdown; resolve its effect and sacrifice at zero
+	RAISE_COUNTDOWN,  # Raise the source card's Countdown
 }
 
 # Convert effect type enum to string representation (for display/debugging)

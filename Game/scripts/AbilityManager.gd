@@ -8,7 +8,7 @@ class_name AbilityManager
 
 ## Ability execution methods
 
-func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbility, game_context: Game, pre_selections: SelectionManager.CardPlaySelections = null):
+func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbility, game_context: Game, pre_selections: SelectionManager.CardPlaySelections = null) -> bool:
 	print("🔥 [ACTIVATED] Activating ability on ", source_card_data.cardName)
 	
 	if not activated_ability.is_available():
@@ -25,6 +25,8 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 		var sacrifice_candidates: Array[CardData] = []
 		var selection_count := -1
 		for cost_option in cost_options:
+			if not CardPaymentManagerAL.canPayCosts(cost_option, source_card_data):
+				continue
 			for cost in cost_option:
 				if cost.get("type", "") != "SacrificeAtLocation":
 					continue
@@ -41,6 +43,8 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 			if game_context.game_view.headless:
 				var default_candidates: Array[CardData] = []
 				for option_index in range(cost_options.size() - 1, -1, -1):
+					if not CardPaymentManagerAL.canPayCosts(cost_options[option_index], source_card_data):
+						continue
 					for cost in cost_options[option_index]:
 						if cost.get("type", "") == "SacrificeAtLocation":
 							var option_candidates := CardPaymentManagerAL.get_sacrifice_candidates(cost, source_card_data)
@@ -63,6 +67,8 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 	var payment_info: Dictionary = {}
 	var selected_cost_option := -1
 	for option_index in range(cost_options.size() - 1, -1, -1):
+		if not CardPaymentManagerAL.canPayCosts(cost_options[option_index], source_card_data):
+			continue
 		var option_payment: Dictionary = CardPaymentManagerAL.payCosts(cost_options[option_index], source_card_data, pre_selections)
 		if option_payment.get("success", false):
 			payment_info = option_payment
@@ -150,7 +156,7 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 		var parameter_keys: Array = resolved_parameters.keys()
 		for parameter_key in parameter_keys:
 			if parameter_key.begins_with("Alternative") and parameter_key.length() > "Alternative".length():
-				var base_key := parameter_key.substr("Alternative".length())
+				var base_key: String = parameter_key.substr("Alternative".length())
 				resolved_parameters[base_key] = resolved_parameters[parameter_key]
 				resolved_parameters.erase(parameter_key)
 	resolved_parameters.erase("_AlternativeCostPaid")

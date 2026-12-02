@@ -131,6 +131,7 @@ func reset_game():
 	player_shield.value = 3
 	player_points.value = 0
 	player_gold.value = 3
+	commander_gold.value = 0
 	danger_level.value = 0
 	current_turn.value = 1
 	

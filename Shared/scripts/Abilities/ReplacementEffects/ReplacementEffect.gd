@@ -52,6 +52,9 @@ func applies_to(effect_type: EffectType.Type, effect_context: Dictionary, game_c
 		if effect_type != EffectType.Type.MOVE_CARD:
 			return false
 		match required_event_type:
+			EffectType.Type.DESTROY:
+				if effect_context.get("Cause", "") != "Destroy":
+					return false
 			EffectType.Type.SACRIFICE:
 				if effect_context.get("Cause", "") != "Sacrifice":
 					return false

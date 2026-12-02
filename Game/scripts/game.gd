@@ -39,7 +39,7 @@ var event_batch_depth: int = 0
 var state_based_actions_pending: bool = false
 var is_checking_state_based_actions: bool = false
 var state_based_defer_depth: int = 0
-var countdown_cards_to_sacrifice: Array[CardData] = []
+var countdown_sacrifices: Array[GameEventScript] = []
 
 # Orphaned abilities - triggered abilities not attached to any card (e.g., delayed effects)
 # These persist independently and clean up after resolution
@@ -1523,9 +1523,7 @@ func tryActivateAbility(card: Card) -> bool:
 	print("🔥 Activating ability on ", card.cardData.cardName)
 	
 	# Activate the ability
-	await AbilityManagerAL.activateAbility(card.cardData, ability_to_activate, self)
-	
-	return true
+	return await AbilityManagerAL.activateAbility(card.cardData, ability_to_activate, self)
 
 func _on_left_click(objectUnderMouse):
 	if objectUnderMouse is Card:
@@ -2156,37 +2154,43 @@ func resolve_queue():
 		print("⚠️ [RESOLVABLE QUEUE] Already resolving, skipping nested resolution")
 		return
 	
-	if not trigger_queue.has_resolvables() and countdown_cards_to_sacrifice.is_empty():
+	if not trigger_queue.has_resolvables() and countdown_sacrifices.is_empty():
 		return
 	
 	print("🔄 [RESOLVABLE QUEUE] Starting resolution (", trigger_queue.size(), " resolvables)")
 	is_resolving_triggers = true
 	
-	while trigger_queue.has_resolvables() or not countdown_cards_to_sacrifice.is_empty():
+	while trigger_queue.has_resolvables() or not countdown_sacrifices.is_empty():
 		while trigger_queue.has_resolvables():
 			var queued_resolvable = trigger_queue.get_next_resolvable()
 			if not queued_resolvable:
 				break
-			print("  ⚡ Resolving: ", queued_resolvable.source_card_data.cardName, " - ", queued_resolvable.ability.get_description())
 			if queued_resolvable.ability is Dictionary and queued_resolvable.ability.get("type") == "InstructionContinuation":
 				await EffectFactory.execute_effect(
 					queued_resolvable.ability["effect_type"], queued_resolvable.event_context,
 					queued_resolvable.source_card_data, self)
 			else:
+				print("  ⚡ Resolving: ", queued_resolvable.source_card_data.cardName, " - ", queued_resolvable.ability.get_description())
 				await AbilityManagerAL.executeAbilityEffect(queued_resolvable.source_card_data, queued_resolvable.ability, self, queued_resolvable.event_context)
 
-		if not countdown_cards_to_sacrifice.is_empty():
-			var pending_sacrifices: Array[CardData] = countdown_cards_to_sacrifice.duplicate()
-			countdown_cards_to_sacrifice.clear()
-			for card_data in pending_sacrifices:
-				if GameZone.is_in_play(game_data.get_card_zone(card_data)):
-					await EffectFactory.execute_effect(EffectType.Type.SACRIFICE, {"Defined": "Self"}, card_data, self)
+		if not countdown_sacrifices.is_empty():
+			var sacrifice: GameEventScript = countdown_sacrifices.pop_front()
+			if GameZone.is_in_play(game_data.get_card_zone(sacrifice.source)):
+				sacrifice.parameters["OriginZone"] = game_data.get_card_zone(sacrifice.source)
+				var context: ResolutionContext = ResolutionContext.from_parameters(sacrifice.parameters)
+				await event_resolver.resolve(sacrifice, self, context.lineage)
 	is_resolving_triggers = false
 	print("✅ [RESOLVABLE QUEUE] Resolution complete")
 
-func defer_countdown_sacrifice(card_data: CardData) -> void:
-	if card_data and card_data not in countdown_cards_to_sacrifice:
-		countdown_cards_to_sacrifice.append(card_data)
+func defer_countdown_sacrifice(card_data: CardData, context: ResolutionContext) -> void:
+	for pending: GameEventScript in countdown_sacrifices:
+		if pending.source == card_data:
+			return
+	countdown_sacrifices.append(GameEventScript.new(EffectType.Type.MOVE_CARD, {
+		"Targets": [card_data], "Cause": "Sacrifice",
+		"DestinationZone": GameZone.e.GRAVEYARD_PLAYER if card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT,
+		"ResolutionContext": context, "eventOwner": context.event_owner, "eventOwnerRole": context.owner_role,
+	}, card_data))
 
 func emit_game_event(event_type: TriggeredAbility.GameEventType, card_data, event_context: Dictionary = {}):
 	"""Emit a game event signal - abilities listening to this event will add themselves to the trigger queue"""

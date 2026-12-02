@@ -6478,6 +6478,9 @@ func test_inevitable_doom_countdown_and_activation() -> bool:
 	var doom = createCardFromName("Inevitable Doom", GameZone.e.COMBAT_OPPONENT_1, false)
 	var local_player_creature = createTestCard("Doom Local Victim", 0, 2)
 	await game.execute_move_card(local_player_creature, GameZone.e.COMBAT_PLAYER_1)
+	var camp_victim: CardData = createCardDataForTest("Doom Camp Victim", 2, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var controlled_opponent_camp: CardData = createCardDataForTest("Doom Controlled Opponent Camp", 2, GameZone.e.LOCATION_1_OPPONENT_CAMP)
+	var opponent_survivor: CardData = createCardFromName("Crumbling Zombie", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var remote_player_creature = createCardDataForTest("Doom Remote Survivor", 2, GameZone.e.COMBAT_PLAYER_2)
 
 	if not assert_test_equal(doom.countdown, 1, "Inevitable Doom should start with one Countdown counter"):
@@ -6491,6 +6494,12 @@ func test_inevitable_doom_countdown_and_activation() -> bool:
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(remote_player_creature), GameZone.e.COMBAT_PLAYER_2,
 			"Doom should leave player creatures at other locations untouched"):
+		return false
+	if not assert_test_equal(camp_victim.current_zone, GameZone.e.GRAVEYARD_PLAYER, "Doom destroys creatures in the player's Camp"):
+		return false
+	if not assert_test_equal(controlled_opponent_camp.current_zone, GameZone.e.GRAVEYARD_PLAYER, "Control, not Camp side, determines Doom's victims"):
+		return false
+	if not assert_test_equal(opponent_survivor.current_zone, GameZone.e.LOCATION_1_OPPONENT_CAMP, "Opponent-controlled Camp creatures survive"):
 		return false
 
 	var second_doom = createCardFromName("Inevitable Doom", GameZone.e.COMBAT_OPPONENT_1, false)
@@ -6530,12 +6539,12 @@ func test_inevitable_doom_countdown_and_activation() -> bool:
 	var token_selections := SelectionManager.CardPlaySelections.new()
 	token_selections.add_sacrifice_target(token_creature)
 	activated = await AbilityManagerAL.activateAbility(second_doom, raise_ability, game, token_selections)
-	if not assert_test_true(activated, "The alternative Might>3 cost should allow a high-power token"):
+	if not assert_test_false(activated, "Neither Doom cost may sacrifice a high-power token"):
 		return false
-	if not assert_test_equal(second_doom.countdown, 6, "A 7-power token should pay the alternative cost and raise Countdown by 2"):
+	if not assert_test_equal(second_doom.countdown, 4, "Rejecting a token does not change Countdown"):
 		return false
-	if not assert_test_equal(game.game_data.get_card_zone(token_creature), GameZone.e.GRAVEYARD_PLAYER,
-			"The high-power token should be sacrificed through the alternative cost"):
+	if not assert_test_equal(game.game_data.get_card_zone(token_creature), GameZone.e.COMBAT_PLAYER_1,
+			"The rejected high-power token stays in play"):
 		return false
 
 	print("✅ Inevitable Doom countdown and activation test passed!")
@@ -6624,3 +6633,184 @@ func createCardDataForTest(card_name: String, power: int, zone: GameZone.e) -> C
 	template.addType(CardData.CardType.CREATURE)
 	template._power = power
 	return game.createCardData(template, zone, true)
+
+func test_doom_sacrifice_covers_all_local_zones() -> bool:
+	var doom: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var ability: ActivatedAbility = doom.activated_abilities[0]
+	for zone: GameZone.e in GameZone.zones_at_location(1):
+		var victim: CardData = createCardDataForTest("Doom Local Cost", 4, zone)
+		var before: int = doom.countdown
+		var selections := SelectionManager.CardPlaySelections.new()
+		selections.add_sacrifice_target(victim)
+		if not assert_test_true(await AbilityManagerAL.activateAbility(doom, ability, game, selections), "Each local Camp and combat row supports SacHere"):
+			return false
+		if not assert_test_equal(doom.countdown, before + 2, "Power 4 uses the alternative effect"):
+			return false
+		if not assert_test_equal(victim.current_zone, GameZone.e.GRAVEYARD_PLAYER, "Local selected creature is sacrificed"):
+			return false
+	var remote: CardData = createCardDataForTest("Doom Remote Cost", 4, GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var selections := SelectionManager.CardPlaySelections.new()
+	selections.add_sacrifice_target(remote)
+	if not assert_test_false(await AbilityManagerAL.activateAbility(doom, ability, game, selections), "Other locations cannot pay SacHere"):
+		return false
+	return assert_test_equal(remote.current_zone, GameZone.e.LOCATION_3_PLAYER_CAMP, "Rejected remote creature stays put")
+
+func test_countdown_copy_has_single_automatic_tick() -> bool:
+	var template: CardData = CardLoaderAL.getCardByName("Inevitable Doom")
+	var card: CardData = game.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	card.countdown = 3
+	var tick_count: int = 0
+	for ability: TriggeredAbility in card.triggered_abilities:
+		if ability.effect_type == EffectType.Type.COUNTDOWN_TICK:
+			tick_count += 1
+	if not assert_test_equal(tick_count, 1, "Repeated card duplication does not multiply automatic triggers"):
+		return false
+	await game.trigger_phase("BeginningOfTurn")
+	if not assert_test_equal(card.countdown, 2, "Only one tick resolves per beginning phase"):
+		return false
+	await game.trigger_phase("BeginningOfTurn")
+	return assert_test_equal(card.countdown, 1, "Automatic ticks do not exhaust between phase emissions")
+
+func test_countdown_events_support_replacements_and_records() -> bool:
+	var doom: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var replacement := _RestHealReplacementEffect.new(doom, {"EventType": EffectType.Type.RAISE_COUNTDOWN, "ActiveZones": "Battlefield"}, {})
+	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.RAISE_COUNTDOWN, {"Amount": 1}, doom, game)
+	if not assert_test_equal(doom.countdown, 3, "Countdown raise consumes the replacement's amount"):
+		return false
+	if not assert_test_true(doom in result.affected_cards, "Countdown reports the affected card"):
+		return false
+	return assert_test_equal(result.events[0]["data"]["amount"], 2, "Countdown record reports the actual change")
+
+func test_doom_destroy_replacement_and_zero_sacrifice() -> bool:
+	var doom: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var victim: CardData = createCardDataForTest("Protected Doom Victim", 2, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var replacement := _TargetedSubstituteReplacement.new(victim, {"EventType": EffectType.Type.DESTROY, "ActiveZones": "Battlefield"}, {})
+	replacement.target = victim
+	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	await game.trigger_phase("BeginningOfTurn")
+	if not assert_test_equal(replacement.count, 1, "Destroy replacement intercepts the canonical movement"):
+		return false
+	if not assert_test_equal(victim.current_zone, GameZone.e.LOCATION_1_PLAYER_CAMP, "Prevented destruction leaves the creature in Camp"):
+		return false
+	return assert_test_equal(doom.current_zone, GameZone.e.GRAVEYARD_OPPONENT, "Doom's zero sacrifice still completes")
+
+func test_sac_here_rejects_duplicate_payment_cards() -> bool:
+	var source: CardData = createCardDataForTest("SacHere Source", 2, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var first: CardData = createCardDataForTest("First SacHere Victim", 2, GameZone.e.COMBAT_PLAYER_1)
+	createCardDataForTest("Second SacHere Victim", 2, GameZone.e.COMBAT_PLAYER_1)
+	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
+	ability.activation_costs = [{"type": "SacrificeAtLocation", "count": 2, "target": "Creature"}]
+	ability.effect_parameters = {"Amount": 1}
+	var selections := SelectionManager.CardPlaySelections.new()
+	selections.sacrifice_targets.assign([first, first])
+	var gold_before: int = game.game_data.player_gold.getValue()
+	if not assert_test_false(await AbilityManagerAL.activateAbility(source, ability, game, selections), "One card cannot pay a two-card sacrifice"):
+		return false
+	if not assert_test_equal(first.current_zone, GameZone.e.COMBAT_PLAYER_1, "Invalid payment is atomic"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.getValue(), gold_before, "Invalid payment does not resolve the effect")
+
+func test_alternative_activation_falls_back_when_unaffordable() -> bool:
+	var source: CardData = createCardDataForTest("Alternative Gold Source", 2, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
+	ability.activation_costs = [{"type": "PayMana", "amount": 1}]
+	ability.alternative_activation_costs = [[{"type": "PayMana", "amount": 5}]]
+	ability.effect_parameters = {"Amount": 2, "AlternativeAmount": 10}
+	game.game_data.player_gold.setValue(1)
+	if not assert_test_true(await AbilityManagerAL.activateAbility(source, ability, game), "Unaffordable alternative falls back to payable base cost"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.getValue(), 2, "Only the base cost and effect are used")
+
+func test_lieutenant_budgets_and_commander_leftovers() -> bool:
+	var total_budget: int = 0
+	var expected: Dictionary = {}
+	for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+		lieutenant.player_wins = 2
+		lieutenant.lieutenant_wins = 1
+		expected[lieutenant.role] = 4
+	game.game_data.danger_level.setValue(2)
+	game.game_data.commander_gold.setValue(5)
+	game.game_data.setOpponentGold()
+	var bonus_receivers: int = 0
+	for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+		total_budget += lieutenant.gold.getValue()
+		if lieutenant.gold.getValue() == 9:
+			bonus_receivers += 1
+		elif not assert_test_equal(lieutenant.gold.getValue(), expected[lieutenant.role], "Non-selected Lieutenants retain their own budget"):
+			return false
+	if not assert_test_equal(total_budget, 4 * expected.size() + 5, "Commander leftovers are transferred exactly once"):
+		return false
+	if not assert_test_equal(bonus_receivers, 1, "One random Lieutenant receives the leftover"):
+		return false
+	if not assert_test_equal(game.game_data.commander_gold.getValue(), 2, "Commander receives fresh danger-level gold"):
+		return false
+	var lieutenant: LieutenantData = game.game_data.lieutenant_datas[0]
+	lieutenant.lieutenant_wins = 99
+	if not assert_test_equal(lieutenant.get_turn_budget(), 0, "Lieutenant budgets are clamped at zero"):
+		return false
+	game.game_data.reset_game()
+	for reset_lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+		if not assert_test_equal(reset_lieutenant.get_turn_budget(), 3, "New games clear capture history"):
+			return false
+	return assert_test_equal(game.game_data.commander_gold.getValue(), 0, "New games do not inherit Commander leftovers")
+
+func test_lieutenant_activated_gold_cost_uses_own_pool() -> bool:
+	var source: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	source.lieutenant_role = "control"
+	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("control")
+	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
+	ability.activation_costs = [{"type": "PayMana", "amount": 1}]
+	ability.effect_parameters = {"Amount": 2}
+	lieutenant.gold.setValue(0)
+	game.game_data.player_gold.setValue(100)
+	if not assert_test_false(await AbilityManagerAL.activateAbility(source, ability, game), "Player gold cannot pay a Lieutenant's activation"):
+		return false
+	lieutenant.gold.setValue(2)
+	game.game_data.player_gold.setValue(0)
+	if not assert_test_true(await AbilityManagerAL.activateAbility(source, ability, game), "Lieutenant can activate using its own gold"):
+		return false
+	if not assert_test_equal(lieutenant.gold.getValue(), 3, "Cost and effect both use the Lieutenant pool"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.getValue(), 0, "Player gold remains untouched")
+
+func test_location_capture_updates_only_own_lieutenant_budget() -> bool:
+	var zones: Array[CombatZone] = game.game_view.get_combat_zones()
+	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("control")
+	var budget: int = lieutenant.get_turn_budget()
+	game._handle_location_captured(zones[1], true)
+	if not assert_test_equal(lieutenant.get_turn_budget(), budget + 1, "Player conquest raises the defending Lieutenant's budget"):
+		return false
+	game._handle_location_captured(zones[1], false)
+	if not assert_test_equal(lieutenant.get_turn_budget(), budget, "Lieutenant conquest offsets the player win"):
+		return false
+	if not assert_test_equal(lieutenant.player_wins, 1, "Player wins are counted"):
+		return false
+	if not assert_test_equal(lieutenant.lieutenant_wins, 1, "Lieutenant wins are counted"):
+		return false
+	return assert_test_equal(game.game_data.get_lieutenant_data_by_role("aggro").get_turn_budget(), 3, "Other locations' budgets do not change")
+
+func test_player_interface_reports_any_player_activation_result() -> bool:
+	var doom: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var victim: CardData = createCardDataForTest("Doom Interface Victim", 4, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var ability: ActivatedAbility = doom.activated_abilities[0]
+	var interface_card := Card.new()
+	interface_card.cardData = doom
+	ability.exhausted = true
+	var exhausted_result: bool = await game.tryActivateAbility(interface_card)
+	var victim_zone_after_failure: GameZone.e = victim.current_zone
+	ability.exhausted = false
+	ability.can_be_activated_by_any_player = false
+	var ordinary_result: bool = await game.tryActivateAbility(interface_card)
+	ability.can_be_activated_by_any_player = true
+	var any_player_result: bool = await game.tryActivateAbility(interface_card)
+	interface_card.free()
+	if not assert_test_false(exhausted_result, "Exhausted activations report failure through the interface"):
+		return false
+	if not assert_test_equal(victim_zone_after_failure, GameZone.e.LOCATION_1_PLAYER_CAMP, "Failed activation does not pay its cost"):
+		return false
+	if not assert_test_false(ordinary_result, "Player cannot activate an ordinary opponent ability"):
+		return false
+	if not assert_test_true(any_player_result, "Any-player permission allows opponent Doom activation"):
+		return false
+	return assert_test_equal(doom.countdown, 3, "Interface activation applies the high-power alternative")

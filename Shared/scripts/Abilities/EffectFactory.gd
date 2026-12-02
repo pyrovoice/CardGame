@@ -70,10 +70,10 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 			return RelicDurabilityEffect.new()
 		
 		EffectType.Type.COUNTDOWN_TICK:
-			return CountdownTickEffect.new()
+			return Effect.new(effect_type)
 
 		EffectType.Type.RAISE_COUNTDOWN:
-			return RaiseCountdownEffect.new()
+			return Effect.new(effect_type)
 		
 		_:
 			push_error("Unknown effect type: " + str(effect_type))

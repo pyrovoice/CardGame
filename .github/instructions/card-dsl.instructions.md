@@ -67,6 +67,9 @@ Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Exec
 | `Phase` | Turn phase boundary - requires `Phase$ BeginningOfTurn` or `Phase$ EndOfTurn` |
 | `Strikes` | The card deals a combat strike |
 | `CardDies` | A card moves from battlefield to graveyard |
+| `WouldFight` | Before strikes at a location |
+| `Rests` | A creature rests in its Camp |
+| `CardHealed` | Damage is removed by a healing event |
 | `CountdownZero` | This card's own `Countdown` counter just reached 0 (fires before it's sacrificed) |
 
 Common trigger conditions (all optional):
@@ -78,7 +81,9 @@ Common trigger conditions (all optional):
   - `Self.Attacked+ThisTurn`
   - `Self.IsType+Relic` (or `Creature`/`Spell`/`Legendary`/`Token`)
   - `Self.HasCountdown+Active` (true while `Countdown > 0` - used internally by the universal Countdown trigger; `Timing` is unused filler, kept only for format consistency)
-  - Unknown `Property`/`Target` values are rejected with a warning - there is no generic "compare two different cards" condition on this branch.
+  - `Self.AloneAtLocation+Now`
+  - `Target.Power>Self.Power` (comparison conditions also support `Cost`)
+  - Unknown properties and targets are rejected with a warning.
 - `Execute$` - the `SVar` name whose effect runs when the trigger fires.
 
 ## Replacement Effects (`R:`)
@@ -98,7 +103,7 @@ Repeated `Cost$` fields on one activated ability are mutually exclusive payment 
 Cost string formats (new, preferred):
 - `T` - tap self.
 - `Sac<N:filter>` - sacrifice N cards matching `filter` (controller is injected automatically relative to the activating card).
-- `SacHere<N:filter>` - sacrifice N cards matching `filter` from either side's combat zone at this card's location.
+- `SacHere<N:filter>` - sacrifice N distinct cards matching `filter` from either side's Camp or combat row at this card's location.
 - `Might>N` in a card filter - match creatures with power strictly greater than N (for example `Might>3` matches power 4+).
 - Space-separated to combine, e.g. `T Sac<1:Card.Creature>`.
 
@@ -120,7 +125,7 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 `SVar:<Name>$ <EffectTypeString> | param1$ value1 | param2$ value2`
 
 ### Implemented effect types (valid as `Execute$`/`ReplaceWith$`/`AB$` targets)
-`DealDamage`, `Pump`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `ReduceCost`, `RaiseCountdown`.
+`DealDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `ReduceCost`, `RaiseCountdown`.
 
 `RelicDurabilityTick` and `CountdownTick` exist but are **auto-attached by the engine** (via `Durability:`/`Countdown:` fields) - never write these as `Execute$` targets yourself.
 
@@ -128,7 +133,8 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 `Bounce`, `Exile`, `Mill`, `Discard`, `Search`, `Shuffle`, `Death` (only usable as an `R:Event$` target, never as `Execute$`). Flag these to the user if a card design needs one - it requires new engine work first.
 
 ### Common effect parameters
-- `Affected$` - resolves a pre-selected set of cards instead of the normal targeting pipeline. Supported values include `Card.Remembered` and `Card.PlayerCreaturesAtSourceLocation` (`Destroy` only; player-controlled creatures in the source card's combat location).
+- `Affected$` - resolves a pre-selected set of cards instead of normal targeting. Values include `Card.Remembered`, `Card.InFrontOfMe` (overlapping combat columns) and `Card.PlayerCreaturesAtSourceLocation` (`Destroy` only; player-controlled creatures in both sides' Camps and combat rows at the source's location).
+- `TargetCondition$` - filters affected cards using a condition such as `Target.Power>Self.Power`.
 - `ValidTargets$` - targeting filter string requiring player/AI target selection.
 - `Targets$` - (internal) pre-resolved target array; not written by card authors.
 - `Duration$` - `Permanent`, `EndOfTurn`, or `WhileSourceInPlay`.
@@ -145,12 +151,9 @@ Supported tokens: `Card` (always true), `Creature`/`Instant`/`Spell`/`Sorcery` (
 
 ## Keywords (`K:`)
 
-Implemented in `Shared/scripts/Keywords/KeywordRegistry.gd`: `Corrupted`, `Elusive`, `fleeting`, `Recycle`. `Giant` is checked directly via `CardData.get_combat_size()`, not through the keyword registry.
+Implemented in `Shared/scripts/Keywords/KeywordRegistry.gd`: `Corrupted`, `Elusive`, `fleeting`, `Recycle`, `Defender`, `Exhaust`. `Giant` is checked directly via `CardData.get_combat_size()`, not through the keyword registry.
 `Elusive` is detected from `CardText` substring matching rather than an explicit `K:` line (for backward compatibility) - new keywords should prefer an explicit `K:` entry.
 
 ## Known Engine Gaps (confirm before relying on these in a new card)
-- No generic "compare property between two different cards" condition (e.g. "if that creature's power is higher than mine") exists in `Condition$` on this branch.
-- Location scoping currently supports combat zones only. Cards in the shared `BATTLEFIELD_PLAYER` zone have no location assignment and are not included.
 - `Bounce`/`Exile`/`Mill`/`Discard`/`Search`/`Shuffle` effect types are unimplemented stubs.
 - `Activator$ Any` permits player-side activation of opponent-controlled cards, but does not add opponent-AI activation behavior.
-
