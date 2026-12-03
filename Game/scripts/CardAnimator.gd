@@ -17,6 +17,7 @@ var drag_lerp_speed: float = 50
 signal drag_started(card: Card)
 signal drag_position_changed(card: Card, is_outside_hand: bool)
 signal drag_ended(card: Card)
+signal gameplay_started(animation: Playback)
 
 enum AnimationState { IDLE, ANIMATING, PLAYER_CONTROLLED }
 enum Priority { HOVER, LAYOUT, GAMEPLAY }
@@ -69,6 +70,8 @@ func _start_animation(priority: Priority, animation_name: String) -> Playback:
 	# Resume cancelled waiters only after the replacement is registered and configured.
 	if previous:
 		previous.call_deferred("finish", Playback.Status.CANCELLED)
+	if priority == Priority.GAMEPLAY:
+		gameplay_started.emit(animation)
 	return animation
 
 func _stop_animation(animation: Playback) -> void:
@@ -163,22 +166,23 @@ func go_to_rest(duration: float = 0.15, priority: Priority = Priority.HOVER) -> 
 	return animation
 
 func animate_combat_strike(target_card: Card, callback: Callable = Callable()) -> Playback:
+	return animate_combat_strike_to(card.global_position.lerp(target_card.global_position, 0.5), callback)
+
+func animate_combat_strike_to(strike_position: Vector3, callback: Callable = Callable()) -> Playback:
 	var animation: Playback = _start_animation(Priority.GAMEPLAY, "animate_combat_strike")
 	if not animation.tween:
 		return animation
 	var tween: Tween = animation.tween
 	if callback:
 		tween.finished.connect(callback)
-	var original_position = card.global_position
-	var direction = (target_card.global_position - original_position).normalized()
-	var strike_position = original_position + direction * 50
+	var original_position: Vector3 = card.card_representation.global_position
 	tween.set_ease(Tween.EASE_OUT)
-	tween.set_trans(Tween.TRANS_BACK)
-	tween.tween_property(card, "global_position", strike_position, 0.3)
+	tween.set_trans(Tween.TRANS_CUBIC)
+	tween.tween_property(card.card_representation, "global_position", strike_position, 0.3)
 	tween.tween_interval(0.1)
 	tween.set_ease(Tween.EASE_IN)
 	tween.set_trans(Tween.TRANS_QUART)
-	tween.tween_property(card, "global_position", original_position, 0.2)
+	tween.tween_property(card.card_representation, "global_position", original_position, 0.2)
 	return animation
 
 func lift_and_scale() -> Playback:
@@ -188,6 +192,14 @@ func lift_and_scale() -> Playback:
 		var target_pos = card.card_representation.position
 		target_pos.z = -0.3
 		target_pos.y = 0.1
+		var camera: Camera3D = get_viewport().get_camera_3d()
+		if not camera:
+			push_error("CardAnimator: hover lift requires an active camera")
+			cancel_animation()
+			return animation
+		var world_target: Vector3 = card.to_global(target_pos)
+		var screen_target: Vector2 = camera.unproject_position(world_target) - Vector2(0, 100)
+		target_pos = card.to_local(camera.project_position(screen_target, -camera.to_local(world_target).z))
 		tween.tween_property(card.card_representation, "position", target_pos, 0.1)
 		if card.is_small:
 			make_big()

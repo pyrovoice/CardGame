@@ -39,7 +39,14 @@ var castingConditions: Array[String] = []  # Filter strings like "YouCtrl+Grown-
 # Card artwork texture
 var cardArt: Texture2D
 # Controller and ownership properties
-var playerControlled: bool  # Whether this card is controlled by the player
+signal command_state_changed
+
+var playerControlled: bool:
+	set(value):
+		var changed: bool = playerControlled != value
+		playerControlled = value
+		if changed:
+			command_state_changed.emit()
 var playerOwned: bool       # Whether this card is owned by the player
 var lieutenant_role: String = ""  # Which opponent Lieutenant owns this card ("aggro", "control", "combo"), empty if not applicable
 var card_object: WeakRef  # Reference to Card object (using WeakRef to avoid cycles)
@@ -47,7 +54,13 @@ var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
 var isTapped: bool = false  # Track if the card is currently tapped
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
 var isToken = false
-var current_zone: GameZone.e = GameZone.e.UNKNOWN  # Current zone this card is in (set by GameData)
+var zone_revision: int = 0
+var current_zone: GameZone.e = GameZone.e.UNKNOWN:
+	set(value):
+		if current_zone != value:
+			zone_revision += 1
+		current_zone = value
+		command_state_changed.emit()
 var damage: int = 0  # Damage dealt to this card this turn
 var is_facedown: bool = true  # Whether the card is face-down
 

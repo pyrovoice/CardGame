@@ -3,6 +3,7 @@ extends Node3D
 class_name GameView
 
 signal presentations_flushed
+signal blocking_presentation_changed
 
 ## GameView - View Layer for Card Game
 ##
@@ -51,6 +52,75 @@ var headless: bool = false
 var _pending_presentations: Array[Dictionary] = []
 var _presenting_events: bool = false
 var _pending_card_layouts: Dictionary[int, Node3D] = {}
+var _collecting_combat: bool = false
+var _combat_hits: Array[Dictionary] = []
+var _combat_presentations: Array[Dictionary] = []
+var _blocking_playbacks: Dictionary[CardAnimator.Playback, bool] = {}
+var _pending_commands: Dictionary[CardData, PlayerCommand] = {}
+var _pending_labels: Dictionary[CardData, Label3D] = {}
+var _playing_combat: bool = false
+
+func has_blocking_presentation() -> bool:
+	return _playing_combat or _collecting_combat or not _blocking_playbacks.is_empty()
+
+func _track_gameplay(animation: CardAnimator.Playback) -> void:
+	_blocking_playbacks[animation] = true
+	animation.settled.connect(_on_gameplay_settled.bind(animation), CONNECT_ONE_SHOT)
+	blocking_presentation_changed.emit()
+
+func _on_gameplay_settled(animation: CardAnimator.Playback) -> void:
+	_blocking_playbacks.erase(animation)
+	blocking_presentation_changed.emit()
+
+func hold_pending_command(command: PlayerCommand) -> void:
+	_pending_commands[command.card] = command
+	var card_view: Card = command.card.get_card_object()
+	if not is_instance_valid(card_view):
+		return
+	var label := Label3D.new()
+	label.text = "Queued"
+	label.font_size = 48
+	label.pixel_size = 0.002
+	label.rotation.x = -PI / 2
+	label.position.y = 0.02
+	card_view.card_representation.add_child(label)
+	_pending_labels[command.card] = label
+
+func release_pending_command(command: PlayerCommand, restore: bool) -> void:
+	if command.card == null:
+		return
+	if _pending_commands.get(command.card) != command:
+		return
+	_pending_commands.erase(command.card)
+	var label: Label3D = _pending_labels.get(command.card)
+	_pending_labels.erase(command.card)
+	if is_instance_valid(label):
+		label.queue_free()
+	if restore:
+		restore_player_card_layout(command.card)
+
+func restore_player_card_layout(card: CardData) -> void:
+	if not is_instance_valid(card) or _pending_commands.has(card):
+		return
+	var card_view: Card = card.get_card_object()
+	if not is_instance_valid(card_view) or not card_view.is_inside_tree():
+		return
+	if card_view.getAnimator().current_animation_priority >= CardAnimator.Priority.GAMEPLAY:
+		return
+	var container: Node = card_view.get_parent()
+	if container is CardHand or container is GridContainer3D:
+		var positions: Dictionary = container.get_card_positions()
+		if positions.has(card_view):
+			card_view.setPositionWithoutMovingRepresentation(positions[card_view], false)
+	card_view.getAnimator().go_to_rest(0.15, CardAnimator.Priority.LAYOUT)
+
+func show_command_rejection(command: PlayerCommand) -> void:
+	print("Player command rejected: ", command.reason)
+	var card_view: Card = command.card.get_card_object() if command.card else null
+	if is_instance_valid(card_view):
+		show_floating_text(card_view.global_position, command.reason, Color.ORANGE, get_parent())
+	elif not headless:
+		show_floating_text(Vector3.ZERO, command.reason, Color.ORANGE, get_parent())
 
 const CARD_SCENE = preload("res://Game/scenes/Card.tscn")
 const CASTING_POSITION := Vector3(2.5, 1.4, 1)
@@ -156,6 +226,8 @@ func _refresh_hand_layout(hand: CardHand, added_cards: Array[Card] = [], exiting
 			card.getAnimator().slide_to_position(target)
 
 func _defer_busy_card_layout(card: Card, container: Node3D) -> bool:
+	if _pending_commands.has(card.cardData):
+		return true
 	var animator: CardAnimator = card.getAnimator()
 	if not animator.is_being_dragged() and animator.current_animation_priority < CardAnimator.Priority.GAMEPLAY:
 		return false
@@ -203,6 +275,7 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 		card.name = card_data.cardName + "_" + str(Game.getObjectCountAndIncrement())
 
 	var game = get_parent() as Game
+	card.ready.connect(func() -> void: card.getAnimator().gameplay_started.connect(_track_gameplay), CONNECT_ONE_SHOT)
 
 	if zone != GameZone.e.UNKNOWN:
 		var zone_container = get_zone_container(zone)
@@ -652,7 +725,8 @@ func is_card_available_for_player_interaction(card: Card) -> bool:
 	return is_instance_valid(animator) and animator.is_available_for_interaction()
 
 func can_start_player_card_movement(card: Card) -> bool:
-	return is_card_available_for_player_interaction(card) and (get_parent() as Game).can_player_move_card(card.cardData)
+	return is_card_available_for_player_interaction(card) and not _pending_commands.has(card.cardData) \
+		and (get_parent() as Game).can_player_prepare_command(card.cardData)
 
 func try_start_player_card_drag(card: Card) -> bool:
 	if not can_start_player_card_movement(card):
@@ -672,26 +746,28 @@ func update_player_card_drag(card: Card, target_position: Vector3, outside_hand:
 		return false
 	if not card.getAnimator().is_being_dragged():
 		return false
-	if not (get_parent() as Game).can_player_move_card(card.cardData):
+	if not (get_parent() as Game).can_player_prepare_command(card.cardData):
 		finish_player_card_drag(card)
 		return false
 	card.getAnimator().update_drag_position(target_position, outside_hand)
 	return true
 
-func finish_player_card_drag(card: Card) -> bool:
+func finish_player_card_drag(card: Card, restore: bool = true) -> bool:
 	if not is_instance_valid(card):
 		return false
-	var allowed: bool = (get_parent() as Game).can_player_move_card(card.cardData)
+	var allowed: bool = (get_parent() as Game).can_player_prepare_command(card.cardData)
 	var callback: Callable = _on_dragged_card_exiting.bind(card)
 	if card.tree_exiting.is_connected(callback):
 		card.tree_exiting.disconnect(callback)
 	if not card.getAnimator().is_being_dragged():
 		return false
-	card.getAnimator().end_drag()
+	card.getAnimator().end_drag(restore or not allowed)
 	return allowed
 
 func set_player_card_hover(card: Card, hovered: bool) -> void:
 	if not is_instance_valid(card):
+		return
+	if _pending_commands.has(card.cardData):
 		return
 	if hovered:
 		if can_start_player_card_movement(card):
@@ -754,17 +830,6 @@ func show_floating_text(position: Vector3, text: String, color: Color, game_node
 	
 	AnimationsManagerAL.show_floating_text(game_node, position, text, color)
 
-## Animate combat strike between two cards
-func animate_combat_strike(attacker: Card, defender: Card) -> void:
-	if headless:
-		return
-	
-	var attacker_tween = attacker.getAnimator().animate_combat_strike(defender)
-	var defender_tween = defender.getAnimator().animate_combat_strike(attacker)
-	
-	await attacker_tween.wait()
-	await defender_tween.wait()
-
 func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
 	if headless:
 		return
@@ -783,10 +848,94 @@ func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: Ga
 	GameUtility.reparentWithoutMoving(card_view, hand)
 	source_deck.update_size()
 
+func begin_combat() -> void:
+	if _collecting_combat:
+		push_error("GameView: combat presentation already open")
+		return
+	_collecting_combat = true
+	_combat_hits.clear()
+	_combat_presentations.clear()
+	blocking_presentation_changed.emit()
+
+func record_combat_hit(source: CardData, target: CardData) -> void:
+	if not _collecting_combat:
+		push_error("GameView: combat hit outside a combat presentation")
+		return
+	_combat_hits.append({"source": source, "target": target})
+
+func _compile_combat_clashes(hits: Array[Dictionary]) -> Array[Array]:
+	var clashes: Array[Array] = []
+	for hit: Dictionary in hits:
+		var participants: Array[CardData] = [hit["source"], hit["target"]]
+		for index: int in range(clashes.size() - 1, -1, -1):
+			var clash: Array = clashes[index]
+			if hit["source"] in clash or hit["target"] in clash:
+				for participant: CardData in clash:
+					if participant not in participants:
+						participants.append(participant)
+				clashes.remove_at(index)
+		clashes.append(participants)
+	return clashes
+
+func on_combat_finished() -> void:
+	_playing_combat = true
+	var hits: Array[Dictionary] = _combat_hits
+	var clashes: Array[Array] = _compile_combat_clashes(hits)
+	var records: Array[Dictionary] = _combat_presentations
+	_combat_hits = []
+	_combat_presentations = []
+	_collecting_combat = false
+	var cancellation: InteractionCoordinator.CancellationScope = (get_parent() as Game).interactions.cancellation_scope()
+	for clash: Array in clashes:
+		if cancellation.is_cancelled():
+			_playing_combat = false
+			blocking_presentation_changed.emit()
+			return
+		await _present_combat_clash(clash, hits)
+		if cancellation.is_cancelled():
+			_playing_combat = false
+			blocking_presentation_changed.emit()
+			return
+		var outcomes: Array[Dictionary] = []
+		for record: Dictionary in records.duplicate():
+			if record.get("source") in clash or record.get("data", {}).get("target") in clash:
+				outcomes.append(record)
+				records.erase(record)
+		await present_resolved_events(outcomes)
+	if not cancellation.is_cancelled():
+		await present_resolved_events(records)
+	_playing_combat = false
+	blocking_presentation_changed.emit()
+
+func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void:
+	if headless:
+		return
+	var cards: Array[Card] = []
+	var center := Vector3.ZERO
+	for participant: CardData in participants:
+		var card_view: Card = participant.get_card_object()
+		if is_instance_valid(card_view):
+			cards.append(card_view)
+			center += card_view.global_position
+	if cards.size() < 2:
+		return
+	center /= cards.size()
+	var animations: Array[CardAnimator.Playback] = []
+	for card_view: Card in cards:
+		for hit: Dictionary in hits:
+			if hit["source"] == card_view.cardData:
+				animations.append(card_view.getAnimator().animate_combat_strike_to(center))
+				break
+	for animation: CardAnimator.Playback in animations:
+		await animation.wait()
+
 func queue_resolved_event(record: Dictionary) -> void:
 	var data: Dictionary = record.get("data", {})
 	if record.get("success", false) and (data.get("deck_to_hand", false) or data.has("presentation")):
-		_pending_presentations.append(record)
+		if _collecting_combat and record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+			_combat_presentations.append(record)
+		else:
+			_pending_presentations.append(record)
 
 func flush_resolved_events() -> void:
 	if _presenting_events:

@@ -27,6 +27,29 @@ Automated game tests:
   /path/to/godot --headless --path . --import
   Inspect its output for errors; Godot may report errors while exiting with 0.
 
+Player interaction:
+- Idle controlled cards can be hovered and dragged while other cards animate.
+  Mandatory selections and animations owning the same card retain priority.
+- Dropped cards show a Queued marker until rules, interactions, combat and
+  blocking gameplay animations settle. Commands execute FIFO, one per card.
+  Queuing does not reserve gold or pay costs. Legality is checked on execution;
+  invalid commands show a reason and restore the current layout.
+- Admission-rejected drops return smoothly without overriding another pending
+  preview or newer gameplay animation. Switching the displayed hand does not
+  cancel accepted plays/channels; hidden hands cannot initiate new drops.
+- Moving a queued card or changing its controller invalidates that command.
+  Ending the game cancels the queue. Hover/layout/cosmetic animations do not
+  themselves block command execution. Effect-generated actions are not queued
+  as player commands.
+- Ability clicks, combat start/resolution and end-turn use the same validated
+  command gateway as drops. Ability identity and combat phase are rechecked
+  before execution; repeated pending actions are rejected.
+- Only the dispatcher can issue an active execution permit. Shared rules/effect
+  operations stay independent; UI handlers must submit intents instead.
+  Selection responses, inspection and hover are not gameplay commands.
+- Turn and combat sequences stop cooperatively after awaited work on shutdown.
+  Already applied work is not rolled back; locks and batch depths still unwind.
+
 Design philosophy and goals:
 In-Game:
 - Players build boards over multiple turns. Each archetype uses this differently, creating varied and interesting effects that develop over time.

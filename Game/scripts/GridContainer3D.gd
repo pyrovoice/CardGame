@@ -3,7 +3,7 @@ class_name GridContainer3D
 
 @export var grid_size_x := 5
 @export var grid_size_z := 2
-@export var spacing := 0.3
+@export var spacing := 0.6
 
 signal layout_changed(exiting_node: Node)
 

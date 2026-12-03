@@ -6,10 +6,12 @@ var locks = []
 func addLock() -> Lock:
 	var lock = Lock.new()
 	locks.push_back(lock)
+	changed.emit()
 	return lock
 
 func removeLock(lock: Lock):
 	locks.remove_at(locks.find(lock))
+	changed.emit()
 
 func isLocked() -> bool:
 	return locks.size() > 0

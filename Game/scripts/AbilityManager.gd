@@ -96,6 +96,9 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 			return false
 	
 	var card_name_for_debug = source_card_data.cardName  # Store card name before potential destruction
+	if not session.is_open or not activated_ability.is_available():
+		print("Ability became unavailable before payment")
+		return false
 
 	# Prefer the last matching branch so later, more specific alternatives take effect.
 	var payment_info: Dictionary = {}

@@ -9,11 +9,13 @@ func _init(game_instance: Game):
 
 func execute_main_phase():
 	"""Opponent's main phase: each Lieutenant independently spends its own budget casting cards from its own hand"""
-	if not game.game_data:
+	if not game.game_data or game.is_gameplay_cancelled():
 		return
 	
 	for lieutenant in game.game_data.lieutenant_datas:
 		await _execute_lieutenant_main_phase(lieutenant)
+		if game.is_gameplay_cancelled():
+			return
 	
 	print("=== All Lieutenants finished their main phase ===")
 
@@ -25,6 +27,8 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 	var loopCount = 20
 	var hand_cards = _get_lieutenant_hand_cards(lieutenant)
 	while lieutenant.gold.getValue() > 0 and hand_cards.size() > 0 and loopCount > 0:
+		if game.is_gameplay_cancelled():
+			return
 		loopCount -= 1
 		# Find castable cards within budget
 		var castable_cards = _get_castable_cards(hand_cards)
@@ -47,6 +51,8 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 			dest_zone = (GameZone.e.COMBAT_OPPONENT_1 + zone_index) as GameZone.e
 		
 		await game.tryPlayCard(card_to_cast.cardData, dest_zone)
+		if game.is_gameplay_cancelled():
+			return
 		
 		# Update the hand cards list
 		hand_cards = _get_lieutenant_hand_cards(lieutenant)

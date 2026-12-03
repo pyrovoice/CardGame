@@ -33,12 +33,27 @@ signal countdown_reached_zero(card_data: CardData)  # A Countdown card's charge 
 # Trigger queue for managing triggered abilities
 var event_resolver: EventResolver = EventResolver.new()
 var trigger_queue: ResolvableQueue = ResolvableQueue.new()
-var is_resolving_triggers: bool = false  # Track if we're currently resolving the trigger queue
-var effect_resolution_depth: int = 0
-var event_batch_depth: int = 0
+var is_resolving_triggers: bool = false:
+	set(value):
+		is_resolving_triggers = value
+		schedule_player_commands()
+var effect_resolution_depth: int = 0:
+	set(value):
+		effect_resolution_depth = value
+		schedule_player_commands()
+var event_batch_depth: int = 0:
+	set(value):
+		event_batch_depth = value
+		schedule_player_commands()
 var state_based_actions_pending: bool = false
-var is_checking_state_based_actions: bool = false
-var state_based_defer_depth: int = 0
+var is_checking_state_based_actions: bool = false:
+	set(value):
+		is_checking_state_based_actions = value
+		schedule_player_commands()
+var state_based_defer_depth: int = 0:
+	set(value):
+		state_based_defer_depth = value
+		schedule_player_commands()
 var countdown_sacrifices: Array[GameEventScript] = []
 var combat_finished: bool = false
 
@@ -58,6 +73,12 @@ var opponent_ai: OpponentAI
 # Player control system
 var playerControlLock:PlayerControlLock = PlayerControlLock.new()
 var interactions := InteractionCoordinator.new()
+signal player_command_settled(command: PlayerCommand)
+var pending_player_commands: Array[PlayerCommand] = []
+var _executing_player_command: PlayerCommand
+var _player_execution_permit: PlayerCommand.ExecutionPermit
+var _command_drain_scheduled: bool = false
+var _commands_stopped: bool = false
 var highlightManager: HighlightManager
 
 # Active hand for PlayerControl
@@ -108,6 +129,9 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 	return new_card_data
 
 func _ready() -> void:
+	interactions.changed.connect(schedule_player_commands)
+	playerControlLock.changed.connect(schedule_player_commands)
+	game_view.blocking_presentation_changed.connect(schedule_player_commands)
 	# Initialize MVC architecture
 	# Model: Game state and data
 	game_data = GameData.new()
@@ -159,8 +183,9 @@ func _ready() -> void:
 	
 	# Initialize selection manager
 	selection_manager.setup_buttons(game_view.main_action_button, game_view.secondary_action_button, game_view.container_visualizer)
+	selection_manager.selection_started.connect(player_control.cancel_player_drag)
 	
-	player_control.tryMoveCard.connect(tryMoveCard)
+	player_control.tryMoveCard.connect(submit_player_drop)
 	player_control.rightClick.connect(_on_right_click)
 	player_control.leftClick.connect(_on_left_click)
 	player_control.focus_battlefield.connect(_on_focus_battlefield)
@@ -235,13 +260,26 @@ func _populate_test_graveyard(count: int):
 		print("  📦 Added: ", template.cardName)
 
 func onTurnStart(skipFirstTurn = false):
+	var command_lock: PlayerControlLock.Lock = playerControlLock.addLock()
+	await _run_turn_start(skipFirstTurn)
+	playerControlLock.removeLock(command_lock)
+
+func _run_turn_start(skipFirstTurn: bool) -> void:
+	if is_gameplay_cancelled():
+		return
 	# Start a new turn (increases danger level via SignalInt)
 	if !skipFirstTurn:
 		await resolve_unresolved_combats()
+		if is_gameplay_cancelled():
+			return
 		# Trigger end of turn phase (cards will clean up their own temporary effects)
 		await trigger_phase("EndOfTurn")
+		if is_gameplay_cancelled():
+			return
 		_refill_decks_at_end_of_turn()
 		await trigger_phase("BetweenTurns")
+		if is_gameplay_cancelled():
+			return
 		game_data.start_new_turn()
 		reset_all_card_turn_tracking()
 		# Untap all player cards at start of turn
@@ -249,14 +287,29 @@ func onTurnStart(skipFirstTurn = false):
 		game_data.reset_combat_resolution_flags()
 		# Trigger beginning of turn phase
 		await trigger_phase("BeginningOfTurn")
+		if is_gameplay_cancelled():
+			return
 		await drawCard(3, true, "TurnStart")
+		if is_gameplay_cancelled():
+			return
 	# Each Lieutenant draws its own hand for the turn
 	for lieutenant in game_data.lieutenant_datas:
 		await drawLieutenantCards(lieutenant, 3)
+		if is_gameplay_cancelled():
+			return
 	game_data.setOpponentGold()
+	if is_gameplay_cancelled():
+		return
 	await opponent_ai.execute_main_phase()
+	if is_gameplay_cancelled():
+		return
 	opponent_turn_ended.emit()
+	if is_gameplay_cancelled():
+		return
 	await resolve_queue()
+
+func is_gameplay_cancelled() -> bool:
+	return _commands_stopped or interactions.is_stopped()
 
 func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_zone_enum: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> bool:
 	var result: OperationResult = await _resolve_card_movement(cardData, destination_zone, origin_zone_enum, index, cause, source, context)
@@ -486,6 +539,267 @@ func can_player_issue_commands() -> bool:
 		return false
 	return true
 
+func has_pending_player_command(card: CardData) -> bool:
+	if _executing_player_command and _executing_player_command.card == card:
+		return true
+	for command: PlayerCommand in pending_player_commands:
+		if command.card == card and command.status == PlayerCommand.Status.QUEUED:
+			return true
+	return false
+
+func can_player_prepare_command(card: CardData) -> bool:
+	if not _is_player_command_source_available(card):
+		return false
+	var zone: GameZone.e = game_data.get_card_zone(card)
+	return (zone != GameZone.e.HAND_PLAYER or activeHand == game_view.player_hand) \
+		and (zone != GameZone.e.EXTRA_DECK_PLAYER or activeHand == game_view.extra_hand)
+
+func _is_player_command_source_available(card: CardData) -> bool:
+	if _commands_stopped or interactions.is_stopped() or selection_manager.is_selecting():
+		return false
+	if not is_instance_valid(card) or not card.playerControlled or has_pending_player_command(card):
+		return false
+	var zone: GameZone.e = game_data.get_card_zone(card)
+	if GameZone.is_in_play(zone):
+		return not card.is_tapped()
+	return zone in [GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER]
+
+func submit_player_drop(card: CardData, target: Node3D) -> PlayerCommand:
+	var command := PlayerCommand.new()
+	command.card = card
+	if not is_instance_valid(card):
+		push_error("Game: cannot queue a drop without a card")
+		command.finish(PlayerCommand.Status.REJECTED, "Card no longer exists")
+		return command
+	command.source_zone = game_data.get_card_zone(card)
+	command.source_revision = card.zone_revision
+	command.destination = _get_target_zone(target) if target else (
+		GameZone.e.LOCATION_1_PLAYER_CAMP if _canPlayCard(command.source_zone) else GameZone.e.UNKNOWN)
+	if target == game_view.channel_area:
+		command.kind = PlayerCommand.Kind.CHANNEL
+	elif _canPlayCard(command.source_zone):
+		command.kind = PlayerCommand.Kind.PLAY
+	elif GameZone.is_camp_zone(command.source_zone):
+		command.kind = PlayerCommand.Kind.ADVANCE
+		if target is CombatZone:
+			command.destination = GameZone.combat_zone_for(game_view.combat_zones.find(target), true)
+	else:
+		command.kind = PlayerCommand.Kind.RETREAT
+	submit_player_action(command)
+	if command.status == PlayerCommand.Status.REJECTED:
+		game_view.restore_player_card_layout(card)
+	return command
+
+func submit_player_action(command: PlayerCommand) -> PlayerCommand:
+	if pending_player_commands.has(command) or _executing_player_command == command:
+		print("Player command already submitted: ", command.id)
+		return command
+	var rejection: String = _validate_player_action(command, false)
+	if not rejection.is_empty():
+		command.finish(PlayerCommand.Status.REJECTED, rejection)
+		game_view.show_command_rejection(command)
+		player_command_settled.emit(command)
+		return command
+	pending_player_commands.append(command)
+	if command.card == null:
+		schedule_player_commands()
+		return command
+	if command.kind != PlayerCommand.Kind.ACTIVATE:
+		game_view.hold_pending_command(command)
+	var card: CardData = command.card
+	var invalidated: Callable = _invalidate_queued_command.bind(command)
+	card.command_state_changed.connect(invalidated)
+	command.settled.connect(func() -> void:
+		if card.command_state_changed.is_connected(invalidated):
+			card.command_state_changed.disconnect(invalidated), CONNECT_ONE_SHOT)
+	schedule_player_commands()
+	return command
+
+func _validate_player_action(command: PlayerCommand, executing: bool) -> String:
+	if command.status != PlayerCommand.Status.QUEUED:
+		return "Command has already been submitted or settled"
+	if _commands_stopped or interactions.is_stopped() or combat_finished:
+		return "Game stopped"
+	if selection_manager.is_selecting():
+		return "Finish the current selection first"
+	if pending_player_commands.has(command):
+		return "Command already queued"
+	if command.kind in [PlayerCommand.Kind.START_COMBAT, PlayerCommand.Kind.RESOLVE_COMBAT, PlayerCommand.Kind.END_TURN]:
+		if command.card != null:
+			return "Unexpected source card"
+		for pending: PlayerCommand in pending_player_commands:
+			if pending.kind == command.kind and pending.destination == command.destination:
+				return "Action already queued"
+		if _executing_player_command and _executing_player_command.kind == command.kind \
+			and _executing_player_command.destination == command.destination:
+			return "Action is already executing"
+		if command.kind != PlayerCommand.Kind.END_TURN:
+			if not GameZone.is_combat_zone(command.destination):
+				return "Invalid combat location"
+			var zone: CombatZone = game_view.get_zone_container(command.destination) as CombatZone
+			var location: CombatLocationData = game_data.get_combat_zone_data(zone)
+			if not location or location.isCombatResolved.value:
+				return "Combat already resolved"
+			if (command.kind == PlayerCommand.Kind.START_COMBAT) == location.isCombatStarted:
+				return "Combat phase changed"
+		return ""
+	var card: CardData = command.card
+	if not is_instance_valid(card):
+		return "Card no longer exists"
+	if has_pending_player_command(card):
+		return "Card already has a pending action"
+	if card.zone_revision != command.source_revision or card.current_zone != command.source_zone:
+		return "Card moved"
+	if command.kind == PlayerCommand.Kind.ACTIVATE:
+		if command.ability == null or command.ability not in card.activated_abilities:
+			return "Ability no longer exists"
+		if not card.playerControlled and not command.ability.can_be_activated_by_any_player:
+			return "You do not control this card"
+		if not GameZone.is_in_play(card.current_zone):
+			return "Ability source is not in play"
+		if executing and (not command.ability.is_available() or not CardPaymentManagerAL.canPayAnyActivationCost(command.ability, card)):
+			return "Ability is exhausted or its costs cannot be paid"
+	elif command.kind in [PlayerCommand.Kind.PLAY, PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT, PlayerCommand.Kind.CHANNEL]:
+		if not (_is_player_command_source_available(card) if executing else can_player_prepare_command(card)):
+			return "Card is unavailable"
+		match command.kind:
+			PlayerCommand.Kind.PLAY:
+				if not _canPlayCard(card.current_zone) or not GameZone.is_player_zone(command.destination) or not GameZone.is_in_play(command.destination):
+					return "Invalid play destination or source"
+			PlayerCommand.Kind.CHANNEL:
+				if card.current_zone != GameZone.e.HAND_PLAYER:
+					return "Only hand cards can be channelled"
+			PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT:
+				var advance: bool = command.kind == PlayerCommand.Kind.ADVANCE
+				if not GameZone.is_player_zone(command.destination) \
+					or (advance and (not GameZone.is_camp_zone(card.current_zone) or not GameZone.is_combat_zone(command.destination))) \
+					or (not advance and (not GameZone.is_combat_zone(card.current_zone) or not GameZone.is_camp_zone(command.destination))):
+					return "Invalid movement destination or source"
+	else:
+		return "Unsupported player action"
+	return ""
+
+func _invalidate_queued_command(command: PlayerCommand) -> void:
+	if command.status != PlayerCommand.Status.QUEUED:
+		return
+	if command.card.zone_revision != command.source_revision or (
+		not command.card.playerControlled and not (
+			command.kind == PlayerCommand.Kind.ACTIVATE and command.ability.can_be_activated_by_any_player)):
+		_reject_player_command(command, "Card moved or changed control")
+
+func _reject_player_command(command: PlayerCommand, reason: String) -> void:
+	pending_player_commands.erase(command)
+	game_view.release_pending_command(command, true)
+	command.finish(PlayerCommand.Status.REJECTED, reason)
+	game_view.show_command_rejection(command)
+	player_command_settled.emit(command)
+	schedule_player_commands()
+
+func schedule_player_commands() -> void:
+	if interactions.is_stopped() and not _commands_stopped and is_node_ready():
+		cancel_player_commands()
+	if not is_node_ready() or _commands_stopped or _command_drain_scheduled:
+		return
+	if pending_player_commands.is_empty() or _executing_player_command:
+		return
+	_command_drain_scheduled = true
+	_drain_player_commands.call_deferred()
+
+func _can_execute_player_command() -> bool:
+	return can_player_issue_commands() and state_based_defer_depth == 0 \
+		and not state_based_actions_pending and not trigger_queue.has_resolvables() \
+		and not game_view.has_blocking_presentation()
+
+func _drain_player_commands() -> void:
+	_command_drain_scheduled = false
+	if _commands_stopped or _executing_player_command or not _can_execute_player_command():
+		return
+	while not pending_player_commands.is_empty() and _can_execute_player_command() and not _commands_stopped:
+		var command: PlayerCommand = pending_player_commands.pop_front()
+		if command.status != PlayerCommand.Status.QUEUED:
+			continue
+		var rejection: String = _validate_player_action(command, true)
+		if not rejection.is_empty():
+			_reject_player_command(command, rejection)
+			continue
+		_executing_player_command = command
+		command.status = PlayerCommand.Status.EXECUTING
+		game_view.release_pending_command(command, false)
+		var permit := PlayerCommand.ExecutionPermit.new()
+		permit.command = command
+		_player_execution_permit = permit
+		var succeeded: bool = await _execute_player_command(command, permit)
+		permit.active = false
+		_player_execution_permit = null
+		if not _commands_stopped:
+			if succeeded:
+				command.finish(PlayerCommand.Status.COMPLETED)
+				player_command_settled.emit(command)
+			else:
+				# Reacquire only when no newer pending preview owns this card.
+				if command.card and command.kind != PlayerCommand.Kind.ACTIVATE:
+					game_view.hold_pending_command(command)
+				_reject_player_command(command, "Action is no longer legal or was cancelled")
+		_executing_player_command = null
+	if not _commands_stopped and _can_execute_player_command():
+		schedule_player_commands()
+
+func _owns_player_execution(command: PlayerCommand, permit: PlayerCommand.ExecutionPermit) -> bool:
+	return permit != null and permit == _player_execution_permit and permit.active \
+		and permit.command == command and _executing_player_command == command \
+		and command.status == PlayerCommand.Status.EXECUTING and not _commands_stopped
+
+func _execute_player_command(command: PlayerCommand, permit: PlayerCommand.ExecutionPermit) -> bool:
+	if not _owns_player_execution(command, permit):
+		push_error("Game: player action execution requires the active command permit")
+		return false
+	var card: CardData = command.card
+	match command.kind:
+		PlayerCommand.Kind.ACTIVATE:
+			return await AbilityManagerAL.activateAbility(card, command.ability, self)
+		PlayerCommand.Kind.START_COMBAT:
+			await start_combat_for_zone(command.destination)
+			return not is_gameplay_cancelled()
+		PlayerCommand.Kind.RESOLVE_COMBAT:
+			await resolve_combat_for_zone(command.destination)
+			return not is_gameplay_cancelled()
+		PlayerCommand.Kind.END_TURN:
+			await onTurnStart()
+			return not is_gameplay_cancelled()
+		PlayerCommand.Kind.PLAY:
+			return await tryPlayCard(card, command.destination)
+		PlayerCommand.Kind.CHANNEL:
+			return await channel_card(card)
+		PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT:
+			var advancing: bool = command.kind == PlayerCommand.Kind.ADVANCE
+			return await _execute_manual_movement(card, command.destination, advancing)
+	return false
+
+func _execute_manual_movement(card: CardData, destination: GameZone.e, advancing: bool) -> bool:
+	if not GameZone.is_player_zone(destination) \
+		or (advancing and not GameZone.is_combat_zone(destination)) \
+		or (not advancing and not GameZone.is_camp_zone(destination)) \
+		or not can_card_move(card):
+		return false
+	card.tap()
+	if advancing:
+		card.hasAttackedThisTurn = true
+	return await execute_move_card(card, destination)
+
+func cancel_player_commands() -> void:
+	_commands_stopped = true
+	if _player_execution_permit:
+		_player_execution_permit.active = false
+	var cancelled: Array[PlayerCommand] = pending_player_commands
+	pending_player_commands = []
+	for command: PlayerCommand in cancelled:
+		game_view.release_pending_command(command, true)
+		command.finish(PlayerCommand.Status.CANCELLED, "Game stopped")
+		player_command_settled.emit(command)
+	if _executing_player_command:
+		_executing_player_command.finish(PlayerCommand.Status.CANCELLED, "Game stopped")
+		player_command_settled.emit(_executing_player_command)
+
 func can_player_move_card(card_data: CardData) -> bool:
 	"""Authorize manual movement; rules and effects use execute_move_card instead."""
 	if not is_instance_valid(card_data) or not card_data.playerControlled or not can_player_issue_commands():
@@ -500,98 +814,20 @@ func can_player_move_card(card_data: CardData) -> bool:
 	return false
 
 func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
-	"""Attempt to move a card to the specified location - handles user-initiated movement based on source zone
-	
-	This method is for USER INPUT (drag/drop, clicks). For programmatic card movement from effects,
-	use execute_move_card() instead.
-	"""
-	if not can_player_move_card(card_data):
-		return
-	
-	var source_zone = game_data.get_card_zone(card_data)
-
-	if target_location == game_view.channel_area:
-		if source_zone != GameZone.e.HAND_PLAYER or activeHand != game_view.player_hand:
-			print("Cannot channel a card outside the player hand view")
-			return
-		await channel_card(card_data)
-		return
-	
-	# Convert target location to zone enum
-	var dest_zone: GameZone.e
-	if target_location:
-		dest_zone = _get_target_zone(target_location)
-	else:
-		# Default to the player's Camp at location 1 if no target specified
-		dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
-	
-	# Handle movement based on source zone
-	if GameZone.is_hand_zone(source_zone) or source_zone == GameZone.e.EXTRA_DECK_PLAYER:
-		if dest_zone == GameZone.e.UNKNOWN:
-			dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
-		await tryPlayCard(card_data, dest_zone)
-	elif GameZone.is_camp_zone(source_zone):
-		await _try_move_from_camp(card_data, target_location)
-	elif GameZone.is_combat_zone(source_zone):
-		await _try_move_from_combat(card_data, target_location)
-
-func _try_move_from_camp(card_data: CardData, target_location: Node3D) -> void:
-	"""Handle user-initiated movement from a player's Camp into combat"""
-	if not target_location is CombatZone:
-		return
-	
-	var combat_zone = target_location as CombatZone
-	
-	# Check if card can move (not tapped)
-	if not can_card_move(card_data):
-		return
-	
-	# Tap the card for movement and mark as attacked
-	card_data.tap()
-	card_data.hasAttackedThisTurn = true
-	
-	# Determine which combat zone based on card's controller
-	var zone_index = game_view.get_combat_zones().find(combat_zone)
-	var dest_zone: GameZone.e
-	if card_data.playerControlled:
-		dest_zone = (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
-	else:
-		dest_zone = (GameZone.e.COMBAT_OPPONENT_1 + zone_index) as GameZone.e
-	
-	# Move using centralized system
-	await execute_move_card(card_data, dest_zone)
-
-func _try_move_from_combat(card_data: CardData, target_location: Node3D) -> void:
-	"""Handle user-initiated movement from combat zone back to Camp (retreat)"""
-	var dest_zone := GameZone.e.UNKNOWN
-	if target_location is GridContainer3D:
-		var parent = target_location.get_parent()
-		if parent is CombatZone and target_location == (parent as CombatZone).ally_camp:
-			var zone_index = game_view.get_combat_zones().find(parent)
-			if zone_index >= 0:
-				dest_zone = GameZone.camp_zone_for(zone_index, true)
-	
-	if dest_zone == GameZone.e.UNKNOWN:
-		print("❌ Cannot move card from combat to that location")
-		return
-	
-	# Retreat from combat to Camp
-	if can_card_move(card_data):
-		# Tap card for movement
-		card_data.tap()
-		
-		# Move using centralized system
-		await execute_move_card(card_data, dest_zone)
+	var command: PlayerCommand = submit_player_drop(card_data, target_location)
+	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+		await command.settled
 
 func _canPlayCard(source_zone: GameZone.e) -> bool:
 	"""Check if cards can be played from this zone"""
 	return GameZone.is_hand_zone(source_zone) or source_zone == GameZone.e.EXTRA_DECK_PLAYER
 
-func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN, pre_selections: SelectionManager.CardPlaySelections = null, pay_cost = true) -> void:
-	await interactions.run(InteractionCoordinator.Kind.CAST,
+func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN, pre_selections: SelectionManager.CardPlaySelections = null, pay_cost = true) -> bool:
+	var result: Variant = await interactions.run(InteractionCoordinator.Kind.CAST,
 		_run_card_play.bind(card_data, destination_zone, pre_selections, pay_cost), card_data)
+	return result == true
 
-func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData, destination_zone: GameZone.e, pre_selections: SelectionManager.CardPlaySelections, pay_cost: bool) -> void:
+func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData, destination_zone: GameZone.e, pre_selections: SelectionManager.CardPlaySelections, pay_cost: bool) -> bool:
 	"""Play a card from hand/extra deck to battlefield or combat
 	
 	Args:
@@ -603,7 +839,7 @@ func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData
 	session.add_cleanup(_refresh_interaction_highlights)
 	if not card_data:
 		print("❌ [TRYPLAYCARD] CardData is null")
-		return
+		return false
 	print("🎮 [TRYPLAYCARD] Attempting to play: ", card_data.cardName)
 	var source_zone = game_data.get_card_zone(card_data)
 	print("🎮 [TRYPLAYCARD] Source zone: ", GameZone.e.keys()[source_zone] + ", Dest: ", GameZone.e.keys()[destination_zone])
@@ -611,7 +847,7 @@ func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData
 	# Validate source zone
 	if not _canPlayCard(source_zone):
 		print("❌ [TRYPLAYCARD] Cannot play from this zone")
-		return
+		return false
 	
 	# Determine destination zone if not specified
 	if destination_zone == GameZone.e.UNKNOWN:
@@ -643,17 +879,17 @@ func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData
 			
 			# Animate casting preparation
 			if not await game_view.animate_casting_preparation(card, card.cardData.is_facedown):
-				return
+				return false
 			if not session.is_open:
-				return
+				return false
 			if !card_data.playerControlled:
 				await get_tree().create_timer(0.5).timeout
 				if not session.is_open:
-					return
+					return false
 		elif not game_view.headless and not card:
 			# Non-headless mode but no Card view - this is an error
 			print("❌ [TRYPLAYCARD] Card view not found for animation (required in non-headless mode)")
-			return
+			return false
 	
 	# Collect all required player selections upfront (including casting choice)
 	if selection_data == null:
@@ -664,10 +900,11 @@ func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData
 	
 	# If any selection was cancelled, abort the play
 	if not session.is_open or selection_data.cancelled:
-		return
+		return false
 	
 	# Execute the card play with all collected selections
-	await tryPayAndSelectsForCardPlay(card_data, selection_data, pay_cost, destination_zone)
+	var result: OperationResult = await tryPayAndSelectsForCardPlay(card_data, selection_data, pay_cost, destination_zone)
+	return session.is_open and result.success
 
 func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 	"""Fallback combat zone for opponent cards played without an explicit combat destination, based on their Lieutenant's assigned location"""
@@ -814,6 +1051,8 @@ func drawLieutenantCards(lieutenant: LieutenantData, howMany: int = 3):
 func resolveCombats():
 	var lock = playerControlLock.addLock()
 	for i in range(game_view.get_combat_zones().size()):
+		if is_gameplay_cancelled():
+			break
 		var combat_zone_enum := (GameZone.e.COMBAT_PLAYER_1 + i) as GameZone.e
 		await resolveCombatInZone(combat_zone_enum)
 	playerControlLock.removeLock(lock)
@@ -821,6 +1060,8 @@ func resolveCombats():
 func resolve_unresolved_combats():
 	var lock = playerControlLock.addLock()
 	for cld in game_data.combatLocationDatas:
+		if is_gameplay_cancelled():
+			break
 		if !cld.isCombatResolved.value:
 			# Convert CombatZone to GameZone.e
 			var zone_index = game_view.get_combat_zones().find(cld.relatedLocation)
@@ -831,9 +1072,16 @@ func resolve_unresolved_combats():
 	playerControlLock.removeLock(lock)
 
 func start_combat_for_zone(combat_zone_enum: GameZone.e) -> void:
+	var command_lock: PlayerControlLock.Lock = playerControlLock.addLock()
+	await _start_combat_for_zone(combat_zone_enum)
+	playerControlLock.removeLock(command_lock)
+
+func _start_combat_for_zone(combat_zone_enum: GameZone.e) -> void:
 	"""First phase of the two-click combat flow for a location: move every creature from the
 	opponent's Camp at this location into the active combat grid. The player's Camp is left
 	untouched - the player manually moves their own creatures in and out during this phase."""
+	if is_gameplay_cancelled():
+		return
 	var location_index = GameZone.location_index_of(combat_zone_enum)
 	if location_index < 0:
 		return
@@ -849,10 +1097,13 @@ func start_combat_for_zone(combat_zone_enum: GameZone.e) -> void:
 	var opponent_camp_zone = GameZone.camp_zone_for(location_index, false)
 	var opponent_combat_zone = GameZone.combat_zone_for(location_index, false)
 	for card_data in game_data.get_cards_in_zone(opponent_camp_zone).duplicate():
+		if is_gameplay_cancelled():
+			return
 		await execute_move_card(card_data, opponent_combat_zone)
 
 func resolve_combat_for_zone(combat_zone_enum: GameZone.e):
-	
+	if is_gameplay_cancelled():
+		return
 	# Convert to player zone to get the view object (combat zones share the same physical location)
 	var player_zone_enum = combat_zone_enum
 	if combat_zone_enum >= GameZone.e.COMBAT_OPPONENT_1 and combat_zone_enum <= GameZone.e.COMBAT_OPPONENT_3:
@@ -868,10 +1119,14 @@ func resolve_combat_for_zone(combat_zone_enum: GameZone.e):
 	# Resolve this zone's combat
 	var lock = playerControlLock.addLock()
 	await resolveCombatInZone(combat_zone_enum)
+	if is_gameplay_cancelled():
+		playerControlLock.removeLock(lock)
+		return
 	# Mark resolved in data (keyed on view node until CombatLocationData is refactored to use enum)
 	if combat_zone_view:
 		game_data.set_combat_resolved(combat_zone_view, true)
-	await emit_game_event(TriggeredAbility.GameEventType.END_OF_COMBAT, combat_zone_enum)
+	if not is_gameplay_cancelled():
+		await emit_game_event(TriggeredAbility.GameEventType.END_OF_COMBAT, combat_zone_enum)
 	playerControlLock.removeLock(lock)
 
 func reset_all_card_turn_tracking():
@@ -941,6 +1196,13 @@ func _get_target_zone(target_location: Node3D) -> GameZone.e:
 		return GameZone.e.UNKNOWN
 	
 func resolveCombatInZone(combat_zone: GameZone.e):
+	var command_lock: PlayerControlLock.Lock = playerControlLock.addLock()
+	await _resolve_combat_in_zone(combat_zone)
+	playerControlLock.removeLock(command_lock)
+
+func _resolve_combat_in_zone(combat_zone: GameZone.e) -> void:
+	if is_gameplay_cancelled():
+		return
 	print("🔥 === Resolving Combat in Zone ===")
 	
 	# MVC Pattern: Query GameData for cards in this combat zone
@@ -974,8 +1236,12 @@ func resolveCombatInZone(combat_zone: GameZone.e):
 	# Step 2: Emit attack_declared for each attacking card (triggers abilities like Elusive, Warchief, etc.)
 	for card_data in player_cards:
 		await emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card_data)
+		if is_gameplay_cancelled():
+			return
 	for card_data in opponent_cards:
 		await emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card_data)
+		if is_gameplay_cancelled():
+			return
 	
 	# Step 3: Assign each side's creatures consecutive combat columns based on size (Giant = 2),
 	# then resolve one column at a time so each creature strikes exactly once, hitting every
@@ -985,15 +1251,22 @@ func resolveCombatInZone(combat_zone: GameZone.e):
 	var max_columns = max(_entries_end(player_entries), _entries_end(opponent_entries))
 
 	await emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, player_zone)
+	if is_gameplay_cancelled():
+		return
 	
 	var resolved: Array[CardData] = []
+	game_view.begin_combat()
 	state_based_defer_depth += 1
 	for column in range(max_columns):
+		if is_gameplay_cancelled():
+			break
 		var player_entry = _entry_at_column(player_entries, column)
 		if player_entry and player_entry["card"] not in resolved:
 			resolved.append(player_entry["card"])
 			var targets = _find_overlapping(player_entry, opponent_entries)
 			await _resolve_creature_combat(player_entry["card"], targets, true, combatZone)
+			if is_gameplay_cancelled():
+				break
 		
 		var opponent_entry = _entry_at_column(opponent_entries, column)
 		if opponent_entry and opponent_entry["card"] not in resolved:
@@ -1001,18 +1274,29 @@ func resolveCombatInZone(combat_zone: GameZone.e):
 			var targets2 = _find_overlapping(opponent_entry, player_entries)
 			await _resolve_creature_combat(opponent_entry["card"], targets2, false, combatZone)
 	
+	await game_view.on_combat_finished()
 	state_based_defer_depth -= 1
+	if is_gameplay_cancelled():
+		return
 	request_state_based_actions()
 	await resolve_queue()
+	if is_gameplay_cancelled():
+		return
 	
 	# Creatures in either Camp rest before surviving fighters return.
 	await _rest_camped_creatures(GameZone.location_index_of(player_zone))
+	if is_gameplay_cancelled():
+		return
 	
 	# Combat is over: return every surviving creature to its controller's Camp and clear the fighting grid
 	for card_data in game_data.get_cards_in_zone(player_zone).duplicate():
 		await execute_move_card(card_data, GameZone.camp_zone_for_combat(player_zone))
+		if is_gameplay_cancelled():
+			return
 	for card_data in game_data.get_cards_in_zone(opponent_zone).duplicate():
 		await execute_move_card(card_data, GameZone.camp_zone_for_combat(opponent_zone))
+		if is_gameplay_cancelled():
+			return
 	
 	if combatZone:
 		var cld = game_data.get_combat_zone_data(combatZone)
@@ -1078,6 +1362,8 @@ func _resolve_creature_combat(attacker: CardData, targets: Array[CardData], atta
 	"""Resolve a single creature's one-time strike: full damage to every overlapping opponent,
 	or the location (subject to Defender interception) if nothing overlaps it."""
 	await emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)
+	if is_gameplay_cancelled():
+		return
 	
 	if targets.is_empty():
 		var blocking_card = _check_defender_replacement(attacker, combatZone)
@@ -1090,19 +1376,20 @@ func _resolve_creature_combat(attacker: CardData, targets: Array[CardData], atta
 			}, attacker), self)
 		return
 	
-	var attacker_card = attacker.get_card_object()
 	var attacker_damage = attacker.power
 	event_batch_depth += 1
 	for target in targets:
-		var target_card = target.get_card_object()
-		if attacker_card and target_card:
-			await game_view.animate_combat_strike(attacker_card, target_card)
+		if is_gameplay_cancelled():
+			break
+		game_view.record_combat_hit(attacker, target)
 		
 		var damage_event = GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
 			"Targets": [target], "NumDamage": attacker_damage,
 			"Cause": "Combat"
 		}, attacker)
 		await event_resolver.resolve(damage_event, self)
+		if is_gameplay_cancelled():
+			break
 		# Corrupted on-hit: 50% chance to spread Corrupted to whoever dealt the damage
 		for record: Dictionary in damage_event.result.events:
 			if record.get("event_type") != EffectType.Type.DEAL_DAMAGE or record.get("source") != attacker:
@@ -1112,7 +1399,8 @@ func _resolve_creature_combat(attacker: CardData, targets: Array[CardData], atta
 			if damaged_card and data.get("amount", 0) > 0 and "Corrupted" in damaged_card.keywords:
 				CorruptedKeyword.on_combat_received(damaged_card, attacker, self)
 	event_batch_depth -= 1
-	await resolve_queue()
+	if not is_gameplay_cancelled():
+		await resolve_queue()
 
 func _check_defender_replacement(attacking_card: CardData, combatZone: CombatZone) -> CardData:
 	"""Check registered replacement effects for a Defender willing to block an otherwise-unblocked attack.
@@ -1134,11 +1422,11 @@ func _check_defender_replacement(attacking_card: CardData, combatZone: CombatZon
 func _resolve_defender_block(attacker: CardData, defender: CardData):
 	"""Resolve a Defender intercepting an otherwise-unblocked attack: both cards trade damage"""
 	await emit_game_event(TriggeredAbility.GameEventType.STRIKE, defender)
+	if is_gameplay_cancelled():
+		return
 	
-	var attacker_card = attacker.get_card_object()
-	var defender_card = defender.get_card_object()
-	if attacker_card and defender_card:
-		await game_view.animate_combat_strike(attacker_card, defender_card)
+	game_view.record_combat_hit(attacker, defender)
+	game_view.record_combat_hit(defender, attacker)
 	
 	var attacker_damage: int = attacker.power
 	var defender_damage: int = defender.power
@@ -1147,12 +1435,14 @@ func _resolve_defender_block(attacker: CardData, defender: CardData):
 		"Targets": [attacker], "NumDamage": defender_damage,
 		"Cause": "Combat"
 	}, defender), self)
-	await event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
-		"Targets": [defender], "NumDamage": attacker_damage,
-		"Cause": "Combat"
-	}, attacker), self)
+	if not is_gameplay_cancelled():
+		await event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+			"Targets": [defender], "NumDamage": attacker_damage,
+			"Cause": "Combat"
+		}, attacker), self)
 	event_batch_depth -= 1
-	await resolve_queue()
+	if not is_gameplay_cancelled():
+		await resolve_queue()
 
 func _apply_damage_to_location(damage: int, is_player_damage: bool, combatZone: CombatZone):
 	if damage <= 0:
@@ -1162,7 +1452,10 @@ func _apply_damage_to_location(damage: int, is_player_damage: bool, combatZone: 
 	# Show floating text animation
 	var damage_text = "+" + str(damage) + " Capture"
 	var damage_color = Color.BLUE if is_player_damage else Color.RED
-	AnimationsManagerAL.show_floating_text(self, combatZone.global_position, damage_text, damage_color)
+	game_view.queue_resolved_event({
+		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
+		"data": {"presentation": {"position": combatZone.global_position, "text": damage_text, "color": damage_color}}
+	})
 
 func _check_locations_capture():
 	for combat_location_data in game_data.combatLocationDatas:
@@ -1292,6 +1585,7 @@ func _change_scene_after_combat(destination: String) -> void:
 		push_error("Game: could not leave combat: %s" % error_string(result))
 
 func _exit_tree() -> void:
+	cancel_player_commands()
 	interactions.shutdown()
 	if game_data:
 		for zone: GameZone.e in GameZone.e.values():
@@ -1509,40 +1803,42 @@ func _on_right_click(target: Node3D):
 		game_view.hide_container_visualizer()
 
 func tryActivateAbility(card: Card) -> bool:
-	"""Try to activate an activated ability on the card"""
-	if not is_instance_valid(card) or not card.cardData or not can_player_issue_commands():
+	if not is_instance_valid(card) or not card.cardData:
 		return false
-	if not game_view.is_card_available_for_player_interaction(card):
+	if card.cardData.activated_abilities.is_empty():
 		return false
-	
-	# Find activated abilities on the card
-	var activated_abilities = card.cardData.activated_abilities
-	
-	if activated_abilities.is_empty():
-		return false
-	
-	# For now, if there are multiple activated abilities, use the first one
-	# TODO: Add UI to choose between multiple abilities
-	var ability_to_activate = activated_abilities[0]
-	if not card.cardData.playerControlled and not ability_to_activate.can_be_activated_by_any_player:
-		return false
-	
-	# Check if the ability can be activated (costs can be paid)
-	if not CardPaymentManagerAL.canPayAnyActivationCost(ability_to_activate, card.cardData):
-		print("⚠️ Cannot pay activation costs for ", card.cardData.cardName)
-		return false
-	
-	print("🔥 Activating ability on ", card.cardData.cardName)
-	
-	# Activate the ability
-	return await AbilityManagerAL.activateAbility(card.cardData, ability_to_activate, self)
+	var command: PlayerCommand = submit_player_activation(card.cardData, card.cardData.activated_abilities[0])
+	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+		await command.settled
+	return command.status == PlayerCommand.Status.COMPLETED
+
+func submit_player_activation(card: CardData, ability: ActivatedAbility) -> PlayerCommand:
+	var command := PlayerCommand.new()
+	command.kind = PlayerCommand.Kind.ACTIVATE
+	command.card = card
+	command.ability = ability
+	if card:
+		command.source_zone = card.current_zone
+		command.source_revision = card.zone_revision
+	return submit_player_action(command)
+
+func submit_player_combat(zone: GameZone.e) -> PlayerCommand:
+	var command := PlayerCommand.new()
+	command.destination = zone
+	var view: CombatZone = game_view.get_zone_container(zone) as CombatZone
+	var location: CombatLocationData = game_data.get_combat_zone_data(view)
+	command.kind = PlayerCommand.Kind.START_COMBAT if location and not location.isCombatStarted else PlayerCommand.Kind.RESOLVE_COMBAT
+	return submit_player_action(command)
+
+func submit_player_end_turn() -> PlayerCommand:
+	var command := PlayerCommand.new()
+	command.kind = PlayerCommand.Kind.END_TURN
+	return submit_player_action(command)
 
 func _on_left_click(objectUnderMouse):
 	if selection_manager.is_selecting():
 		if objectUnderMouse is Card:
 			selection_manager.handle_card_click(objectUnderMouse)
-		return
-	if not can_player_issue_commands():
 		return
 	if objectUnderMouse is Card:
 		var card = objectUnderMouse as Card
@@ -1553,13 +1849,9 @@ func _on_left_click(objectUnderMouse):
 		var zone_index = game_view.get_combat_zones().find(combat_zone_view)
 		if zone_index >= 0:
 			var combat_zone_enum := (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
-			var cld = game_data.get_combat_zone_data(combat_zone_view)
-			if cld and not cld.isCombatStarted:
-				# First click: start combat - opponent Camp creatures move into the fight
-				await start_combat_for_zone(combat_zone_enum)
-			else:
-				# Second click: resolve combat as normal
-				resolve_combat_for_zone(combat_zone_enum)
+			var command: PlayerCommand = submit_player_combat(combat_zone_enum)
+			if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+				await command.settled
 	elif objectUnderMouse == game_view.extra_deck:
 		_toggleExtraDeckView()
 
@@ -1567,8 +1859,8 @@ func _on_main_action_button_pressed():
 	"""Handle main action button press - delegates based on state"""
 	if selection_manager.is_selecting():
 		selection_manager.validate_selection()
-	elif can_player_issue_commands():
-		onTurnStart()
+	else:
+		submit_player_end_turn()
 
 func _on_secondary_action_button_pressed():
 	"""Handle secondary action button press - cancel selection"""
@@ -2109,6 +2401,8 @@ func exchange_card_positions_in_combat(card1_data: CardData, card2_data: CardDat
 
 func trigger_phase(phase_name: String):
 	"""Trigger all phase-based abilities for a specific phase"""
+	if is_gameplay_cancelled():
+		return
 	match phase_name:
 		"BetweenTurns":
 			between_turns.emit()
@@ -2117,6 +2411,8 @@ func trigger_phase(phase_name: String):
 			await emit_game_event(TriggeredAbility.GameEventType.BEGINNING_OF_TURN, null)
 		"EndOfTurn":
 			await emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
+			if is_gameplay_cancelled():
+				return
 			await emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, null)
 			# Note: Cards no longer automatically return from combat at end of turn
 		"TurnStarted":

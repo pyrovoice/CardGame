@@ -67,6 +67,14 @@ var mouseDownButtonPos: Vector2 = Vector2.INF
 var _pressed_target: Node3D = null
 var _pressed_movable_card: Card = null
 
+func cancel_player_drag() -> void:
+	if is_instance_valid(dragged_card) and dragged_card.getAnimator().is_being_dragged():
+		game_view.finish_player_card_drag(dragged_card)
+	dragged_card = null
+	mouseDownButtonPos = Vector2.INF
+	_pressed_target = null
+	_pressed_movable_card = null
+
 func _begin_press(target: Node3D, pointer_position: Vector2) -> void:
 	mouseDownButtonPos = pointer_position
 	_pressed_target = target
@@ -106,7 +114,8 @@ func _unhandled_input(event):
 					drop_target = getObjectUnderMouse(Node3D) 
 				
 				# End drag with target information
-				var can_move: bool = game_view.finish_player_card_drag(dragged_card)
+				var has_drop: bool = drop_target != null or is_outside_hand
+				var can_move: bool = game_view.finish_player_card_drag(dragged_card, not has_drop)
 				
 				# Handle auto-casting
 				if can_move and drop_target:

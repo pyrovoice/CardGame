@@ -1,6 +1,8 @@
 extends RefCounted
 class_name InteractionCoordinator
 
+signal changed
+
 ## Owns input restrictions and synchronous cleanup for asynchronous interactions.
 ## Operations register cleanup before side effects and check is_open after awaits.
 enum Kind { CAST, ABILITY, SELECTION }
@@ -68,6 +70,7 @@ func run(kind: Kind, operation: Callable, source: CardData = null, parent: Sessi
 	session.parent = parent
 	session.cancellation.parent = parent.cancellation if parent else _lifetime
 	_sessions.append(session)
+	changed.emit()
 	_execute(session, operation)
 	if session.is_open:
 		await session.settled
@@ -87,6 +90,7 @@ func shutdown() -> void:
 	_lifetime.cancelled = true
 	if not _sessions.is_empty():
 		_close(_sessions.front(), true)
+	changed.emit()
 
 func _close(session: Session, cancelled: bool, result: Variant = null) -> void:
 	if not session.is_open:
@@ -104,3 +108,4 @@ func _close(session: Session, cancelled: bool, result: Variant = null) -> void:
 	session.result = result
 	_sessions.erase(session)
 	session.settled.emit()
+	changed.emit()

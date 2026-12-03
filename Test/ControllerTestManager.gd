@@ -5204,7 +5204,9 @@ func test_defender_damage_events_complete_before_triggers_resolve() -> bool:
 	var observed_gold: Array[int] = []
 	var observer: Callable = func(_card: CardData, _context: Dictionary): observed_gold.append(game.game_data.player_gold.getValue())
 	game.damage_dealt.connect(observer)
+	game.game_view.begin_combat()
 	await game._resolve_defender_block(attacker, defender)
+	await game.game_view.on_combat_finished()
 	game.damage_dealt.disconnect(observer)
 	if not assert_test_equal(observed_gold, [0, 0], "Neither trigger should resolve between the defender's simultaneous damage events"):
 		return false
@@ -7120,6 +7122,155 @@ func test_location_capture_updates_only_own_lieutenant_budget() -> bool:
 		return false
 	return assert_test_equal(game.game_data.get_lieutenant_data_by_role("aggro").get_turn_budget(), 3, "Other locations' budgets do not change")
 
+func test_player_abilities_share_fifo_and_revalidate_exact_ability() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var other: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
+	ability.effect_parameters = {"Amount": 7}
+	source.activated_abilities.append(ability)
+	var before: int = game.game_data.player_gold.value
+	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
+	var move: PlayerCommand = game.submit_player_drop(source, game.game_view.combat_zones[0])
+	var duplicate: PlayerCommand = game.submit_player_activation(source, ability)
+	if not assert_test_equal(duplicate.status, PlayerCommand.Status.REJECTED, "Ability clicks cannot bypass a pending movement on the same card"):
+		return false
+	var other_ability := ActivatedAbility.new(other, EffectType.Type.ADD_GOLD)
+	other_ability.effect_parameters = {"Amount": 9}
+	other.activated_abilities.append(other_ability)
+	var activation: PlayerCommand = game.submit_player_activation(other, other_ability)
+	other.activated_abilities.clear()
+	other.activated_abilities.append(ActivatedAbility.new(other, EffectType.Type.ADD_GOLD))
+	if not assert_test_equal(game.game_data.player_gold.value, before, "Admission must not activate abilities while busy"):
+		return false
+	game.playerControlLock.removeLock(lock)
+	await _wait_for_player_command(activation)
+	if not assert_test_equal(move.status, PlayerCommand.Status.COMPLETED, "Earlier movement must resolve before activation"):
+		return false
+	if not assert_test_equal(activation.status, PlayerCommand.Status.REJECTED, "A removed ability cannot be replaced implicitly with a new first ability"):
+		return false
+	var valid: PlayerCommand = game.submit_player_activation(source, ability)
+	await _wait_for_player_command(valid)
+	if not assert_test_equal(valid.status, PlayerCommand.Status.COMPLETED, "Legal queued ability must execute through the gateway"):
+		return false
+	if not assert_test_false(game._owns_player_execution(valid, PlayerCommand.ExecutionPermit.new()), "A fabricated permit cannot authorize execution"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before + 7, "Only the validated exact ability may apply its effect")
+
+func test_player_ui_entry_points_use_command_gateway() -> bool:
+	var source: String = FileAccess.get_file_as_string("res://Game/scripts/game.gd")
+	var bypass := RegEx.new()
+	bypass.compile("\\b(start_combat_for_zone|resolve_combat_for_zone|resolveCombatInZone|onTurnStart|activateAbility|execute_move_card|tryPlayCard|channel_card)\\s*\\(")
+	for method: String in ["_on_left_click", "_on_main_action_button_pressed", "tryMoveCard", "tryActivateAbility"]:
+		var body: String = source.get_slice("func " + method + "(", 1).get_slice("\nfunc ", 0)
+		if not assert_test_false(body.is_empty(), "Expected UI action entry point must exist"):
+			return false
+		if not assert_test_null(bypass.search(body), "UI entry point " + method + " must not bypass the command executor"):
+			return false
+	return assert_test_true("player_control.tryMoveCard.connect(submit_player_drop)" in source, "Drop signal must route to the command gateway")
+
+func test_player_combat_and_turn_actions_wait_and_revalidate() -> bool:
+	var location: CombatLocationData = game.game_data.get_combat_zone_data(game.game_view.combat_zones[0])
+	var before: int = game.game_data.current_turn.value
+	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
+	var combat: PlayerCommand = game.submit_player_combat(GameZone.e.COMBAT_PLAYER_1)
+	var duplicate_combat: PlayerCommand = game.submit_player_combat(GameZone.e.COMBAT_PLAYER_1)
+	game._on_main_action_button_pressed()
+	var turn: PlayerCommand = game.pending_player_commands.back()
+	var duplicate_turn: PlayerCommand = game.submit_player_end_turn()
+	await game.get_tree().process_frame
+	if not assert_test_equal(combat.status, PlayerCommand.Status.QUEUED, "Combat click must wait behind rules resolution"):
+		return false
+	if not assert_test_equal(turn.kind, PlayerCommand.Kind.END_TURN, "Main action must submit an end-turn intent"):
+		return false
+	if not assert_test_equal(game.game_data.current_turn.value, before, "End turn cannot bypass a locked queue"):
+		return false
+	if not assert_test_equal(duplicate_combat.status, PlayerCommand.Status.REJECTED, "Duplicate combat clicks must not queue multiple starts"):
+		return false
+	if not assert_test_equal(duplicate_turn.status, PlayerCommand.Status.REJECTED, "Duplicate end-turn clicks must not advance twice"):
+		return false
+	location.isCombatStarted = true
+	game.playerControlLock.removeLock(lock)
+	await _wait_for_player_command(turn)
+	if not assert_test_equal(combat.status, PlayerCommand.Status.REJECTED, "A stale start must not silently become combat resolution"):
+		return false
+	if not assert_test_equal(turn.status, PlayerCommand.Status.COMPLETED, "The end-turn action must resolve after the rejected combat"):
+		return false
+	return assert_test_equal(game.game_data.current_turn.value, before + 1, "The queue must advance exactly one turn")
+
+func _wait_for_player_command(command: PlayerCommand) -> void:
+	for attempt: int in range(100):
+		if command.status not in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+			return
+		await game.get_tree().create_timer(0.01).timeout
+
+func test_player_commands_wait_then_execute_fifo_with_cost_revalidation() -> bool:
+	var first: CardData = createTestCard("First queued creature", 2, 1)
+	var second: CardData = createTestCard("Second queued creature", 2, 1)
+	setPlayerGold(3)
+	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
+	var one: PlayerCommand = game.submit_player_drop(first, game.game_view.combat_zones[0])
+	var two: PlayerCommand = game.submit_player_drop(second, game.game_view.combat_zones[1])
+	await game.get_tree().process_frame
+	if not assert_test_equal(one.status, PlayerCommand.Status.QUEUED, "A busy game must accept but not execute a drop"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, 3, "Queued commands must not reserve or spend gold"):
+		return false
+	game.playerControlLock.removeLock(lock)
+	await _wait_for_player_command(two)
+	if not assert_test_equal(one.status, PlayerCommand.Status.COMPLETED, "The first affordable command must succeed"):
+		return false
+	if not assert_test_equal(two.status, PlayerCommand.Status.REJECTED, "The second command must revalidate the remaining gold"):
+		return false
+	if not assert_test_equal(game.game_data.get_card_zone(first), GameZone.e.LOCATION_1_PLAYER_CAMP, "The first command must use its recorded destination"):
+		return false
+	return assert_test_equal(game.game_data.get_card_zone(second), GameZone.e.HAND_PLAYER, "Rejected command must leave its card in hand")
+
+func test_player_commands_invalidate_stale_cards_and_shutdown_clears_queue() -> bool:
+	var first: CardData = createTestCard("Moving queued card", 0, 1)
+	var second: CardData = createTestCard("Controlled queued card", 0, 1)
+	var third: CardData = createTestCard("Shutdown queued card", 0, 1)
+	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
+	var one: PlayerCommand = game.submit_player_drop(first, null)
+	var duplicate: PlayerCommand = game.submit_player_drop(first, null)
+	if not assert_test_equal(duplicate.status, PlayerCommand.Status.REJECTED, "A card can own only one pending command"):
+		return false
+	await game.execute_move_card(first, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	await game.execute_move_card(first, GameZone.e.HAND_PLAYER)
+	var two: PlayerCommand = game.submit_player_drop(second, null)
+	second.playerControlled = false
+	var three: PlayerCommand = game.submit_player_drop(third, null)
+	game.interactions.shutdown()
+	game.playerControlLock.removeLock(lock)
+	await game.get_tree().process_frame
+	if not assert_test_equal(one.status, PlayerCommand.Status.REJECTED, "Leaving and reentering the source zone cannot revive an old intent"):
+		return false
+	if not assert_test_equal(two.status, PlayerCommand.Status.REJECTED, "Control loss invalidates a queued command immediately"):
+		return false
+	if not assert_test_equal(three.status, PlayerCommand.Status.CANCELLED, "Shutdown must cancel pending work"):
+		return false
+	return assert_test_true(game.pending_player_commands.is_empty(), "Shutdown must empty the queue")
+
+func test_player_commands_queue_advance_retreat_and_channel() -> bool:
+	var advancing: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var retreating: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
+	var channelled: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
+	var advance: PlayerCommand = game.submit_player_drop(advancing, game.game_view.combat_zones[0])
+	var retreat: PlayerCommand = game.submit_player_drop(retreating, game.game_view.combat_zones[1].ally_camp)
+	var channel: PlayerCommand = game.submit_player_drop(channelled, game.game_view.channel_area)
+	game.playerControlLock.removeLock(lock)
+	await _wait_for_player_command(channel)
+	for command: PlayerCommand in [advance, retreat, channel]:
+		if not assert_test_equal(command.status, PlayerCommand.Status.COMPLETED, "Each supported drop action must use the queue successfully"):
+			return false
+	if not assert_test_equal(game.game_data.get_card_zone(advancing), GameZone.e.COMBAT_PLAYER_1, "Advance must target the chosen combat zone"):
+		return false
+	if not assert_test_equal(game.game_data.get_card_zone(retreating), GameZone.e.LOCATION_2_PLAYER_CAMP, "Retreat must target the chosen camp"):
+		return false
+	if not assert_test_true(advancing.is_tapped() and retreating.is_tapped(), "Queued movement must still pay its tap cost"):
+		return false
+	return assert_test_equal(game.game_data.get_card_zone(channelled), GameZone.e.UNKNOWN, "Queued channel must remove its card through normal channel rules")
+
 class _SuspendedCancellationEffect extends Effect:
 	signal resume_creation
 
@@ -7136,6 +7287,53 @@ class _CancellationEventPair extends Effect:
 
 func _run_cancellation_effect(effect: Effect, parameters: Dictionary, results: Array[OperationResult]) -> void:
 	results.append(await effect.resolve(parameters, null, game))
+
+func test_shutdown_during_end_turn_stops_turn_advance_and_releases_lock() -> bool:
+	for location: CombatLocationData in game.game_data.combatLocationDatas:
+		location.isCombatResolved.value = true
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	source.tap()
+	var before: int = game.game_data.current_turn.value
+	var opponent_ends: Array[bool] = []
+	game.opponent_turn_ended.connect(func() -> void: opponent_ends.append(true))
+	game.between_turns.connect(func() -> void: game.interactions.shutdown(), CONNECT_ONE_SHOT)
+	var command: PlayerCommand = game.submit_player_end_turn()
+	await _wait_for_player_command(command)
+	await game.get_tree().process_frame
+	if not assert_test_equal(command.status, PlayerCommand.Status.CANCELLED, "Shutdown must cancel an executing end-turn command"):
+		return false
+	if not assert_test_equal(game.game_data.current_turn.value, before, "A cancelled phase must not advance the turn"):
+		return false
+	if not assert_test_true(source.is_tapped(), "Cancellation must not untap cards for a new turn"):
+		return false
+	if not assert_test_true(opponent_ends.is_empty(), "Cancellation must not start or complete an opponent phase"):
+		return false
+	return assert_test_false(game.playerControlLock.isLocked(), "Cancelled turn must still release its lock")
+
+func test_shutdown_during_combat_stops_end_turn_and_remaining_locations() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var later: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
+	var before: int = game.game_data.current_turn.value
+	var attacks: Array[CardData] = []
+	game.attack_declared.connect(func(card: CardData) -> void:
+		attacks.append(card)
+		game.interactions.shutdown())
+	var command: PlayerCommand = game.submit_player_end_turn()
+	await _wait_for_player_command(command)
+	await game.get_tree().process_frame
+	if not assert_test_equal(command.status, PlayerCommand.Status.CANCELLED, "Shutdown during combat must cancel the outer end-turn"):
+		return false
+	if not assert_test_equal(attacks, [source], "No later location may attack after shutdown"):
+		return false
+	if not assert_test_equal(later.current_zone, GameZone.e.COMBAT_PLAYER_2, "Unresolved fighters must not move after shutdown"):
+		return false
+	if not assert_test_equal(game.game_data.current_turn.value, before, "Cancelled combat must not fall through to turn advancement"):
+		return false
+	if not assert_test_false(game.game_data.combatLocationDatas[0].isCombatResolved.value, "Interrupted combat must not be marked resolved"):
+		return false
+	if not assert_test_equal(game.state_based_defer_depth, 0, "Cancellation must balance deferred state checks"):
+		return false
+	return assert_test_false(game.playerControlLock.isLocked(), "Every nested combat and turn lock must be released")
 
 func test_shutdown_stops_suspended_event_creation_and_fallback() -> bool:
 	var before: int = game.game_data.player_gold.value
