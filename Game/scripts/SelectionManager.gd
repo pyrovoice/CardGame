@@ -24,6 +24,7 @@ class CardPlaySelections:
 	var replace_target: CardData = null  # Target for Replace mechanism (if using Replace casting)
 	var sacrifice_targets: Array[CardData] = []  # Cards to sacrifice for SacrificePermanent costs
 	var spell_targets: Array[CardData] = []  # Targeting-effect slots; null skips an optional effect.
+	var ability_targets: Array[CardData] = []
 	var cancelled: bool = false
 	
 	func _init():

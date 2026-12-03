@@ -106,6 +106,8 @@ func go_to_rest(duration: float = 0.15) -> Tween:
 		return null
 	var tween = get_tween(true, 0, "go_to_rest")
 	if tween:
+		tween.set_ease(Tween.EASE_IN_OUT)
+		tween.set_trans(Tween.TRANS_CUBIC)
 		tween.tween_property(card.card_representation, "position", Vector3.ZERO, duration)
 		make_small()
 	return tween

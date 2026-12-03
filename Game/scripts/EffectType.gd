@@ -57,6 +57,7 @@ enum Type {
 	RAISE_COUNTDOWN,  # Raise the source card's Countdown
 	CHANNEL,
 	RECYCLE_CARD,
+	REDIRECT_DAMAGE,
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -114,6 +115,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "Channel"
 		Type.RECYCLE_CARD:
 			return "RecycleCard"
+		Type.REDIRECT_DAMAGE:
+			return "RedirectDamage"
 		Type.REDUCE_COST:
 			return "ReduceCost"
 		Type.DESTROY:
@@ -191,6 +194,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.CHANNEL
 		"RecycleCard":
 			return Type.RECYCLE_CARD
+		"RedirectDamage":
+			return Type.REDIRECT_DAMAGE
 		"ReduceCost":
 			return Type.REDUCE_COST
 		"Destroy":
@@ -218,14 +223,14 @@ static func is_valid_string(s: String) -> bool:
 static func get_all_strings() -> Array[String]:
 	return [
 		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType",
-		"AddKeyword", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "Destroy", "Bounce", "Exile", "Mill",
+		"AddKeyword", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "RedirectDamage", "Destroy", "Bounce", "Exile", "Mill",
 		"Discard", "Search", "Shuffle"
 	]
 
 # Check if an effect type requires targeting
 static func requires_targeting(effect_type: Type) -> bool:
 	match effect_type:
-		Type.DEAL_DAMAGE, Type.PUMP, Type.DESTROY, Type.BOUNCE, Type.EXILE:
+		Type.DEAL_DAMAGE, Type.PUMP, Type.DESTROY, Type.BOUNCE, Type.EXILE, Type.REDIRECT_DAMAGE:
 			return true
 		_:
 			return false

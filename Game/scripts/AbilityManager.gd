@@ -60,6 +60,31 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 				if selected == null or selected.size() != selection_count:
 					return false
 				pre_selections.sacrifice_targets.assign(selected)
+
+	if activated_ability.effect_type == EffectType.Type.REDIRECT_DAMAGE:
+		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)):
+			print("Cannot activate damage redirection outside play")
+			return false
+		var valid_targets: Array[CardData] = game_context._matches_card_filter(
+			activated_ability.targeting_requirements.get("ValidTargets", "Creature"))
+		if valid_targets.is_empty():
+			print("Cannot activate damage redirection without a valid target")
+			return false
+		if pre_selections.ability_targets.is_empty():
+			if game_context.game_view.headless:
+				pre_selections.ability_targets.append(valid_targets[0])
+			else:
+				SelectionRequest.reset().with_pool(valid_targets).with_count(1).with_description("creature").with_context("redirect_damage")
+				var selected_targets = await game_context.start_card_selection()
+				if selected_targets == null or selected_targets.size() != 1:
+					return false
+				pre_selections.ability_targets.assign(selected_targets)
+		if pre_selections.ability_targets.size() != 1 or pre_selections.ability_targets[0] not in valid_targets:
+			print("Cannot activate damage redirection with an invalid target")
+			return false
+		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)) or not GameZone.is_in_play(game_context.game_data.get_card_zone(pre_selections.ability_targets[0])):
+			print("Cannot activate damage redirection after a selected card leaves play")
+			return false
 	
 	var card_name_for_debug = source_card_data.cardName  # Store card name before potential destruction
 
@@ -95,10 +120,13 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 		payment_info.card_to_tap.tap()
 	
 	# Execute the ability effect using CardData (which persists even if Card is freed)
-	await executeAbilityEffect(source_card_data, activated_ability, game_context, {
+	var effect_context: Dictionary = {
 		"SacrificedCards": payment_info.cards_to_sacrifice,
 		"_AlternativeCostPaid": selected_cost_option > 0,
-	})
+	}
+	if activated_ability.effect_type == EffectType.Type.REDIRECT_DAMAGE:
+		effect_context["Targets"] = pre_selections.ability_targets.duplicate()
+	await executeAbilityEffect(source_card_data, activated_ability, game_context, effect_context)
 	activated_ability.mark_exhausted()
 	
 	print("✅ [ACTIVATED] Completed ability activation")

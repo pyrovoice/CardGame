@@ -338,7 +338,7 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 
 ## Animate card entering battlefield
 func animate_card_to_battlefield(card_data: CardData, dest_zone: GameZone.e) -> void:
-	await move_card_to_zone(card_data, dest_zone, 0.8, Vector3.INF, true, true)
+	await move_card_to_zone(card_data, dest_zone, 0.4, Vector3.INF, true, true)
 
 ## Animate card to graveyard
 func animate_card_to_graveyard(card_data: CardData, graveyard_zone: GameZone.e) -> void:

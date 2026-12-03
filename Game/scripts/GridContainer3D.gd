@@ -13,7 +13,7 @@ func _on_child_exiting(node):
 		node.scale.x = 1  # Reset any Giant footprint stretch before it leaves this grid
 	reorganize(node)
 
-func reorganize(exiting_node):
+func reorganize(exiting_node: Node = null):
 	var slot_cursor := 0
 	for i in range(get_child_count()):
 		var child = get_child(i)

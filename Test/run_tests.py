@@ -15,6 +15,15 @@ import tempfile
 PROJECT = Path(__file__).resolve().parent.parent
 PREFIX = "CARDGAME_TEST_RESULT:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
+EXPECTED_ERRORS = {
+    ("controller", "test_replacement_filters_reject_unsupported_syntax"): Counter({
+        "ERROR: ReplacementEffect: unsupported filter criterion Card.Unsupported": 2,
+        "ERROR: ReplacementEffect: invalid numeric filter Cost.invalid": 1,
+        "ERROR: ReplacementEffect: invalid numeric filter Power.invalid": 1,
+        "ERROR: ReplacementEffect: unsupported filter criterion ": 1,
+        "ERROR: ReplacementEffect: unsupported filter criterion Name<Missing": 1,
+    }),
+}
 
 
 def run_godot(godot, suite, test_name, timeout):
@@ -95,6 +104,7 @@ def main(argv=None):
         args.log_dir.mkdir(parents=True, exist_ok=True)
 
     error_counts = Counter()
+    expected_error_counts = Counter()
     infrastructure_failures = 0
     passed = 0
     failed = 0
@@ -105,7 +115,14 @@ def main(argv=None):
 
     def collect(suite, name, outcome):
         record, output, problem = outcome
-        errors = engine_errors(output)
+        actual = Counter(engine_errors(output))
+        expected = EXPECTED_ERRORS.get((suite, name), Counter())
+        expected_error_counts.update(actual & expected)
+        missing = expected - actual
+        if missing:
+            detail = ", ".join(f"{count}x {error}" for error, count in missing.items())
+            problem = (problem + "; " if problem else "") + f"Missing expected Godot errors: {detail}"
+        errors = list((actual - expected).elements())
         error_counts.update(errors)
         if args.verbose:
             print(f"\n--- {suite} / {name} Godot output ---\n{output}", flush=True)
@@ -172,6 +189,8 @@ def main(argv=None):
             print(f"  {count}x {error}")
         if not args.verbose and not args.log_dir:
             print("Use --verbose or --log-dir PATH for complete output and backtraces.")
+    if expected_error_counts:
+        print(f"\nExpected negative-test diagnostics: {sum(expected_error_counts.values())}")
     print(f"\nResults: {passed} assertion passes, {failed} assertion failures, "
           f"{infrastructure_failures} process/discovery errors, "
           f"{tests_with_engine_errors} tests with Godot errors, "

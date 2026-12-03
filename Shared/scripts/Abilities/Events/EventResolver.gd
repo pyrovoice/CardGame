@@ -10,6 +10,7 @@ const BUILTIN_RULES: Dictionary = {
 	EffectType.Type.CAST: "res://Shared/scripts/Abilities/Events/Rules/CastCardRule.gd",
 	EffectType.Type.CREATE_TOKEN: "res://Shared/scripts/Abilities/Events/Rules/CreateTokensRule.gd",
 	EffectType.Type.DEAL_DAMAGE: "res://Shared/scripts/Abilities/Events/Rules/DealDamageRule.gd",
+	EffectType.Type.REDIRECT_DAMAGE: "res://Shared/scripts/Abilities/Events/Rules/RedirectDamageRule.gd",
 	EffectType.Type.CREATE_DELAYED_EFFECT: "res://Shared/scripts/Abilities/Events/Rules/DelayedAbilityRule.gd",
 	EffectType.Type.DRAW: "res://Shared/scripts/Abilities/Events/Rules/DrawCardRule.gd",
 	EffectType.Type.RELIC_DURABILITY_TICK: "res://Shared/scripts/Abilities/Events/Rules/DurabilityRule.gd",

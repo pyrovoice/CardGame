@@ -9,6 +9,9 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 		EffectType.Type.DEAL_DAMAGE:
 			return DealDamageEffect.new()
 
+		EffectType.Type.REDIRECT_DAMAGE:
+			return RedirectDamageEffect.new()
+
 		EffectType.Type.DESTROY:
 			return DestroyEffect.new()
 		

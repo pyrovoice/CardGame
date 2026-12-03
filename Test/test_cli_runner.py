@@ -97,6 +97,27 @@ class CliRunnerTests(unittest.TestCase):
                 code, _ = self.run_main(result, output)
                 self.assertEqual(code, 1)
 
+    def test_expected_errors_are_limited_to_exact_test_and_counts(self):
+        test = "test_replacement_filters_reject_unsupported_syntax"
+        result = {"test": test, "passed": True, "error": "", "duration_ms": 1}
+        expected = run_tests.EXPECTED_ERRORS[("controller", test)]
+        output = "".join(error + "\n" for error in expected.elements())
+        discovery = {"suite": "controller", "tests": [test]}
+        record = {"suite": "controller", "result": result}
+
+        def run(test_output):
+            with mock.patch.object(run_tests, "run_godot", side_effect=[
+                (discovery, "", None), (record, test_output, None)
+            ]), contextlib.redirect_stdout(io.StringIO()):
+                return run_tests.main(["--test", test])
+
+        self.assertEqual(run(output), 0)
+        self.assertEqual(run(output + "ERROR: Unexpected\n"), 1)
+        self.assertEqual(run(output + next(iter(expected)) + "\n"), 1)
+        self.assertEqual(run(output.replace(next(iter(expected)) + "\n", "", 1)), 1)
+        other_result = {"test": "test_example", "passed": True, "error": "", "duration_ms": 1}
+        self.assertEqual(self.run_main(other_result, output)[0], 1)
+
     def test_invalid_test_result_returns_nonzero(self):
         result = {"test": "test_example", "passed": "true", "error": "", "duration_ms": 10}
         code, _ = self.run_main(result)

@@ -16,14 +16,14 @@ class_name CombatZone
 @onready var floor_mesh: MeshInstance3D = $combatZone
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
 
-## Overview mode shrinks the floor/collision width so all three locations fit on screen at once.
-## Children (cards, camps, hand, deck, button) are intentionally left untouched for now.
+## Overview mode narrows the floor and fits the card grids inside it without distorting cards.
 const COMPACT_WIDTH_SCALE := 1.0 / 3.0
 const _DEFAULT_RESIZE_DURATION := 0.35
 
 var is_compact: bool = false
 var _base_mesh_size: Vector2
 var _base_collision_size: Vector3
+var _base_grid_transforms: Dictionary[Node3D, Transform3D] = {}
 var _resize_tween: Tween = null
 
 func get_lieutenant_hand() -> CardHand:
@@ -54,7 +54,7 @@ func set_location_highlight(active: bool) -> void:
 		floor_mesh.material_override = null
 
 func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> void:
-	"""Smoothly shrink (or restore) this zone's floor and collision width for the 3-battlefield overview.
+	"""Smoothly shrink (or restore) this zone's floor, collision width and card grids for the overview.
 	Safe to call every time set_battlefield_focus() runs - no-ops if already in that state."""
 	if compact == is_compact:
 		return
@@ -74,6 +74,11 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 	if collision_shape.shape is BoxShape3D:
 		_resize_tween.tween_property(collision_shape.shape, "size:x", target_collision_width, duration)
 
+	for grid: Node3D in _base_grid_transforms:
+		var base_transform: Transform3D = _base_grid_transforms[grid]
+		_resize_tween.tween_property(grid, "position:x", base_transform.origin.x * scale_x, duration)
+		_resize_tween.tween_property(grid, "scale", base_transform.basis.get_scale() * scale_x, duration)
+
 func get_compact_width() -> float:
 	"""Floor width this zone shrinks to when compact - i.e. the width of one third of the screen."""
 	return _base_mesh_size.x * COMPACT_WIDTH_SCALE
@@ -87,6 +92,9 @@ func _ready() -> void:
 	if collision_shape.shape:
 		collision_shape.shape = collision_shape.shape.duplicate()
 		_base_collision_size = (collision_shape.shape as BoxShape3D).size
+
+	for grid: Node3D in [ally_side, opponent_side, ally_camp, opponent_camp]:
+		_base_grid_transforms[grid] = grid.transform
 
 	# Connect to child changes for both sides
 	ally_side.child_entered_tree.connect(_on_child_change)
@@ -140,7 +148,7 @@ func _place_in_grid(card: Card, target_container: GridContainer3D) -> void:
 		target_container.add_child(card)
 	
 	# Reorganize explicitly: sets all card positions without moving representations
-	target_container.reorganize(card)
+	target_container.reorganize()
 
 func set_card(card: Card, _target_position: int = -1) -> void:
 	"""Add a card to the active combat grid (fighting side). Cards are automatically arranged by GridContainer3D"""

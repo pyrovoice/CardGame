@@ -5618,6 +5618,72 @@ func test_replacement_filters_reject_unsupported_syntax() -> bool:
 			return false
 	return true
 
+func test_childbearer_redirects_damage_until_end_of_turn() -> bool:
+	var template: CardData = CardLoaderAL.getCardByName("Punglynd Childbearer")
+	if not assert_test_not_null(template, "Childbearer must load"):
+		return false
+	if not assert_test_equal(template.activated_abilities.size(), 1, "Childbearer must have its damage redirection ability"):
+		return false
+	var source: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	source._power = 20
+	var target: CardData = _rest_scenario_creature("Protected Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var other: CardData = _rest_scenario_creature("Other Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var selections := SelectionManager.CardPlaySelections.new()
+	selections.ability_targets.append(target)
+	setPlayerGold(0)
+	if not assert_test_true(await AbilityManagerAL.activateAbility(source, source.activated_abilities[0], game, selections), "The zero-cost ability should activate"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [target], "NumDamage": 2}, other, game)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [other], "NumDamage": 1}, other, game)
+	if not assert_test_equal(source.damage, 2, "Damage to the selected creature should be redirected"):
+		return false
+	if not assert_test_equal(target.damage, 0, "The selected creature should receive no redirected damage"):
+		return false
+	if not assert_test_equal(other.damage, 1, "Damage to other creatures is unaffected"):
+		return false
+	await game.trigger_phase("EndOfTurn")
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [target], "NumDamage": 1}, other, game)
+	return assert_test_equal(target.damage, 1, "The effect must expire at end of turn")
+
+func test_childbearer_redirection_ends_when_target_leaves_play() -> bool:
+	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	source._power = 20
+	var target: CardData = _rest_scenario_creature("Leaving Protected Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var selections := SelectionManager.CardPlaySelections.new()
+	selections.ability_targets.append(target)
+	if not assert_test_true(await AbilityManagerAL.activateAbility(source, source.activated_abilities[0], game, selections), "The ability should activate"):
+		return false
+	await game.execute_move_card(target, GameZone.e.GRAVEYARD_PLAYER)
+	await game.execute_move_card(target, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [target], "NumDamage": 1}, source, game)
+	if not assert_test_equal(source.damage, 0, "A creature returning to play should not restore the old redirection"):
+		return false
+	return assert_test_equal(target.damage, 1, "A returned creature receives damage normally")
+
+func test_childbearer_rejects_invalid_ability_target() -> bool:
+	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var target: CardData = _rest_scenario_creature("Invalid Target", GameZone.e.GRAVEYARD_PLAYER, true)
+	var selections := SelectionManager.CardPlaySelections.new()
+	selections.ability_targets.append(target)
+	if not assert_test_false(await AbilityManagerAL.activateAbility(source, source.activated_abilities[0], game, selections), "Creatures outside play cannot be selected"):
+		return false
+	return assert_test_equal(ReplacementEffectRegistry.get_effect_count(), 0, "Invalid targeting must not register an effect")
+
+func test_childbearer_redirection_ends_when_source_leaves_play() -> bool:
+	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	source._power = 20
+	var target: CardData = _rest_scenario_creature("Protected Target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var selections := SelectionManager.CardPlaySelections.new()
+	selections.ability_targets.append(target)
+	if not assert_test_true(await AbilityManagerAL.activateAbility(source, source.activated_abilities[0], game, selections), "The ability should activate"):
+		return false
+	await game.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
+	await game.execute_move_card(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [target], "NumDamage": 1}, source, game)
+	if not assert_test_equal(source.damage, 0, "Returning Childbearer must not restore the old redirection"):
+		return false
+	return assert_test_equal(target.damage, 1, "The target receives damage after the source leaves play")
+
 func test_replacement_token_filters_use_pending_token_properties() -> bool:
 	var source: CardData = _rest_scenario_creature("Token Criteria Provider", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(source,
@@ -7320,9 +7386,10 @@ func test_adventure_screen_mouse_hold_and_drag() -> bool:
 	var service_message: String = screen.get_node("Layout/Message").text
 	_adventure_mouse_button(start_pos, true)
 	var drop_pos := Vector2(screen.get_viewport_rect().size.x * 0.9, start_pos.y)
+	var screen_drop_pos: Vector2 = screen.get_viewport().get_screen_transform() * drop_pos
 	var motion := InputEventMouseMotion.new()
-	motion.position = drop_pos
-	motion.global_position = drop_pos
+	motion.position = screen_drop_pos
+	motion.global_position = screen_drop_pos
 	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
 	Input.parse_input_event(motion)
 	await test_runner.get_tree().process_frame
@@ -7340,8 +7407,9 @@ func test_adventure_screen_mouse_hold_and_drag() -> bool:
 
 func _adventure_mouse_button(position: Vector2, pressed: bool) -> void:
 	var event := InputEventMouseButton.new()
-	event.position = position
-	event.global_position = position
+	var screen_position: Vector2 = test_runner.get_viewport().get_screen_transform() * position
+	event.position = screen_position
+	event.global_position = screen_position
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = pressed
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0

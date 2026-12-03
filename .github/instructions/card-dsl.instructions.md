@@ -128,7 +128,9 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 `SVar:<Name>$ <EffectTypeString> | param1$ value1 | param2$ value2`
 
 ### Implemented effect types (valid as `Execute$`/`ReplaceWith$`/`AB$` targets)
-`DealDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `Channel`, `ReduceCost`, `RaiseCountdown`.
+`DealDamage`, `RedirectDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `Channel`, `ReduceCost`, `RaiseCountdown`.
+
+`RedirectDamage` selects one creature for an activated ability; damage to it is redirected to the activating card until end of turn, or until either card leaves play. Use `ValidTargets$ Creature` and `Duration$ EndOfTurn`.
 
 `Channel` uses selected targets, `Defined$ Self`, or `Affected$ Card.Remembered`; only cards in the player's hand can be channeled, and each successful channel consumes a use and grants one gold. `RecycleCard` is the internal per-card event emitted by `Recycle`, not a standalone graveyard selection instruction.
 

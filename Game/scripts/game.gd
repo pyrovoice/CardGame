@@ -284,6 +284,8 @@ func apply_card_movement(cardData: CardData, destination_zone: GameZone.e, origi
 	if game_data.move_card(cardData, destination_zone, index) < 0:
 		push_error("apply_card_movement: could not move " + cardData.cardName)
 		return false
+	if GameZone.is_in_play(origin_zone) and not GameZone.is_in_play(destination_zone):
+		_expire_damage_redirections_for(cardData)
 	if defer_draw_view:
 		return true
 	
@@ -347,6 +349,7 @@ func channel_card(card_data: CardData) -> bool:
 	return card_data in result.affected_cards and game_data.get_card_zone(card_data) == GameZone.e.UNKNOWN
 
 func unregister_card_abilities(card_data: CardData) -> void:
+	_expire_damage_redirections_for(card_data)
 	for ability: TriggeredAbility in card_data.triggered_abilities:
 		ability.unregister_from_game(self)
 	for ability: ActivatedAbility in card_data.activated_abilities:
@@ -356,6 +359,12 @@ func unregister_card_abilities(card_data: CardData) -> void:
 	for ability: ReplacementAbility in card_data.replacement_abilities:
 		ability.remove_from_game(self)
 	card_data.unsubscribe_from_game_signals(self)
+
+func _expire_damage_redirections_for(card_data: CardData) -> void:
+	var redirect_script: Script = preload("res://Shared/scripts/Abilities/ReplacementEffects/RedirectDamageReplacement.gd")
+	for replacement: ReplacementEffect in ReplacementEffectRegistry._replacement_effects.duplicate():
+		if is_instance_of(replacement, redirect_script) and (replacement.source_card_data == card_data or replacement.protected_card.get_ref() == card_data):
+			replacement.expire()
 
 func _move_deck_to_hand(card_data: CardData, origin_zone: GameZone.e, dest_zone: GameZone.e):
 	"""Handle deck to hand animation; the movement event carries the draw notification"""
