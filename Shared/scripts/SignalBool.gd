@@ -1,4 +1,4 @@
-extends Node
+extends RefCounted
 class_name SignalBool
 
 # The actual value storage

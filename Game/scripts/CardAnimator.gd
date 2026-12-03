@@ -26,15 +26,15 @@ func _ready():
 	set_process(false)
 
 func get_tween(is_blocking: bool = true, priority: int = 1, animation_name: String = "") -> Tween:
+	if is_blocking and current_tween and current_tween.is_valid():
+		if priority < current_animation_priority:
+			return null
+		current_tween.kill()
+
 	var tween = create_tween()
 	tween.set_speed_scale(ANIMATION_SPEED)
 
 	if is_blocking:
-		if current_tween and current_tween.is_valid():
-			if priority >= current_animation_priority:
-				current_tween.kill()
-			else:
-				return null
 		current_tween = tween
 		current_animation_priority = priority
 		_current_animation_name = animation_name

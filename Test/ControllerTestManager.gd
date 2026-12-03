@@ -120,29 +120,107 @@ func test_goblin_pair():
 
 func test_card_loader():
 	var card = CardLoaderAL.getCardByName("Goblin Kid")
-	if not assert_test_true(card.cardName == "Goblin Kid", "Card load issue"):
+	if not assert_test_not_null(card, "Synthetic Goblin Kid fixture should resolve through CardLoaderAL"):
+		return false
+	if not assert_test_equal(card.cardName, "Goblin Kid", "Card load issue"):
+		return false
+	if not assert_test_equal(card.power, 1, "Goblin Kid fixture should preserve its card properties"):
+		return false
+	card = CardLoaderAL.getCardByName("Goblin pair")
+	if not assert_test_not_null(card, "Synthetic Goblin pair fixture should resolve through CardLoaderAL"):
+		return false
+	if not assert_test_true(card.triggered_abilities.any(
+			func(ability: TriggeredAbility) -> bool: return ability.effect_type == EffectType.Type.CREATE_TOKEN),
+			"Goblin pair fixture should parse its token-creation trigger"):
 		return false
 	card = CardLoaderAL.getCardByName("goblin")
-	if not assert_test_true(card.cardName == "goblin", "Token load issue"):
+	if not assert_test_not_null(card, "Goblin token should load from the retained token file"):
+		return false
+	if not assert_test_equal(card.cardName, "goblin", "Token load issue"):
 		return false
 	card = CardLoaderAL.getCardByName("Goblin Boss")
-	if not assert_test_true(card.cardName == "Goblin Boss", "Legendary load issue"):
+	if not assert_test_not_null(card, "Synthetic Goblin Boss fixture should resolve through CardLoaderAL"):
+		return false
+	if not assert_test_equal(card.cardName, "Goblin Boss", "Legendary load issue"):
+		return false
+	if not assert_test_true(card.hasType(CardData.CardType.LEGENDARY), "Goblin Boss fixture should be a legendary"):
+		return false
+	if not assert_test_equal(card.additionalCosts.size(), 1, "Goblin Boss fixture should retain its sacrifice cost"):
+		return false
+	card = CardLoaderAL.getCardByName("Growth")
+	if not assert_test_not_null(card, "Synthetic Growth fixture should resolve through CardLoaderAL"):
+		return false
+	if not assert_test_equal(card.spell_effects.size(), 1, "Growth fixture should parse its pump effect"):
+		return false
+	card = CardLoaderAL.getCardByName("Eyepatch the Pirate")
+	if not assert_test_not_null(card, "Synthetic Eyepatch fixture should resolve through CardLoaderAL"):
+		return false
+	if not assert_test_true(card.triggered_abilities.any(
+			func(ability: TriggeredAbility) -> bool: return ability.effect_type == EffectType.Type.CAST),
+			"Eyepatch fixture should parse its deck-casting trigger"):
+		return false
+	card = CardLoaderAL.getCardByName("Goblin Emblem")
+	if not assert_test_not_null(card, "Synthetic Goblin Emblem fixture should resolve through CardLoaderAL"):
+		return false
+	if not assert_test_equal(card.replacement_abilities.size(), 1, "Goblin Emblem fixture should parse its token replacement"):
+		return false
+	card = CardLoaderAL.getCardByName("Bolt")
+	if not assert_test_not_null(card, "Bolt should resolve from its retained Neutral card file"):
+		return false
+	if not assert_test_true(card.hasType(CardData.CardType.SPELL), "Bolt should remain a spell"):
+		return false
+	if not assert_test_equal(card.spell_effects.size(), 1, "Bolt should retain its parsed damage effect"):
 		return false
 	card = CardLoaderAL.getCardByName("Opp1")
-	if not assert_test_true(card.cardName == "Opp1", "Opponent card load issue"):
+	if not assert_test_not_null(card, "Opponent card should load from the retained opponent card files"):
+		return false
+	if not assert_test_equal(card.cardName, "Opp1", "Opponent card load issue"):
 		return false
 
 func test_card_creation_isolated_scripts():
 	var gob1 = CardLoaderAL.getCardByName("Goblin Kid")
 	var gob2 = CardLoaderAL.getCardByName("Goblin Kid")
+	if not assert_test_not_null(gob1, "First synthetic Goblin Kid fixture should load"):
+		return false
+	if not assert_test_not_null(gob2, "Second synthetic Goblin Kid fixture should load"):
+		return false
 	gob1.cardName = "ChangedName"
 	gob1.isTapped = true
-	if not assert_test_true(gob2.cardName == "Goblin Kid", "Name isolation issue"):
+	if not assert_test_equal(gob2.cardName, "Goblin Kid", "Name isolation issue"):
 		return false
 		
-	if not assert_test_true(gob2.isTapped == false, "Value isolation issue"):
+	if not assert_test_false(gob2.isTapped, "Value isolation issue"):
 		return false
 	return true
+
+func test_punglynd_default_deck_lists_available_cards() -> bool:
+	var deck_file := FileAccess.open("res://DeckData/Punglynd.json", FileAccess.READ)
+	if not assert_test_not_null(deck_file, "Punglynd default deck definition should be available"):
+		return false
+	var json := JSON.new()
+	var parse_result: Error = json.parse(deck_file.get_as_text())
+	deck_file.close()
+	if not assert_test_equal(parse_result, OK, "Punglynd default deck definition should be valid JSON"):
+		return false
+
+	var deck_data: Dictionary = json.data
+	var card_names: Array = deck_data.get("cards", [])
+	if not assert_test_true("Warflag" not in card_names, "Removed Warflag must not remain in the Punglynd deck list"):
+		return false
+	if not assert_test_true("For those who come after" not in card_names, "Removed For those who come after must not remain in the Punglynd deck list"):
+		return false
+	if not assert_test_true("Bolt" in card_names, "Bolt should remain in the Punglynd deck after moving to Neutral"):
+		return false
+
+	for card_name: String in card_names:
+		if not assert_test_not_null(CardLoaderAL.getCardByName(card_name),
+				"Punglynd deck card must resolve from the available card files: " + card_name):
+			return false
+	if not assert_test_true(FileAccess.file_exists("res://Cards/Cards/Neutral/bolt.txt"),
+			"Bolt should be stored in the Neutral card directory"):
+		return false
+	return assert_test_false(FileAccess.file_exists("res://Cards/Cards/bolt.txt"),
+			"Bolt should no longer be stored at the Cards/Cards root")
 
 
 
@@ -1133,24 +1211,21 @@ func test_replace_with_insufficient_gold() -> bool:
 	"""Test that Replace mechanism allows playing cards when player has insufficient gold but valid targets"""
 	setPlayerGold(0)
 	
-	# Step 2: Create a Punglynd Child token in player base
-	var child_card = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	child_card.addSubtype("Grown-up")
-	
-	# Step 3: Create Punglynd Childbearer and add to hand
-	var childbearer_card = createCardFromName("Punglynd Childbearer", GameZone.e.HAND_PLAYER)
+	# Create a valid replacement target and a creature with a replacement cost.
+	var child_card: CardData = create_replace_test_target()
+	var childbearer_card: CardData = create_replace_test_card()
 	
 	# Step 4: Verify the card has Replace option available
-	if not assert_test_true(CardPaymentManagerAL.hasReplaceOption(childbearer_card), "Childbearer should have Replace option with valid targets"):
+	if not assert_test_true(CardPaymentManagerAL.hasReplaceOption(childbearer_card), "Creature should have a Replace option with valid targets"):
 		return false
 	
-	# Step 5: Calculate expected Replace cost (3 - 1 - 2 = 0 for Grown-up)
+	# The target's cost and additional reduction reduce the cost from 2 to 0.
 	var replace_cost = CardPaymentManagerAL.calculateReplaceCost(childbearer_card, child_card)
-	if not assert_test_equal(replace_cost, 0, "Replace cost with Grown-up should be 3-1-2=0"):
+	if not assert_test_equal(replace_cost, 0, "Replace cost with Grown-up should be zero"):
 		return false
 	
 	# Step 6: Verify the card is castable (should be true even with 0 gold due to Replace)
-	if not assert_test_true(CardPaymentManagerAL.isCardCastable(childbearer_card), "Childbearer should be castable with Replace"):
+	if not assert_test_true(CardPaymentManagerAL.isCardCastable(childbearer_card), "Creature should be castable with Replace"):
 		return false
 	
 	# Step 7: Store initial counts
@@ -1173,18 +1248,18 @@ func test_replace_with_insufficient_gold() -> bool:
 	if not assert_test_equal(final_hand_count, initial_hand_count - 1, "Hand count should decrease by 1"):
 		return false
 	
-	if not assert_test_equal(final_base_count, initial_base_count + 1, "Base count should increase by 1 (child replaced by childbearer who creates a token)"):
+	if not assert_test_equal(final_base_count, initial_base_count, "Replacing one creature should leave the camp count unchanged"):
 		return false
 	
-	# Step 10: Verify the Childbearer is now in play
+	# Verify the replacement creature is in play.
 	var cards_in_base = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var childbearer_in_play = false
 	for card_data in cards_in_base:
-		if card_data.cardName == "Punglynd Childbearer":
+		if card_data == childbearer_card:
 			childbearer_in_play = true
 			break
 	
-	if not assert_test_true(childbearer_in_play, "Punglynd Childbearer should be in play"):
+	if not assert_test_true(childbearer_in_play, "Replacement creature should be in play"):
 		return false
 	
 	# Step 11: Verify player still has 0 gold (Replace cost was 0)
@@ -1198,7 +1273,7 @@ func test_replace_with_insufficient_gold() -> bool:
 			child_still_in_play = true
 			break
 	
-	if not assert_test_false(child_still_in_play, "Original Punglynd Child should no longer be in play"):
+	if not assert_test_false(child_still_in_play, "Original creature should no longer be in play"):
 		return false
 	
 	return true
@@ -1363,25 +1438,34 @@ func test_activated_ability_sacrifice_controller_filter() -> bool:
 
 	return true
 
-func test_warcamp_activated_ability() -> bool:
-	"""Test Punglynd Warcamp's activated ability with tap and sacrifice cost"""
+func test_draw_ability_with_tap_and_sacrifice() -> bool:
+	"""Test a draw ability with tap and sacrifice costs."""
 	
-	# Step 1: Create Warcamp card in play
-	var warcamp_card = createCardFromName("Punglynd Warcamp", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var warcamp_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Test Draw Relic\nTypes:Relic\n" +
+		"A:AB$ Draw | Cost$ T Sac<1:Card.Creature+NonToken/Card.Creature+Grown-up> | NumCards$ 1")
+	var warcamp_card: CardData = game.createCardData(warcamp_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
-	# Step 2: Create Punglynd Child token in play (without Grown-up subtype initially)
-	var child_card:CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	# Create a token without the Grown-up subtype.
+	var child_template: CardData = CardData.new()
+	child_template.cardName = "Test Sacrifice Target"
+	child_template.addType(CardData.CardType.CREATURE)
+	child_template.isToken = true
+	var child_card: CardData = game.createCardData(child_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
-	# Step 3: Add Goblin Pair to deck
+	# Add a card to draw.
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	var goblin_pair_data:CardData = createCardFromName("Goblin Pair", GameZone.e.DECK_PLAYER)
+	var deck_template: CardData = CardData.new()
+	deck_template.cardName = "Test Draw Card"
+	deck_template.addType(CardData.CardType.CREATURE)
+	game.createCardData(deck_template, GameZone.e.DECK_PLAYER, true)
 	
-	# Step 4: Find Warcamp's activated ability
+	# Find the relic's activated ability.
 	var activated_ability = null
 	if warcamp_card.activated_abilities.size() > 0:
 		activated_ability=warcamp_card.activated_abilities[0]
 	
-	if not assert_test_not_null(activated_ability, "Warcamp should have activated ability"):
+	if not assert_test_not_null(activated_ability, "Relic should have an activated ability"):
 		return false
 	
 	# Verify the ability has the correct effect type (Draw)
@@ -1405,8 +1489,8 @@ func test_warcamp_activated_ability() -> bool:
 	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
 	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
-	# Verify warcamp is untapped
-	if not assert_test_false(warcamp_card.is_tapped(), "Warcamp should be untapped"):
+	# Verify the relic is untapped.
+	if not assert_test_false(warcamp_card.is_tapped(), "Relic should be untapped"):
 		return false
 	
 	# Step 8: Create pre-selection for the sacrifice (child token)
@@ -1417,8 +1501,8 @@ func test_warcamp_activated_ability() -> bool:
 	await AbilityManagerAL.activateAbility(warcamp_card, activated_ability, game, selections)
 	await test_runner.get_tree().process_frame
 	
-	# Step 9: Verify warcamp is now tapped
-	if not assert_test_true(warcamp_card.is_tapped(), "Warcamp should be tapped after activation"):
+	# Verify the relic is now tapped.
+	if not assert_test_true(warcamp_card.is_tapped(), "Relic should be tapped after activation"):
 		return false
 	
 	# Step 10: Verify child was sacrificed (removed from play)
@@ -1516,8 +1600,8 @@ func test_move_effect() -> bool:
 	print("✅ Move effect test passed!")
 	return true
 
-func test_recycling_three_uses_per_turn():
-	"""Test that cards can be recycled 3 times per turn with gold rewards and signal emissions"""
+func test_channeling_three_uses_per_turn():
+	"""Test that cards can be channeled 3 times per turn with gold rewards and signal emissions"""
 	
 	# Step 1: Create 4 goblin cards in hand
 	var card1 = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -1535,109 +1619,109 @@ func test_recycling_three_uses_per_turn():
 		signal_data["count"] += 1
 		print("♻️ Signal emitted for: ", card_data.cardName)
 	
-	game.card_recycled.connect(signal_callback)
+	game.card_channeled.connect(signal_callback)
 	
 	# Step 4: Store initial gold
 	var initial_gold = game.game_data.player_gold.getValue()
 	print("💰 Initial gold: ", initial_gold)
 	
-	# Step 5: Recycle first card - should succeed
-	print("\n--- Recycling Card 1 ---")
-	var result1 = await game.recycle_card(card1)
-	if not assert_test_true(result1, "First recycle should succeed"):
-		game.card_recycled.disconnect(signal_callback)
+	# Step 5: Channel first card - should succeed
+	print("\n--- Channeling Card 1 ---")
+	var result1 = await game.channel_card(card1)
+	if not assert_test_true(result1, "First channel should succeed"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify card 1 effects
 	if not assertCardCount(3, "hand"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
-	if not assert_test_equal(game.game_data.player_gold.getValue(), initial_gold + 1, "Gold should increase by 1 after first recycle"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_equal(game.game_data.player_gold.getValue(), initial_gold + 1, "Gold should increase by 1 after first channel"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	if not assert_test_equal(signal_data["count"], 1, "Signal should have been emitted once"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
-	if not assert_test_equal(game.game_data.recycling_remaining.value, 2, "Should have 2 recycles remaining"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_equal(game.game_data.channeling_remaining.value, 2, "Should have 2 channels remaining"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
-	# Step 6: Recycle second card - should succeed
-	print("\n--- Recycling Card 2 ---")
-	var result2 = await game.recycle_card(card2)
-	if not assert_test_true(result2, "Second recycle should succeed"):
-		game.card_recycled.disconnect(signal_callback)
+	# Step 6: Channel second card - should succeed
+	print("\n--- Channeling Card 2 ---")
+	var result2 = await game.channel_card(card2)
+	if not assert_test_true(result2, "Second channel should succeed"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify card 2 effects
 	if not assertCardCount(2, "hand"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	if not assert_test_equal(game.game_data.player_gold.getValue(), initial_gold + 2, "Gold should increase by 2 total"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	if not assert_test_equal(signal_data["count"], 2, "Signal should have been emitted twice"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
-	if not assert_test_equal(game.game_data.recycling_remaining.value, 1, "Should have 1 recycle remaining"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_equal(game.game_data.channeling_remaining.value, 1, "Should have 1 channel remaining"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
-	# Step 7: Recycle third card - should succeed
-	print("\n--- Recycling Card 3 ---")
-	var result3 = await game.recycle_card(card3)
-	if not assert_test_true(result3, "Third recycle should succeed"):
-		game.card_recycled.disconnect(signal_callback)
+	# Step 7: Channel third card - should succeed
+	print("\n--- Channeling Card 3 ---")
+	var result3 = await game.channel_card(card3)
+	if not assert_test_true(result3, "Third channel should succeed"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify card 3 effects
 	if not assertCardCount(1, "hand"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	if not assert_test_equal(game.game_data.player_gold.getValue(), initial_gold + 3, "Gold should increase by 3 total"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	if not assert_test_equal(signal_data["count"], 3, "Signal should have been emitted three times"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
-	if not assert_test_equal(game.game_data.recycling_remaining.value, 0, "Should have 0 recycles remaining"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_equal(game.game_data.channeling_remaining.value, 0, "Should have 0 channels remaining"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
-	# Step 8: Try to recycle fourth card - should FAIL (no uses remaining)
-	print("\n--- Attempting to Recycle Card 4 (Should Fail) ---")
+	# Step 8: Try to channel fourth card - should FAIL (no uses remaining)
+	print("\n--- Attempting to Channel Card 4 (Should Fail) ---")
 	var gold_before_fourth = game.game_data.player_gold.getValue()
-	var result4 = await game.recycle_card(card4)
+	var result4 = await game.channel_card(card4)
 	
-	if not assert_test_false(result4, "Fourth recycle should fail (no uses remaining)"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_false(result4, "Fourth channel should fail (no uses remaining)"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify card 4 stayed in hand
 	if not assertCardCount(1, "hand"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify card 4 is still the same card
 	var remaining_cards = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER)
 	if not assert_test_equal(remaining_cards[0], card4, "The remaining card should be card4"):
-		game.card_recycled.disconnect(signal_callback)
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify gold did not increase
-	if not assert_test_equal(game.game_data.player_gold.getValue(), gold_before_fourth, "Gold should not increase after failed recycle"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_equal(game.game_data.player_gold.getValue(), gold_before_fourth, "Gold should not increase after failed channel"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Verify signal was not emitted again
-	if not assert_test_equal(signal_data["count"], 3, "Signal should still be 3 (not emitted for failed recycle)"):
-		game.card_recycled.disconnect(signal_callback)
+	if not assert_test_equal(signal_data["count"], 3, "Signal should still be 3 (not emitted for failed channel)"):
+		game.card_channeled.disconnect(signal_callback)
 		return false
 	
 	# Cleanup
-	game.card_recycled.disconnect(signal_callback)
+	game.card_channeled.disconnect(signal_callback)
 	
-	print("✅ Recycling three-uses-per-turn test passed!")
+	print("✅ Channeling three-uses-per-turn test passed!")
 	return true
 
 func test_elusive_position_swap() -> bool:
@@ -3616,11 +3700,12 @@ func _rest_scenario_creature(card_name: String, zone: GameZone.e, player_side: b
 	template._power = power
 	return game.createCardData(template, zone, player_side)
 
-func _rest_scenario_move_on_event(source: CardData, target: CardData, event: TriggeredAbility.GameEventType) -> void:
+func _rest_scenario_move_on_event(source: CardData, target: CardData, event: TriggeredAbility.GameEventType) -> TriggeredAbility:
 	var ability: TriggeredAbility = TriggeredAbility.new(source, event, EffectType.Type.MOVE_CARD)
 	ability.effect_parameters = {"Origin": "Battlefield", "Destination": "Battlefield", "Targets": [target]}
 	source.triggered_abilities.append(ability)
 	ability.register_to_game(game)
+	return ability
 
 func test_rest_damage_before_combat_resolution() -> bool:
 	var survivor: CardData = _rest_scenario_creature("Camp Survivor", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -3686,8 +3771,9 @@ func test_rest_fighters_survive_or_die() -> bool:
 func test_rest_fighter_moved_to_camp_before_strike() -> bool:
 	var fighter: CardData = _rest_scenario_creature("Retreating Fighter", GameZone.e.COMBAT_PLAYER_1, true)
 	fighter.receiveDamage(2)
-	_rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.BEFORE_STRIKE)
+	var ability: TriggeredAbility = _rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.BEFORE_STRIKE)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	ability.effect_parameters.erase("Targets")
 	if not assert_test_equal(game.game_data.get_card_zone(fighter), GameZone.e.LOCATION_1_PLAYER_CAMP, "The fighter should move into camp before rest"):
 		return false
 	return assert_test_equal(fighter.getDamage(), 1, "A fighter moved into camp before rest should heal")
@@ -3695,8 +3781,9 @@ func test_rest_fighter_moved_to_camp_before_strike() -> bool:
 func test_rest_fighter_moved_to_camp_on_strike() -> bool:
 	var fighter: CardData = _rest_scenario_creature("Retreating On Strike", GameZone.e.COMBAT_PLAYER_1, true)
 	fighter.receiveDamage(2)
-	_rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.STRIKE)
+	var ability: TriggeredAbility = _rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.STRIKE)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	ability.effect_parameters.erase("Targets")
 	if not assert_test_equal(game.game_data.get_card_zone(fighter), GameZone.e.LOCATION_1_PLAYER_CAMP, "The fighter should move into camp during its strike"):
 		return false
 	return assert_test_equal(fighter.getDamage(), 1, "A fighter in camp at the rest check should heal")
@@ -3788,6 +3875,7 @@ func test_rest_creature_killed_after_combat() -> bool:
 	creature.triggered_abilities.append(ability)
 	ability.register_to_game(game)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	ability.effect_parameters.erase("Targets")
 	if not assert_test_equal(creature.getDamage(), 3, "The rest heal should occur before the lethal end-of-combat damage"):
 		return false
 	return assert_test_equal(game.game_data.get_card_zone(creature), GameZone.e.GRAVEYARD_PLAYER, "The creature should die after resting")
@@ -4905,22 +4993,158 @@ func test_cancelled_draw_retries_current_top_card() -> bool:
 		return false
 	return assert_test_equal(notifications, [], "Neither prevented draw should emit a draw notification")
 
-func test_recycle_from_hand_uses_movement_replacements() -> bool:
-	var card: CardData = _rest_scenario_creature("Recycled Card", GameZone.e.HAND_PLAYER, true)
+func test_channel_from_hand_uses_channel_replacements() -> bool:
+	var card: CardData = _rest_scenario_creature("Channeled Card", GameZone.e.HAND_PLAYER, true)
 	var replacement: _CancelHealReplacementEffect = _CancelHealReplacementEffect.new(
-		card, {"EventType": EffectType.Type.MOVE_CARD}, {})
+		card, {"EventType": EffectType.Type.CHANNEL}, {})
 	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	var notifications: Array[CardData] = []
+	var observer: Callable = func(target: CardData): notifications.append(target)
+	game.card_channeled.connect(observer)
 	var before_gold: int = game.game_data.player_gold.getValue()
-	var before_remaining: int = game.game_data.recycling_remaining.value
-	var recycled: bool = await game.recycle_card(card)
+	var before_remaining: int = game.game_data.channeling_remaining.value
+	var channeled: bool = await game.channel_card(card)
+	game.card_channeled.disconnect(observer)
 	ReplacementEffectRegistry.unregister_replacement_effect(replacement)
-	if not assert_test_false(recycled, "A cancelled recycle should not succeed"):
+	if not assert_test_false(channeled, "A cancelled channel should not succeed"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(card), GameZone.e.HAND_PLAYER, "The cancelled card should remain in hand"):
 		return false
-	if not assert_test_equal(game.game_data.player_gold.getValue(), before_gold, "A cancelled recycle should not grant gold"):
+	if not assert_test_equal(game.game_data.player_gold.getValue(), before_gold, "A cancelled channel should not grant gold"):
 		return false
-	return assert_test_equal(game.game_data.recycling_remaining.value, before_remaining, "A cancelled recycle should not consume a use")
+	if not assert_test_equal(notifications, [], "A cancelled channel should not emit a notification"):
+		return false
+	return assert_test_equal(game.game_data.channeling_remaining.value, before_remaining, "A cancelled channel should not consume a use")
+
+func test_channel_and_recycle_do_not_use_movement_events() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).clear()
+	var hand_card: CardData = _rest_scenario_creature("Channel Event Target", GameZone.e.HAND_PLAYER, true)
+	var grave_card: CardData = _rest_scenario_creature("Recycle Event Target", GameZone.e.GRAVEYARD_PLAYER, true)
+	var movement_replacement: _CountingReplacementEffect = _CountingReplacementEffect.new(
+		hand_card, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	ReplacementEffectRegistry.register_replacement_effect(movement_replacement)
+	var notifications: Array[CardData] = []
+	var observer: Callable = func(card: CardData): notifications.append(card)
+	var zone_changes: Array[CardData] = []
+	var zone_observer: Callable = func(card: CardData, _origin, _destination): zone_changes.append(card)
+	game.card_channeled.connect(observer)
+	game.card_changed_zones.connect(zone_observer)
+	var channel_result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.CHANNEL, {"Targets": [hand_card]}, hand_card, game)
+	var recycle_result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.RECYCLE, {"Num": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER}, null, game)
+	game.card_channeled.disconnect(observer)
+	game.card_changed_zones.disconnect(zone_observer)
+	ReplacementEffectRegistry.unregister_replacement_effect(movement_replacement)
+	if not assert_test_true(channel_result.success and recycle_result.success, "Both actions should succeed"):
+		return false
+	if not assert_test_equal(movement_replacement.fire_count, 0, "Neither action should invoke movement replacements"):
+		return false
+	if not assert_test_equal(channel_result.events[0]["event_type"], EffectType.Type.CHANNEL, "Channel should produce a channel event"):
+		return false
+	if not assert_test_equal(recycle_result.events[0]["event_type"], EffectType.Type.RECYCLE_CARD, "Recycle should produce a recycle-card event"):
+		return false
+	if not assert_test_equal(notifications, [hand_card], "Only channeling should emit card_channeled"):
+		return false
+	if not assert_test_equal(zone_changes, [], "Neither action should emit a zone movement signal"):
+		return false
+	return assert_test_equal(game.game_data.get_card_zone(grave_card), GameZone.e.RECYCLE_ZONE, "Recycled graveyard cards remain tracked")
+
+func test_recycle_card_can_be_prevented_without_channeling() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).clear()
+	var card: CardData = _rest_scenario_creature("Prevented Recycle", GameZone.e.GRAVEYARD_PLAYER, true)
+	var replacement: _CancelHealReplacementEffect = _CancelHealReplacementEffect.new(
+		card, {"EventType": EffectType.Type.RECYCLE_CARD}, {})
+	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.RECYCLE, {"Num": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER}, null, game)
+	ReplacementEffectRegistry.unregister_replacement_effect(replacement)
+	if not assert_test_equal(result.status, OperationResult.Status.PREVENTED, "A recycle-card replacement should prevent recycling"):
+		return false
+	return assert_test_equal(game.game_data.get_card_zone(card), GameZone.e.GRAVEYARD_PLAYER, "The prevented card stays in the graveyard")
+
+func test_card_channeled_trigger_is_parsed_and_fires() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Channel Observer\nTypes:Creature\nPower:1\n" +
+		"T:Mode$ CardChanneled | ValidCard$ Card | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ 2")
+	if not assert_test_equal(template.triggered_abilities.size(), 1, "CardChanneled trigger should parse"):
+		return false
+	if not assert_test_equal(template.triggered_abilities[0].game_event_trigger, TriggeredAbility.GameEventType.CARD_CHANNELED, "CardChanneled should map to its dedicated event"):
+		return false
+	var observer: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	for ability: TriggeredAbility in observer.triggered_abilities:
+		ability.register_to_game(game)
+	var target: CardData = _rest_scenario_creature("Channel Trigger Target", GameZone.e.HAND_PLAYER, true)
+	var before: int = game.game_data.player_gold.value
+	var success: bool = await game.channel_card(target)
+	if not assert_test_true(success, "Channel should succeed"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before + 3, "Channel gold and triggered gold should both resolve")
+
+func test_channel_and_recycle_unregister_card_abilities() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Removed Observer\nTypes:Creature\nPower:1\n" +
+		"T:Mode$ CardChanneled | TriggerZones$ Any | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ 2")
+	var hand_card: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var grave_card: CardData = game.createCardData(template, GameZone.e.GRAVEYARD_PLAYER, true)
+	var hand_callback: Callable = hand_card.triggered_abilities[0]._event_callback()
+	var grave_callback: Callable = grave_card.triggered_abilities[0]._event_callback()
+	if not assert_test_true(game.card_channeled.is_connected(hand_callback) and game.card_channeled.is_connected(grave_callback), "Both card abilities should initially be registered"):
+		return false
+	var channel_result: bool = await game.channel_card(hand_card)
+	var recycle_result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.RECYCLE, {"Num": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER}, null, game)
+	if not assert_test_true(channel_result and recycle_result.success, "Both cards should be removed"):
+		return false
+	return assert_test_false(game.card_channeled.is_connected(hand_callback) or game.card_channeled.is_connected(grave_callback), "Removed cards must not keep their trigger subscriptions")
+
+func test_channeled_card_can_trigger_before_cleanup() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Channel Self\nTypes:Creature\nPower:1\n" +
+		"T:Mode$ CardChanneled | TriggerZones$ Hand | ValidCard$ Card.Self | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ 2")
+	var card: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var before: int = game.game_data.player_gold.value
+	var success: bool = await game.channel_card(card)
+	if not assert_test_true(success, "Channel should succeed"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before + 3, "The channeled card's own trigger should resolve before cleanup")
+
+func test_channel_rejects_cards_outside_hand() -> bool:
+	var card: CardData = _rest_scenario_creature("Invalid Channel Target", GameZone.e.GRAVEYARD_PLAYER, true)
+	var initial_gold: int = game.game_data.player_gold.value
+	var initial_uses: int = game.game_data.channeling_remaining.value
+	var channeled: bool = await game.channel_card(card)
+	if not assert_test_false(channeled, "A graveyard card cannot be channeled"):
+		return false
+	if not assert_test_equal(game.game_data.get_card_zone(card), GameZone.e.GRAVEYARD_PLAYER, "The card must remain in the graveyard"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, initial_gold, "Invalid channeling must not grant gold"):
+		return false
+	return assert_test_equal(game.game_data.channeling_remaining.value, initial_uses, "Invalid channeling must not consume a use")
+
+func test_invalid_channel_does_not_invoke_replacements() -> bool:
+	var hand_card: CardData = _rest_scenario_creature("No Uses", GameZone.e.HAND_PLAYER, true)
+	var grave_card: CardData = _rest_scenario_creature("Wrong Zone", GameZone.e.GRAVEYARD_PLAYER, true)
+	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(
+		hand_card, {"EventType": EffectType.Type.CHANNEL},
+		{"svar_data": {"effect_type": "AddGold", "parameters": {"Amount": 5}}})
+	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	var before: int = game.game_data.player_gold.value
+	game.game_data.channeling_remaining.value = 0
+	var no_uses: bool = await game.channel_card(hand_card)
+	game.game_data.channeling_remaining.value = 3
+	var wrong_zone: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.CHANNEL, {"Targets": [grave_card]}, hand_card, game)
+	ReplacementEffectRegistry.unregister_replacement_effect(replacement)
+	if not assert_test_false(no_uses or wrong_zone.success, "Ineligible channel actions must fail"):
+		return false
+	if not assert_test_equal(replacement.count, 0, "Ineligible actions must not invoke channel replacements"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before, "Ineligible actions must not run replacement effects")
 
 func test_cancelled_sacrifice_payment_still_pays_activation_cost() -> bool:
 	var source: CardData = _rest_scenario_creature("Sacrifice Payment", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -5018,7 +5242,8 @@ func test_factory_effects_implement_event_creation() -> bool:
 		EffectType.Type.DRAW, EffectType.Type.ADD_TYPE, EffectType.Type.MOVE_CARD,
 		EffectType.Type.SWITCH_POSITIONS, EffectType.Type.SACRIFICE,
 		EffectType.Type.REMOVE_CARD_FROM_PLAY, EffectType.Type.ADD_GOLD,
-		EffectType.Type.DRAFT, EffectType.Type.RECYCLE, EffectType.Type.REDUCE_COST,
+		EffectType.Type.DRAFT, EffectType.Type.RECYCLE, EffectType.Type.CHANNEL,
+		EffectType.Type.REDUCE_COST,
 		EffectType.Type.RELIC_DURABILITY_TICK
 	]
 	for type: EffectType.Type in effect_types:
@@ -5907,6 +6132,39 @@ func test_token_creation_replacement_applies_to_batch_once() -> bool:
 		if card.isToken and card.cardName == "Punglynd Child":
 			tokens.append(card)
 	return assert_test_equal(tokens.size(), 3, "The grouped token event should add one token to the original two")
+
+func _replacement_lifetime_fixture() -> Dictionary:
+	var source: CardData = CardData.new()
+	var effect: ReplaceTokenEffect = ReplaceTokenEffect.new(source, {"EventType": EffectType.Type.CREATE_TOKEN}, {})
+	var ability: ReplacementAbility = ReplacementAbility.new(source, EffectType.Type.CREATE_TOKEN, effect)
+	source.add_ability(ability)
+	return {"effect": effect, "source_ref": weakref(source), "matched": effect.source_card_data == source}
+
+func test_replacement_effect_does_not_keep_source_alive() -> bool:
+	var fixture: Dictionary = _replacement_lifetime_fixture()
+	var effect: ReplaceTokenEffect = fixture["effect"]
+	var source_ref: WeakRef = fixture["source_ref"]
+	if not assert_test_true(fixture["matched"], "Replacement should refer to its live source"):
+		return false
+	if not assert_test_null(source_ref.get_ref(), "Replacement ability must not retain its source card"):
+		return false
+	return assert_test_null(effect.source_card_data, "Replacement should expose a missing source after the card is freed")
+
+func _signal_bool_lifetime_fixture() -> Dictionary:
+	var signal_bool: SignalBool = SignalBool.new(false)
+	var values: Array[bool] = []
+	signal_bool.value_changed.connect(func(value: bool) -> void: values.append(value))
+	signal_bool.value = true
+	signal_bool.value = true
+	signal_bool.setValue(false)
+	return {"values": values, "reference": weakref(signal_bool)}
+
+func test_signal_bool_emits_changes_and_is_released() -> bool:
+	var fixture: Dictionary = _signal_bool_lifetime_fixture()
+	if not assert_test_equal(fixture["values"], [true, false], "SignalBool should emit only for value changes"):
+		return false
+	var reference: WeakRef = fixture["reference"]
+	return assert_test_null(reference.get_ref(), "SignalBool should be freed when no longer referenced")
 
 func test_nested_effects_detect_events_before_resolving_triggers() -> bool:
 	var creature: CardData = _rest_scenario_creature("Effect Observer", GameZone.e.LOCATION_1_PLAYER_CAMP, true)

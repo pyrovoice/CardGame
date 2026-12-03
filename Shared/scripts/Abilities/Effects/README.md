@@ -223,12 +223,15 @@ To add an effect:
    event resolution, replacement and trigger timing.
 
 `EventResolver.resolve()` applies registered replacements before calling the rule's
-`apply()` implementation. Effects must not resolve events in `create_events()`;
+`apply()` implementation. Rules can reject an ineligible event in `can_begin()`
+before replacements are considered, and must recheck mutable preconditions in
+`apply()`. Effects must not resolve events in `create_events()`;
 the parent effect owns the resolution boundary. Rule extensions must derive from
 `EventRule`; registration rejects duplicates and unrelated scripts.
 
-Controller zone changes, state-based deaths, sacrifice costs, and recycling
-from hand resolve movement events directly; draws resolve draw instructions that
+Controller zone changes, state-based deaths, and sacrifice costs resolve movement
+events directly; channeling from hand and recycling from the graveyard use
+separate replaceable events and do not emit movement events. Draws resolve draw instructions that
 produce individual draw and movement events. Combat damage to creatures and
 locations likewise resolves damage events directly rather than using the effect
 stack. A controller-owned combat scope preserves state-based checks at the end of

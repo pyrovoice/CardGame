@@ -62,6 +62,12 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 		
 		EffectType.Type.RECYCLE:
 			return RecycleEffect.new()
+
+		EffectType.Type.CHANNEL:
+			return ChannelEffect.new()
+
+		EffectType.Type.RECYCLE_CARD:
+			return Effect.new(effect_type)
 		
 		EffectType.Type.REDUCE_COST:
 			return ReduceCostEffect.new()

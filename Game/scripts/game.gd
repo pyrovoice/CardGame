@@ -17,7 +17,7 @@ signal end_of_turn_cleanup()  # Fires after end_of_turn for cleanup (remove temp
 signal card_drawn(card_data: CardData, event_context: Dictionary)
 signal card_changed_zones(card_data: CardData, from_zone: GameZone.e, to_zone: GameZone.e)
 signal strike(card_data: CardData)
-signal card_recycled(card_data: CardData)
+signal card_channeled(card_data: CardData)
 signal end_of_combat(card_data: CardData, zone: GameZone.e)
 signal opponent_turn_ended()  # Fires after the opponent AI completes its main phase
 signal before_strike(card_data: CardData, zone: GameZone.e)
@@ -338,60 +338,24 @@ func _process_creature_death(card_data: CardData):
 	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 	await execute_move_card(card_data, graveyard_zone, GameZone.e.UNKNOWN, -1, "Death")
 
-func recycle_card(card_data: CardData) -> bool:
-	"""Recycle a card from hand - removes it from game, grants gold, triggers event (Controller method)
-	
-	Args:
-		card_data: The card to recycle (must be in player's hand)
-	
-	Returns:
-		bool: True if card was successfully recycled, false otherwise
-	"""
+func channel_card(card_data: CardData) -> bool:
 	if not card_data:
-		push_error("recycle_card: card_data is null")
+		push_error("channel_card: card_data is null")
 		return false
-	
-	# Validation: Check if card is in player's hand
-	var card_zone = game_data.get_card_zone(card_data)
-	if card_zone != GameZone.e.HAND_PLAYER:
-		print("⚠️ Cannot recycle card - not in player's hand (current zone: ", GameZone.e.keys()[card_zone], ")")
-		return false
-	
-	# Validation: Check if player has recycling uses remaining
-	if game_data.recycling_remaining.value <= 0:
-		print("⚠️ Cannot recycle card - no recycling uses remaining this turn")
-		return false
-	
-	print("♻️ Recycling card: ", card_data.cardName)
-	
-	var move_event = GameEventScript.new(EffectType.Type.MOVE_CARD, {
-		"Targets": [card_data], "OriginZone": card_zone, "DestinationZone": GameZone.e.RECYCLE_ZONE,
-		"Cause": "Recycle", "RemoveFromGame": true, "dying_card": card_data, "from_zone": card_zone
-	}, card_data)
-	var moved: Array[CardData] = await event_resolver.resolve(move_event, self)
-	if card_data not in moved or game_data.get_card_zone(card_data) != GameZone.e.UNKNOWN:
-		return false
-	
-	# Model: Decrease recycling count
-	game_data.recycling_remaining.value -= 1
-	
-	# Model: Add gold to player
-	game_data.add_gold(1)
-	
-	# Event: Trigger card_recycled event
-	await emit_game_event(TriggeredAbility.GameEventType.CARD_RECYCLED, card_data)
-	
-	print("✅ Card recycled successfully. Recycling remaining: ", game_data.recycling_remaining.value, "/3")
-	return true
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.CHANNEL, {"TargetCard": card_data}, card_data, self)
+	return card_data in result.affected_cards and game_data.get_card_zone(card_data) == GameZone.e.UNKNOWN
 
-func apply_recycle_removal(card_data: CardData) -> bool:
-	if not game_data.destroy_card(card_data):
-		push_error("apply_recycle_removal: failed to remove " + card_data.cardName)
-		return false
-	game_view.recycle_card_view(card_data)
+func unregister_card_abilities(card_data: CardData) -> void:
+	for ability: TriggeredAbility in card_data.triggered_abilities:
+		ability.unregister_from_game(self)
+	for ability: ActivatedAbility in card_data.activated_abilities:
+		ability.unregister_from_game(self)
+	for ability: StaticAbility in card_data.static_abilities:
+		ability.remove_from_game(self)
+	for ability: ReplacementAbility in card_data.replacement_abilities:
+		ability.remove_from_game(self)
 	card_data.unsubscribe_from_game_signals(self)
-	return true
-
 
 func _move_deck_to_hand(card_data: CardData, origin_zone: GameZone.e, dest_zone: GameZone.e):
 	"""Handle deck to hand animation; the movement event carries the draw notification"""
@@ -489,7 +453,7 @@ func _move_generic(card_data: CardData, dest_zone: GameZone.e, origin_zone: Game
 	if not dest:
 		push_error("_move_generic: Could not find destination container")
 		return
-	
+
 	# View: Animate card move
 	await game_view.animate_card_move(card_data, dest.global_position)
 	
@@ -525,6 +489,13 @@ func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
 		return
 	
 	var source_zone = game_data.get_card_zone(card_data)
+
+	if target_location == game_view.channel_area:
+		if source_zone != GameZone.e.HAND_PLAYER or activeHand != game_view.player_hand:
+			print("Cannot channel a card outside the player hand view")
+			return
+		await channel_card(card_data)
+		return
 	
 	# Convert target location to zone enum
 	var dest_zone: GameZone.e
@@ -537,15 +508,6 @@ func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
 	# Handle movement based on source zone
 	match source_zone:
 		GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER:
-			# Check for recycling - only allow when viewing player_hand (not extra_deck view)
-			if dest_zone == GameZone.e.RECYCLE_ZONE:
-				if activeHand != game_view.player_hand:
-					print("⚠️ Cannot recycle from extra deck view")
-					return
-				# Recycling is not a zone movement - call recycle_card directly
-				await recycle_card(card_data)
-				return
-			
 			# Playing from hand/extra deck
 			if dest_zone == GameZone.e.UNKNOWN:
 				# Default to the player's Camp at location 1 if target is not recognized
@@ -948,8 +910,6 @@ func _get_target_zone(target_location: Node3D) -> GameZone.e:
 		return GameZone.e.UNKNOWN
 	elif target_location == game_view.player_hand:
 		return GameZone.e.HAND_PLAYER
-	elif target_location == game_view.recycle_area:
-		return GameZone.e.RECYCLE_ZONE
 	else:
 		return GameZone.e.UNKNOWN
 	
@@ -2264,8 +2224,8 @@ func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data,
 			beginning_of_turn.emit(card_data)
 		TriggeredAbility.GameEventType.STRIKE:
 			strike.emit(card_data)
-		TriggeredAbility.GameEventType.CARD_RECYCLED:
-			card_recycled.emit(card_data)
+		TriggeredAbility.GameEventType.CARD_CHANNELED:
+			card_channeled.emit(card_data)
 		TriggeredAbility.GameEventType.END_OF_COMBAT:
 			end_of_combat.emit(null, card_data)
 		TriggeredAbility.GameEventType.ON_REST:

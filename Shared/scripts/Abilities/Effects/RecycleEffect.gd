@@ -72,11 +72,10 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 		var event_params: Dictionary = parameters.duplicate()
 		event_params["Targets"] = [card]
 		event_params["OriginZone"] = graveyard_zone
-		event_params["DestinationZone"] = GameZone.e.RECYCLE_ZONE
 		event_params["Cause"] = "Recycle"
 		event_params["dying_card"] = card
 		event_params["from_zone"] = graveyard_zone
-		events.append(GameEventScript.new(EffectType.Type.MOVE_CARD, event_params, source_card_data))
+		events.append(GameEventScript.new(EffectType.Type.RECYCLE_CARD, event_params, source_card_data))
 	return events
 
 func validate_parameters(_parameters: Dictionary) -> bool:

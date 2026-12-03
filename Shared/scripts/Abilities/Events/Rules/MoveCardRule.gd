@@ -56,10 +56,8 @@ func apply(game_context: Game) -> Array[CardData]:
 		push_error("MoveCardEvent: destination zone is required")
 		application_succeeded = false
 		return []
-	if event.parameters.get("RemoveFromGame", false) and destination == GameZone.e.RECYCLE_ZONE:
-		if game_context.apply_recycle_removal(card):
-			applied_data = {"origin_zone": origin, "destination_zone": destination, "target": card}
-			return [card]
+	if destination == GameZone.e.RECYCLE_ZONE:
+		push_error("MoveCardEvent: recycle is not a movement")
 		application_succeeded = false
 		return []
 	var deck_to_hand: bool = GameZone.is_deck_zone(origin) and GameZone.is_hand_zone(destination)

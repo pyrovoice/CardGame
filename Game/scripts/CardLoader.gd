@@ -573,6 +573,8 @@ func _convert_trigger_type_to_game_event(trigger_type: TriggerType.Type, conditi
 			return TriggeredAbility.GameEventType.ON_REST
 		TriggerType.Type.CARD_HEALED:
 			return TriggeredAbility.GameEventType.CARD_HEALED
+		TriggerType.Type.CARD_CHANNELED:
+			return TriggeredAbility.GameEventType.CARD_CHANNELED
 		TriggerType.Type.WOULD_FIGHT:
 			return TriggeredAbility.GameEventType.BEFORE_STRIKE
 		TriggerType.Type.COUNTDOWN_ZERO:

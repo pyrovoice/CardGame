@@ -40,7 +40,7 @@ enum GameEventType {
 	BEGINNING_OF_TURN,    # At beginning of turn
 	END_OF_TURN_CLEANUP,  # After end of turn, for cleanup (temporary effects, orphaned abilities)
 	STRIKE,               # Creature strikes
-	CARD_RECYCLED,        # When a card is recycled from hand
+	CARD_CHANNELED,       # When a card is channeled from hand
 	END_OF_COMBAT,        # After all combat in a zone is resolved
 	OPPONENT_TURN_END,    # After the opponent AI finishes its main phase
 	BEFORE_STRIKE,        # Before any strikes at a location
@@ -73,7 +73,7 @@ const EVENT_TO_SIGNAL = {
 	GameEventType.BEGINNING_OF_TURN: "beginning_of_turn",
 	GameEventType.END_OF_TURN_CLEANUP: "end_of_turn_cleanup",
 	GameEventType.STRIKE: "strike",
-	GameEventType.CARD_RECYCLED: "card_recycled",
+	GameEventType.CARD_CHANNELED: "card_channeled",
 	GameEventType.END_OF_COMBAT: "end_of_combat",
 	GameEventType.OPPONENT_TURN_END: "opponent_turn_ended",
 	GameEventType.ON_REST: "card_rested",
@@ -208,6 +208,8 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	var trigger_zones = trigger_conditions.get(TriggerCondition.TRIGGER_ZONES, [])
 	if not skip_zone_check_for_own_death and trigger_zones is Array and trigger_zones.size() > 0:
 		var cardData_zone = game.game_data.get_card_zone(cardData)
+		if game_event_trigger == GameEventType.CARD_CHANNELED and event_card_data == cardData and cardData_zone == GameZone.e.UNKNOWN:
+			cardData_zone = GameZone.e.HAND_PLAYER
 		if cardData_zone not in trigger_zones:
 			return false
 		# For END_OF_COMBAT, also require the owner is in the specific zone that ended combat
@@ -278,6 +280,8 @@ static func event_to_string(event: GameEventType) -> String:
 			return "CardEnteredPlay"
 		GameEventType.CARD_DRAWN:
 			return "CardDrawn"
+		GameEventType.CARD_CHANNELED:
+			return "CardChanneled"
 		GameEventType.DAMAGE_DEALT:
 			return "DamageDealt"
 		GameEventType.TURN_STARTED:
@@ -313,6 +317,8 @@ static func string_to_event(event_str: String) -> GameEventType:
 			return GameEventType.CARD_ENTERED_PLAY
 		"CardDrawn":
 			return GameEventType.CARD_DRAWN
+		"CardChanneled":
+			return GameEventType.CARD_CHANNELED
 		"DamageDealt":
 			return GameEventType.DAMAGE_DEALT
 		"TurnStarted":

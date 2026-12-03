@@ -23,6 +23,9 @@ func resolve_numeric(value: Variant) -> int:
 func prepare_event(_game_context: Game) -> GameEventScript:
 	return null
 
+func can_begin(_game_context: Game) -> bool:
+	return true
+
 func apply(_game_context: Game) -> Array[CardData]:
 	push_error("EventRule.apply() must be implemented")
 	application_succeeded = false

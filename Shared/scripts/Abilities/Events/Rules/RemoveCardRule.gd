@@ -9,15 +9,7 @@ func apply(game_context: Game) -> Array[CardData]:
 	if game_context.game_data.get_card_zone(card) == GameZone.e.UNKNOWN:
 		application_succeeded = false
 		return []
-	for ability: TriggeredAbility in card.triggered_abilities:
-		ability.unregister_from_game(game_context)
-	for ability: ActivatedAbility in card.activated_abilities:
-		ability.unregister_from_game(game_context)
-	for ability: StaticAbility in card.static_abilities:
-		ability.remove_from_game(game_context)
-	for ability: ReplacementAbility in card.replacement_abilities:
-		ability.remove_from_game(game_context)
-	card.unsubscribe_from_game_signals(game_context)
+	game_context.unregister_card_abilities(card)
 	game_context.game_data.remove_card_from_zone(card)
 	var card_node: Card = card.get_card_object()
 	if card_node and is_instance_valid(card_node):

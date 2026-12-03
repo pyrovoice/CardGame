@@ -4,13 +4,16 @@ class_name ReplacementEffect
 ## Base class for replacement effects that modify how effects resolve
 ## Each replacement effect type should extend this and implement apply_modification()
 
-var source_card_data: CardData  ## The card that provides this replacement effect
+var _source_card_data: WeakRef
+var source_card_data: CardData:
+	get:
+		return _source_card_data.get_ref() if _source_card_data else null
 var conditions: Dictionary  ## Conditions for when this effect applies (EventType, ActiveZones, ValidToken, etc.)
 var modifications: Dictionary  ## The modifications to apply (Type, Amount, etc.)
 var owning_ability: WeakRef  ## Back-reference to the ReplacementAbility that owns this effect (for exhaustion checks)
 
 func _init(source: CardData, cond: Dictionary, mods: Dictionary):
-	source_card_data = source
+	_source_card_data = weakref(source) if source else null
 	conditions = cond
 	modifications = mods
 

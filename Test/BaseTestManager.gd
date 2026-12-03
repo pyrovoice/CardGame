@@ -171,6 +171,8 @@ func _run_single_test(test_method: String, headless: bool = false) -> Dictionary
 		game.game_view.headless = headless
 		await test_runner.get_tree().process_frame
 	
+	var card_loader_state := _install_test_card_fixtures()
+
 	# Execute the test method
 	if has_method(test_method):
 		var test_result = await call(test_method)
@@ -187,10 +189,89 @@ func _run_single_test(test_method: String, headless: bool = false) -> Dictionary
 	else:
 		result.error = "Test method not found"
 	
+	_restore_test_card_fixtures(card_loader_state)
 	result["end_time"] = Time.get_ticks_msec()
 	result["duration_ms"] = result.end_time - result.start_time
 	
 	return result
+
+const TEST_CARD_FIXTURE_NAMES: Array[String] = [
+	"Goblin Kid",
+	"Goblin pair",
+	"Goblin Boss",
+	"Growth",
+	"Eyepatch the Pirate",
+	"Goblin Emblem",
+]
+
+func _install_test_card_fixtures() -> Dictionary:
+	"""Temporarily register synthetic cards needed by tests after source cards are removed."""
+	var loader_state := {
+		"card_data": CardLoaderAL.cardData.duplicate(),
+		"extra_deck_card_data": CardLoaderAL.extraDeckCardData.duplicate(),
+		"tokens_data": CardLoaderAL.tokensData.duplicate(),
+		"opponent_cards": CardLoaderAL.opponentCards.duplicate(),
+		"archetype_pools": {},
+		"card_pools": {},
+	}
+	for archetype in CardLoaderAL.archetype_pools:
+		loader_state["archetype_pools"][archetype] = CardLoaderAL.archetype_pools[archetype].duplicate()
+	for pool_name in CardLoaderAL.card_pools:
+		loader_state["card_pools"][pool_name] = CardLoaderAL.card_pools[pool_name].duplicate()
+
+	# Hide any file-backed copies during tests, so these assertions exercise the
+	# explicit fixtures regardless of whether a developer still has old files locally.
+	var fixture_names_lower: Array[String] = []
+	for fixture_name in TEST_CARD_FIXTURE_NAMES:
+		fixture_names_lower.append(fixture_name.to_lower())
+	_remove_test_fixture_cards(CardLoaderAL.cardData, fixture_names_lower)
+	_remove_test_fixture_cards(CardLoaderAL.extraDeckCardData, fixture_names_lower)
+	_remove_test_fixture_cards(CardLoaderAL.tokensData, fixture_names_lower)
+	_remove_test_fixture_cards(CardLoaderAL.opponentCards, fixture_names_lower)
+
+	var fixture_texts: Array[String] = [
+		"Name:Goblin Kid\nManaCost:0\nTypes:Creature Goblin\nPower:1",
+		"Name:Goblin pair\nManaCost:1\nTypes:Creature Goblin\nPower:1\n" +
+		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ When CARDNAME enters, create a 1 power Goblin creature token at the same location.\n" +
+		"SVar:TrigToken$ CreateToken | TokenScript$ goblin\n" +
+		"CardText:When CARDNAME enters, create a 1 power Goblin creature token at the same location.",
+		"Name:Goblin Boss\nTypes:Legendary Creature Goblin\nPower:5\n" +
+		"CC:$ ControlPermanent | ValidCard$ Card.YouCtrl+Goblin | MinCount 4\n" +
+		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Goblin | Count 2\n" +
+		"CardText:Cast CARDNAME only if you control 4 or more Goblin permanents. As an additional cost to cast CARDNAME, sacrifice 2 Goblin permanents you control.",
+		"Name:Growth\nManaCost:1\nTypes:Spell\n" +
+		"E:$ Pump | ValidTgts$ Creature | Pow$ 3 | Duration$ EndOfTurn | SpellDescription$ Target creature gets +3 might this turn.",
+		"Name:Eyepatch the Pirate\nTypes:Creature Goblin\nPower:1\n" +
+		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Other+Goblin | ValidActivatingPlayer$ You | Execute$ PlayMe | TriggerZones$ Deck | TriggerDescription$ When a goblin enters play, if Eyepatch the Pirate is in your deck, play it for free.\n" +
+		"SVar:PlayMe$ Cast | Target$ Self\n" +
+		"CardText:When a goblin enters play, if Eyepatch the Pirate is in your deck, play it for free.",
+		"Name:Goblin Emblem\nManaCost:4\nTypes:Relic Goblin\n" +
+		"R:Event$ CreateToken | ActiveZones$ Battlefield | ValidToken$ Card.YouCtrl+Creature.Goblin | ReplaceWith$ CreateOneMoreToken | Description$ If one or more Goblin token would be created, create that many plus one instead\n" +
+		"SVar:CreateOneMoreToken$ ReplaceToken | Type$ AddToken | Amount$ 1\n" +
+		"CardText:If one or more Goblin token would be created, create that many plus one instead",
+	]
+	for fixture_text in fixture_texts:
+		var fixture: CardData = CardLoaderAL.parse_card_data(fixture_text)
+		if fixture.hasType(CardData.CardType.LEGENDARY):
+			CardLoaderAL.extraDeckCardData.append(fixture)
+		else:
+			CardLoaderAL.cardData.append(fixture)
+
+	return loader_state
+
+func _remove_test_fixture_cards(cards: Array[CardData], fixture_names_lower: Array[String]) -> void:
+	for index in range(cards.size() - 1, -1, -1):
+		if cards[index].cardName.to_lower() in fixture_names_lower:
+			cards.remove_at(index)
+
+func _restore_test_card_fixtures(loader_state: Dictionary) -> void:
+	"""Restore all card-loader pools so test fixtures cannot leak into gameplay or later tests."""
+	CardLoaderAL.cardData.assign(loader_state["card_data"])
+	CardLoaderAL.extraDeckCardData.assign(loader_state["extra_deck_card_data"])
+	CardLoaderAL.tokensData.assign(loader_state["tokens_data"])
+	CardLoaderAL.opponentCards.assign(loader_state["opponent_cards"])
+	CardLoaderAL.archetype_pools = loader_state["archetype_pools"]
+	CardLoaderAL.card_pools = loader_state["card_pools"]
 
 func is_headless_mode() -> bool:
 	"""Override in subclass to specify headless mode preference"""
@@ -221,6 +302,20 @@ func createTestCard(card_name: String, cost: int = 0, power: int = 0, types: Arr
 	card_data._power = power
 	card_data._types = types.duplicate()
 	return game.createCardData(card_data, GameZone.e.HAND_PLAYER, true)
+
+func create_replace_test_card() -> CardData:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Test Replace Creature\nManaCost:2\nTypes:Creature\nPower:2\n" +
+		"AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature | ValidCardAlt$ Card.YouCtrl+Cost.1+Grown-up | AddReduction 1")
+	return game.createCardData(template, GameZone.e.HAND_PLAYER, true)
+
+func create_replace_test_target() -> CardData:
+	var template: CardData = CardData.new()
+	template.cardName = "Test Replace Target"
+	template.goldCost = 1
+	template.addType(CardData.CardType.CREATURE)
+	template.addSubtype("Grown-up")
+	return game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 
 func addCardToHand(card: Card):
 	"""Helper to add card to player hand"""

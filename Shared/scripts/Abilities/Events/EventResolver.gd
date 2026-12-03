@@ -15,6 +15,8 @@ const BUILTIN_RULES: Dictionary = {
 	EffectType.Type.RELIC_DURABILITY_TICK: "res://Shared/scripts/Abilities/Events/Rules/DurabilityRule.gd",
 	EffectType.Type.HEAL: "res://Shared/scripts/Abilities/Events/Rules/HealRule.gd",
 	EffectType.Type.MOVE_CARD: "res://Shared/scripts/Abilities/Events/Rules/MoveCardRule.gd",
+	EffectType.Type.CHANNEL: "res://Shared/scripts/Abilities/Events/Rules/ChannelRule.gd",
+	EffectType.Type.RECYCLE_CARD: "res://Shared/scripts/Abilities/Events/Rules/RecycleCardRule.gd",
 	EffectType.Type.REMOVE_CARD_FROM_PLAY: "res://Shared/scripts/Abilities/Events/Rules/RemoveCardRule.gd",
 	EffectType.Type.SWITCH_POSITIONS: "res://Shared/scripts/Abilities/Events/Rules/SwitchPositionsRule.gd",
 	EffectType.Type.ADD_TYPE: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
@@ -71,6 +73,9 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 	var rule_script: Script = load(_rules[event.event_type]) if _rules[event.event_type] is String else _rules[event.event_type]
 	var rule: EventRuleScript = rule_script.new(event)
 	rule.resolver = self
+	if not rule.can_begin(game_context):
+		event.result = OperationResult.new(OperationResult.Status.FAILED)
+		return []
 	game_context.event_batch_depth += 1
 	var prepared: GameEventScript = rule.prepare_event(game_context)
 	if prepared:

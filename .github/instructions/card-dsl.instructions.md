@@ -70,12 +70,14 @@ Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Exec
 | `WouldFight` | Before strikes at a location |
 | `Rests` | A creature rests in its Camp |
 | `CardHealed` | Damage is removed by a healing event |
+| `CardChanneled` | A card is channeled from the player's hand |
 | `CountdownZero` | This card's own `Countdown` counter just reached 0 (fires before it's sacrificed) |
 
 Common trigger conditions (all optional):
 - `ValidCard$` - filter string (see Filter Syntax below); `Card.Self` restricts to the card's own copy.
 - `Origin$` / `Destination$` - zone filter strings (`Battlefield`, `Hand`, `Graveyard`, `Deck`, `Combat`) for zone-change triggers.
 - `TriggerZones$` - which zones the ability is "live" in (defaults to `Battlefield`, i.e. battlefield + combat zones).
+  A channeled card's own `CardChanneled` trigger checks its hand of origin.
 - `Phase$` - `BeginningOfTurn` or `EndOfTurn` (only for `Mode$ Phase`).
 - `Condition$` - an extra boolean check, evaluated by `AbilityManager.evaluateCondition()`. Format: `Self.<Property>+<Timing>`, e.g.:
   - `Self.Attacked+ThisTurn`
@@ -90,6 +92,7 @@ Common trigger conditions (all optional):
 
 `R:Event$ <EffectTypeString> | <conditions> | ReplaceWith$ <SVarName>`
 - `Event$` must be a valid `EffectType` string (e.g. `Death`) - this is the event being intercepted, not a `Mode$` value.
+- `Channel` intercepts channeling from hand; `RecycleCard` intercepts each graveyard card recycled by a `Recycle` effect. Neither is a `MoveCard` event.
 - `CreateToken` events use an in-place parameter modifier (`ReplaceTokenEffect`); every other event is a full substitution - the original event is cancelled and the `ReplaceWith$` SVar chain runs instead (`ReplaceEventEffect`).
 - `ActiveZones$` restricts when the replacement is live (default `Any`).
 - `ValidCard$` / `ValidToken$` further restrict what the replacement applies to.
@@ -125,7 +128,9 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 `SVar:<Name>$ <EffectTypeString> | param1$ value1 | param2$ value2`
 
 ### Implemented effect types (valid as `Execute$`/`ReplaceWith$`/`AB$` targets)
-`DealDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `ReduceCost`, `RaiseCountdown`.
+`DealDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `Channel`, `ReduceCost`, `RaiseCountdown`.
+
+`Channel` uses selected targets, `Defined$ Self`, or `Affected$ Card.Remembered`; only cards in the player's hand can be channeled, and each successful channel consumes a use and grants one gold. `RecycleCard` is the internal per-card event emitted by `Recycle`, not a standalone graveyard selection instruction.
 
 `RelicDurabilityTick` and `CountdownTick` exist but are **auto-attached by the engine** (via `Durability:`/`Countdown:` fields) - never write these as `Execute$` targets yourself.
 

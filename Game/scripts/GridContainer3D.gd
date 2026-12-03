@@ -13,10 +13,12 @@ func _on_child_exiting(node):
 		node.scale.x = 1  # Reset any Giant footprint stretch before it leaves this grid
 	reorganize(node)
 
-func reorganize(_n):
+func reorganize(exiting_node):
 	var slot_cursor := 0
 	for i in range(get_child_count()):
 		var child = get_child(i)
+		if child == exiting_node or not child.is_inside_tree():
+			continue
 		var width := 1
 		if child is Card and child.cardData:
 			width = child.cardData.get_combat_size()

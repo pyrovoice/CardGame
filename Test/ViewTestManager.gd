@@ -177,6 +177,43 @@ func test_animation_completion():
 	assertCardExists("Goblin pair", "play")
 	return true
 
+func test_lower_priority_animation_does_not_create_tween() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var animator: CardAnimator = card.get_card_object().getAnimator()
+	var active: Tween = animator.get_tween(true, 2, "test_active")
+	active.tween_interval(1.0)
+	var count_before: int = test_runner.get_tree().get_processed_tweens().size()
+	var rejected: Tween = animator.get_tween(true, 1, "test_rejected")
+	var count_after: int = test_runner.get_tree().get_processed_tweens().size()
+	if not assert_test_null(rejected, "Lower-priority animation should be rejected"):
+		return false
+	if not assert_test_equal(count_after, count_before, "Rejected animation must not create an empty tween"):
+		return false
+	if not assert_test_equal(animator.current_tween, active, "Active animation should remain unchanged"):
+		return false
+	await active.finished
+	return assert_test_null(animator.current_tween, "Active animation should clear when finished")
+
+func test_grid_reorganizes_remaining_card_after_move() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_camp
+	await game.execute_move_card(first, GameZone.e.COMBAT_PLAYER_1)
+	var second_view: Card = second.get_card_object()
+	if not assert_test_equal(second_view.get_parent(), grid, "Remaining card should stay in camp"):
+		return false
+	return assert_test_equal(second_view.position, Vector3(0, 0.1, 0), "Remaining card should move to the first slot")
+
+func test_channeling_cleans_up_card_view() -> bool:
+	var card: CardData = createTestCard("Test Channel Card", 0, 2)
+	var card_view: Card = card.get_card_object()
+	game.activeHand = game.game_view.player_hand
+	await game.tryMoveCard(card, game.game_view.channel_area)
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(game.game_data.get_card_zone(card), GameZone.e.UNKNOWN, "Channeled card should be removed from the game"):
+		return false
+	return assert_test_false(is_instance_valid(card_view), "Channeled card view should be destroyed")
+
 func test_goblin_boss_extra_deck_casting():
 	"""Test playing Goblin Boss from extra deck with proper selection"""
 	# Setup: Give player plenty of gold
@@ -294,16 +331,8 @@ func test_combat_zone_button_click():
 func test_replace_ui_optional_selection() -> bool:
 	"""Test that Replace UI allows optional selection - confirm button works even with no selection"""
 	
-	# Setup - create a child in play and add grown-up type
-	var child_card = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	
-	# Add grown-up subtype to make it a better Replace target
-	child_card.addSubtype("Grown-up")
-	if not assert_test_true("Grown-up" in child_card.subtypes, "Child should have Grown-up subtype"):
-		return false
-	
-	# Add childbearer to hand and set gold to normal amount
-	var childbearer_card = createCardFromName("Punglynd Childbearer", GameZone.e.HAND_PLAYER)
+	var target: CardData = create_replace_test_target()
+	var replace_card: CardData = create_replace_test_card()
 	
 	setPlayerGold(3) # Enough for normal casting
 	
@@ -327,7 +356,7 @@ func test_replace_ui_optional_selection() -> bool:
 		CONNECT_ONE_SHOT
 	)
 	
-	await game.tryPlayCard(childbearer_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await game.tryPlayCard(replace_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 
 	if not assert_test_true(selection_state["started"], "Replace selection should be shown"):
@@ -346,15 +375,13 @@ func test_replace_ui_optional_selection() -> bool:
 	if not assert_test_equal(final_hand_count, initial_hand_count - 1, "Hand should have one less card"):
 		return false
 	
-	# Note: Childbearer creates a token when it enters play, so +2 cards (childbearer + token)
-	if not assert_test_equal(final_base_count, initial_base_count + 2, "Base should have two more cards (childbearer + token)"):
+	if not assert_test_equal(final_base_count, initial_base_count + 1, "Camp should gain the played creature"):
 		return false
 	
-	# Verify both child and childbearer are in play
-	if not assertCardExists("Punglynd Child", "play"):
+	if not assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).has(target), "Replacement target should remain in camp"):
 		return false
 	
-	if not assertCardExists("Punglynd Childbearer", "play"):
+	if not assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).has(replace_card), "Played creature should be in camp"):
 		return false
 	
 	# Verify player spent normal gold cost (3-2=1)

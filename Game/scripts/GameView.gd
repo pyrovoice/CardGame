@@ -30,7 +30,7 @@ signal presentations_flushed
 @onready var graveyard: Graveyard = $graveyard
 @onready var graveyard_opponent: Graveyard = $graveyardOpponent
 var combat_zones: Array[CombatZone] = []
-@onready var recycle_area: Area3D = $recycleArea
+@onready var channel_area: Area3D = $channelArea
 @onready var card_choice_picker: CardChoicePicker = $UI/CardChoicePicker
 
 # UI references
@@ -424,18 +424,13 @@ func destroy_card_view(card_data: CardData) -> void:
 	
 	card.queue_free()
 
-## Recycle a card view (visual feedback for recycling)
-func recycle_card_view(card_data: CardData) -> void:
-	"""Handle visual feedback for card recycling
-	
-	Args:
-		card_data: The card being recycled
-	"""
+## Channel a card view (visual feedback for channeling)
+func channel_card_view(card_data: CardData) -> void:
 	if headless:
 		return
 	
-	print("♻️ Recycled: ", card_data.cardName)
-	# TODO: Add recycling animation here (card flies to recycle area, particle effects, etc.)
+	print("Channeled: ", card_data.cardName)
+	# TODO: Add channeling animation here.
 	# For now, just destroy the view
 	destroy_card_view(card_data)
 

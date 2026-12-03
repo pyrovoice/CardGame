@@ -55,6 +55,8 @@ enum Type {
 	REST,
 	COUNTDOWN_TICK,  # Decrement Countdown; resolve its effect and sacrifice at zero
 	RAISE_COUNTDOWN,  # Raise the source card's Countdown
+	CHANNEL,
+	RECYCLE_CARD,
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -108,6 +110,10 @@ static func type_to_string(effect_type: Type) -> String:
 			return "AddGold"
 		Type.RECYCLE:
 			return "Recycle"
+		Type.CHANNEL:
+			return "Channel"
+		Type.RECYCLE_CARD:
+			return "RecycleCard"
 		Type.REDUCE_COST:
 			return "ReduceCost"
 		Type.DESTROY:
@@ -181,6 +187,10 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.ADD_GOLD
 		"Recycle":
 			return Type.RECYCLE
+		"Channel":
+			return Type.CHANNEL
+		"RecycleCard":
+			return Type.RECYCLE_CARD
 		"ReduceCost":
 			return Type.REDUCE_COST
 		"Destroy":
@@ -208,7 +218,7 @@ static func is_valid_string(s: String) -> bool:
 static func get_all_strings() -> Array[String]:
 	return [
 		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType",
-		"AddKeyword", "MoveCard", "SwitchPositions", "Destroy", "Bounce", "Exile", "Mill", 
+		"AddKeyword", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "Destroy", "Bounce", "Exile", "Mill",
 		"Discard", "Search", "Shuffle"
 	]
 

@@ -14,7 +14,8 @@ enum Type {
 	WOULD_FIGHT,  # Once per location, before strikes
 	RESTS,  # Creature rests in its location's camp
 	CARD_HEALED,  # A creature has damage removed by a healing effect
-	COUNTDOWN_ZERO  # A card's Countdown charge counter reached zero
+	COUNTDOWN_ZERO,  # A card's Countdown charge counter reached zero
+	CARD_CHANNELED,
 }
 
 # Convert trigger type enum to string representation
@@ -42,6 +43,8 @@ static func type_to_string(trigger_type: Type) -> String:
 			return "WouldFight"
 		Type.CARD_HEALED:
 			return "CardHealed"
+		Type.CARD_CHANNELED:
+			return "CardChanneled"
 		Type.COUNTDOWN_ZERO:
 			return "CountdownZero"
 		_:
@@ -72,6 +75,8 @@ static func string_to_type(trigger_string: String) -> Type:
 			return Type.WOULD_FIGHT
 		"CardHealed":
 			return Type.CARD_HEALED
+		"CardChanneled":
+			return Type.CARD_CHANNELED
 		"CountdownZero":
 			return Type.COUNTDOWN_ZERO
 		# Support old format for backwards compatibility
@@ -91,7 +96,7 @@ static func string_to_type(trigger_string: String) -> Type:
 
 # Get all available trigger type strings (in card file format)
 static func get_all_strings() -> Array[String]:
-	return ["CardDraw", "CardPlayed", "CardEnters", "StartAttack", "ChangedZone", "Phase", "WouldFight", "CardHealed", "CountdownZero"]
+	return ["CardDraw", "CardPlayed", "CardEnters", "StartAttack", "ChangedZone", "Phase", "WouldFight", "CardHealed", "CardChanneled", "CountdownZero"]
 
 # Check if a trigger type represents a card entering the battlefield
 static func is_battlefield_entry(trigger_type: Type) -> bool:
