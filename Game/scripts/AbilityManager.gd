@@ -9,6 +9,11 @@ class_name AbilityManager
 ## Ability execution methods
 
 func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbility, game_context: Game, pre_selections: SelectionManager.CardPlaySelections = null) -> bool:
+	var result: Variant = await game_context.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_run_activation.bind(source_card_data, activated_ability, game_context, pre_selections), source_card_data)
+	return result == true
+
+func _run_activation(session: InteractionCoordinator.Session, source_card_data: CardData, activated_ability: ActivatedAbility, game_context: Game, pre_selections: SelectionManager.CardPlaySelections) -> bool:
 	print("🔥 [ACTIVATED] Activating ability on ", source_card_data.cardName)
 	
 	if not activated_ability.is_available():
@@ -57,7 +62,7 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 			else:
 				SelectionRequest.reset().with_pool(sacrifice_candidates).with_count(selection_count).with_description("valid creature at this location").with_context("sacrifice_for_" + source_card_data.cardName).with_casting_card(source_card_data)
 				var selected = await game_context.start_card_selection()
-				if selected == null or selected.size() != selection_count:
+				if not session.is_open or selected == null or selected.size() != selection_count:
 					return false
 				pre_selections.sacrifice_targets.assign(selected)
 
@@ -76,7 +81,7 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 			else:
 				SelectionRequest.reset().with_pool(valid_targets).with_count(1).with_description("creature").with_context("redirect_damage")
 				var selected_targets = await game_context.start_card_selection()
-				if selected_targets == null or selected_targets.size() != 1:
+				if not session.is_open or selected_targets == null or selected_targets.size() != 1:
 					return false
 				pre_selections.ability_targets.assign(selected_targets)
 		if pre_selections.ability_targets.size() != 1 or pre_selections.ability_targets[0] not in valid_targets:
@@ -114,6 +119,8 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 		var dest_zone = GameZone.e.GRAVEYARD_PLAYER if sacrifice_card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		# Starting the payment event pays the cost even if a replacement prevents the move.
 		await game_context.execute_move_card(sacrifice_card_data, dest_zone, GameZone.e.UNKNOWN, -1, "Sacrifice", source_card_data)
+		if not session.is_open:
+			return false
 	
 	# Execute payment: tap card if needed
 	if payment_info.card_to_tap:
@@ -127,6 +134,8 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 	if activated_ability.effect_type == EffectType.Type.REDIRECT_DAMAGE:
 		effect_context["Targets"] = pre_selections.ability_targets.duplicate()
 	await executeAbilityEffect(source_card_data, activated_ability, game_context, effect_context)
+	if not session.is_open:
+		return false
 	activated_ability.mark_exhausted()
 	
 	print("✅ [ACTIVATED] Completed ability activation")

@@ -164,7 +164,7 @@ class CliRunnerTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 with mock.patch.object(run_tests, "run_godot", side_effect=fake_run) as run:
                     with contextlib.redirect_stdout(io.StringIO()):
-                        code = run_tests.main(arguments + ["--jobs", "1"])
+                        code = run_tests.main(arguments + ["--jobs", "1", "--batch-size", "1"])
                 self.assertEqual(code, 0)
                 self.assertEqual([(call.args[1], call.args[2]) for call in run.call_args_list],
                                  expected)
@@ -281,7 +281,7 @@ class CliRunnerTests(unittest.TestCase):
         output = io.StringIO()
         with mock.patch.object(run_tests, "run_godot", side_effect=fake_run):
             with contextlib.redirect_stdout(output):
-                code = run_tests.main(["--jobs", "2"])
+                code = run_tests.main(["--jobs", "2", "--batch-size", "1"])
         self.assertEqual(code, 1)
         self.assertIn("ASSERTIONS PASS controller/test_one", output.getvalue())
         self.assertIn("ASSERTIONS FAIL controller/test_two", output.getvalue())
@@ -290,6 +290,114 @@ class CliRunnerTests(unittest.TestCase):
     def test_rejects_nonpositive_jobs(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
             run_tests.main(["--jobs", "0"])
+        self.assertEqual(exc.exception.code, 2)
+
+    def test_batch_outputs_preserve_startup_and_shutdown_diagnostics(self):
+        names = ["test_one", "test_two"]
+        results = [{"test": name, "passed": True, "error": "", "duration_ms": 1}
+                   for name in names]
+        output = ("ERROR: Startup\n" + run_tests.TEST_START_PREFIX + names[0] + "\nfirst\n"
+                  + run_tests.TEST_START_PREFIX + names[1] + "\nERROR: Shutdown\n")
+        with mock.patch.object(run_tests, "run_godot", return_value=(
+            {"suite": "controller", "results": results}, output, None
+        )):
+            outcomes = run_tests.run_test_batch("godot", "controller", names, 30)
+        self.assertEqual(outcomes[0][1], "ERROR: Startup\nfirst\n")
+        self.assertEqual(outcomes[1][1], "ERROR: Shutdown\n")
+        self.assertTrue(all(problem is None for _, _, problem in outcomes))
+
+    def test_run_godot_passes_multiple_names_as_separate_arguments(self):
+        names = ["test_one", "test_two"]
+        record = {"suite": "controller", "results": []}
+        completed = subprocess.CompletedProcess(
+            [], 0, stdout=run_tests.PREFIX + json.dumps(record) + "\n")
+        with mock.patch.object(run_tests.subprocess, "run", return_value=completed) as run:
+            actual, _, problem = run_tests.run_godot("godot", "controller", names, 30)
+        self.assertEqual(actual, record)
+        self.assertIsNone(problem)
+        self.assertEqual(run.call_args.args[0][-3:], ["controller", *names])
+
+    def test_batched_assertions_and_expected_errors_remain_per_test(self):
+        negative = "test_replacement_filters_reject_unsupported_syntax"
+        names = [negative, "test_failure"]
+        diagnostics = "".join(error + "\n" for error in
+                              run_tests.EXPECTED_ERRORS[("controller", negative)].elements())
+        results = [
+            {"test": negative, "passed": True, "error": "", "duration_ms": 1},
+            {"test": "test_failure", "passed": False, "error": "assertion", "duration_ms": 1},
+        ]
+        output = (run_tests.TEST_START_PREFIX + negative + "\n" + diagnostics
+                  + run_tests.TEST_START_PREFIX + "test_failure\n")
+        discovery = {"suite": "controller", "tests": names}
+        captured = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=[
+            (discovery, "", None),
+            ({"suite": "controller", "results": results}, output, None),
+        ]), contextlib.redirect_stdout(captured):
+            code = run_tests.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("1 assertion passes, 1 assertion failures, 0 process/discovery errors",
+                      captured.getvalue())
+        self.assertIn("0 Godot error messages", captured.getvalue())
+        self.assertIn("Expected negative-test diagnostics: 6", captured.getvalue())
+
+    def test_invalid_or_incomplete_batches_fail_every_requested_test(self):
+        names = ["test_one", "test_two"]
+        results = [{"test": name, "passed": True, "error": "", "duration_ms": 1}
+                   for name in names]
+        output = "".join(run_tests.TEST_START_PREFIX + name + "\n" for name in names)
+        cases = [
+            (None, "partial output", "Timed out"),
+            ({"suite": "controller", "results": results[:1]}, output, None),
+            ({"suite": "controller", "results": results[::-1]}, output, None),
+            ({"suite": "controller", "results": results}, "", None),
+            ({"suite": "controller", "results": results},
+             output.replace("test_two", "test_one"), None),
+        ]
+        for outcome in cases:
+            with self.subTest(outcome=outcome):
+                with mock.patch.object(run_tests, "run_godot", return_value=outcome):
+                    actual = run_tests.run_test_batch("godot", "controller", names, 30)
+                self.assertEqual(len(actual), 2)
+                self.assertTrue(all(problem for _, _, problem in actual))
+
+    def test_default_batches_and_group_selection(self):
+        names = ["test_shutdown_one", "test_shutdown_two", "test_decline", "test_other"]
+
+        def fake_run(_godot, suite, requested, _timeout):
+            if requested == "--list":
+                return {"suite": suite, "tests": names}, "", None
+            batch = [requested] if isinstance(requested, str) else requested
+            results = [{"test": name, "passed": True, "error": "", "duration_ms": 1}
+                       for name in batch]
+            record = {"suite": suite}
+            record.update({"result": results[0]} if len(batch) == 1 else {"results": results})
+            output = "".join(run_tests.TEST_START_PREFIX + name + "\n" for name in batch)
+            return record, output, None
+
+        for arguments, expected in [
+            ([], [names]),
+            (["--match", "*shutdown*", "--match", "*decline"], [names[:3]]),
+            (["--batch-size", "2"], [names[:2], names[2:]]),
+        ]:
+            with self.subTest(arguments=arguments):
+                with mock.patch.object(run_tests, "run_godot", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = run_tests.main(arguments + ["--jobs", "1"])
+                self.assertEqual(code, 0)
+                self.assertEqual([call.args[2] for call in run.call_args_list[1:]], expected)
+
+    def test_unmatched_group_is_not_success(self):
+        discovery = {"suite": "controller", "tests": ["test_one"]}
+        with mock.patch.object(run_tests, "run_godot", return_value=(discovery, "", None)) as run:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = run_tests.main(["--match", "*missing*"])
+        self.assertEqual(code, 1)
+        self.assertEqual(run.call_count, 1)
+
+    def test_rejects_nonpositive_batch_size(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+            run_tests.main(["--batch-size", "0"])
         self.assertEqual(exc.exception.code, 2)
 
 

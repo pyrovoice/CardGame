@@ -4,6 +4,9 @@ class_name InstructionSequence
 static func run(effect: Effect, parameters: Dictionary, source: CardData, game: Game) -> OperationResult:
 	parameters = parameters.duplicate()
 	var context: ResolutionContext = ResolutionContext.from_parameters(parameters)
+	context.bind_interaction(game.interactions)
+	if context.is_cancelled():
+		return OperationResult.new(OperationResult.Status.CANCELLED)
 	if not parameters.has("eventOwner") and context.event_owner != Effect.GameEventScript.Owner.UNASSIGNED:
 		parameters["eventOwner"] = context.event_owner
 		parameters["eventOwnerRole"] = context.owner_role
@@ -23,22 +26,35 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			SelectionRequest.current = request
 			request.with_casting_card(source).with_context("instruction")
 			parameters[request.result_key] = await game.start_card_selection()
+			if context.is_cancelled():
+				return OperationResult.new(OperationResult.Status.CANCELLED)
 			declined = declined or parameters[request.result_key] == null
 		effect._event_creation_failed = false
 		effect._event_creation_declined = false
 		var events: Array = await effect.create_events(parameters, source, game)
+		if context.is_cancelled():
+			return OperationResult.new(OperationResult.Status.CANCELLED)
 		if not effect._event_creation_failed and not events.is_empty():
 			step.status = OperationResult.Status.COMPLETED
 			for event: Effect.GameEventScript in events:
+				if context.is_cancelled():
+					step.status = OperationResult.Status.CANCELLED
+					return step
 				event.parameters["ResolutionContext"] = context
 				await game.event_resolver.resolve(event, game, context.lineage)
 				step.events.append_array(event.result.events)
 				step.affected_cards.append_array(event.result.affected_cards)
+				if context.is_cancelled() or event.result.status == OperationResult.Status.CANCELLED:
+					step.status = OperationResult.Status.CANCELLED
+					return step
 				if not event.result.success:
 					step.status = event.result.status
 		elif declined or effect._event_creation_declined:
 			step.status = OperationResult.Status.DECLINED
 		context.remembered_cards = step.affected_cards.duplicate()
+	if context.is_cancelled():
+		step.status = OperationResult.Status.CANCELLED
+		return step
 	if not step.success and not effect.alternative_resolve_effect_type.is_empty():
 		var fallback: Dictionary = _inherit(effect.alternative_resolve_parameters, parameters)
 		# A fallback replaces this failed instruction, not the preceding chain.

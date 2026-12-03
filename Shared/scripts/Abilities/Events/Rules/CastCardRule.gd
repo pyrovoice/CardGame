@@ -1,6 +1,7 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
 func apply(game_context: Game) -> Array[CardData]:
+	var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
 	var card: CardData = event.parameters.get("TargetCard")
 	if not card:
 		push_error("CastCardEvent: target card is required")
@@ -11,12 +12,15 @@ func apply(game_context: Game) -> Array[CardData]:
 		var spell_targets: Array[CardData] = []
 		spell_targets.assign(event.parameters.get("SpellTargets", []))
 		var target_result: SelectionManager.SpellTargetSelection = await game_context._getSpellTargetsIfRequired(card, spell_targets)
+		if context.is_cancelled():
+			application_succeeded = false
+			failure_status = OperationResult.Status.CANCELLED
+			return []
 		if not target_result.success:
 			application_succeeded = false
 			failure_status = target_result.status
 			return []
 		selections.spell_targets = target_result.targets
-	var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
 	context.lineage.assign(active_lineage)
 	context.event_owner = event.eventOwner
 	context.owner_role = event.parameters.get("eventOwnerRole", "")

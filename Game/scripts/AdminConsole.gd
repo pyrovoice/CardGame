@@ -52,7 +52,7 @@ func _on_add_card_pressed():
 	
 	# Create card through controller - handles data, view, signals, and zone registration
 	game.createCardData(card_data, GameZone.e.HAND_PLAYER, true)
-	game.activeHand.arrange_cards_fan()
+	game.game_view.arrange_hand(game.activeHand)
 
 func _on_close_pressed():
 	"""Close the admin console"""

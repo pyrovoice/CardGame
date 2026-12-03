@@ -1,6 +1,7 @@
 extends SceneTree
 
 const RESULT_PREFIX := "CARDGAME_TEST_RESULT:"
+const TEST_START_PREFIX := "CARDGAME_TEST_START:"
 
 
 func _initialize() -> void:
@@ -9,8 +10,8 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 2 or args[0] not in ["controller", "view"]:
-		push_error("Expected the controller or view suite and a test name or --list")
+	if args.size() < 2 or args[0] not in ["controller", "view"]:
+		push_error("Expected the controller or view suite and test names or --list")
 		quit(2)
 		return
 
@@ -24,18 +25,32 @@ func _run() -> void:
 	var manager = runner.current_test_manager
 	var test_methods: Array[String] = manager._discover_test_methods()
 
-	if args[1] == "--list":
+	if args.size() == 2 and args[1] == "--list":
 		print(RESULT_PREFIX + JSON.stringify({"suite": args[0], "tests": test_methods}))
-	elif args[1] not in test_methods:
-		push_error("Unknown test: " + args[1])
-		manager.free()
-		runner.queue_free()
-		quit(2)
-		return
 	else:
-		var result: Dictionary = await manager._run_single_test(args[1], manager.is_headless_mode())
-		await runner.cleanup_game()
-		print(RESULT_PREFIX + JSON.stringify({"suite": args[0], "result": result}))
+		for test_name: String in args.slice(1):
+			if test_name not in test_methods:
+				push_error("Unknown test: " + test_name)
+				manager.free()
+				runner.queue_free()
+				quit(2)
+				return
+		var results: Array[Dictionary] = []
+		for index: int in range(1, args.size()):
+			if index > 1:
+				manager.free()
+				if args[0] == "controller":
+					runner._on_controller_selected()
+				else:
+					runner._on_view_selected()
+				manager = runner.current_test_manager
+			print(TEST_START_PREFIX + args[index])
+			results.append(await manager._run_single_test(args[index], manager.is_headless_mode()))
+			await runner.cleanup_game()
+		if results.size() == 1:
+			print(RESULT_PREFIX + JSON.stringify({"suite": args[0], "result": results[0]}))
+		else:
+			print(RESULT_PREFIX + JSON.stringify({"suite": args[0], "results": results}))
 
 	manager.free()
 	runner.queue_free()

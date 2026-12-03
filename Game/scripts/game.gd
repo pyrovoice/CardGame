@@ -57,14 +57,15 @@ var opponent_ai: OpponentAI
 
 # Player control system
 var playerControlLock:PlayerControlLock = PlayerControlLock.new()
+var interactions := InteractionCoordinator.new()
 var highlightManager: HighlightManager
 
 # Active hand for PlayerControl
 var activeHand: CardHand
 
-# Casting state tracking
-var current_casting_card: Card = null
-var casting_card_original_parent: Node = null
+var current_casting_card: Card:
+	get:
+		return interactions.casting_card()
 
 # Tracks the most recently drafted card (for follow-up effects like ReduceCost)
 var last_drafted_card: CardData = null
@@ -158,13 +159,12 @@ func _ready() -> void:
 	
 	# Initialize selection manager
 	selection_manager.setup_buttons(game_view.main_action_button, game_view.secondary_action_button, game_view.container_visualizer)
-	selection_manager.selection_cancelled.connect(cancelSelection)
 	
 	player_control.tryMoveCard.connect(tryMoveCard)
 	player_control.rightClick.connect(_on_right_click)
 	player_control.leftClick.connect(_on_left_click)
 	player_control.focus_battlefield.connect(_on_focus_battlefield)
-	# Drag handling now done directly by PlayerControl -> CardAnimator
+	# Drag gestures are authorized by GameView before starting CardAnimator.
 	
 	if doStartGame:
 		setupGame()
@@ -463,19 +463,10 @@ func _move_generic(card_data: CardData, dest_zone: GameZone.e, origin_zone: Game
 		push_error("_move_generic: Could not find destination container")
 		return
 
-	# View: Animate card move
-	await game_view.animate_card_move(card_data, dest.global_position)
-	
-	if dest is CardContainer:
-		pass
-	elif dest is CardHand:
-		var card = card_data.get_card_object()
-		if card:
-			GameUtility.reparentCardWithoutMovingRepresentation(card, dest)
-			dest.arrange_cards_fan([card])
-	else:
+	if not dest is CardContainer and not dest is CardHand:
 		push_error("_move_generic: Unsupported destination type: " + str(dest.get_class()))
 		return
+	await game_view.move_card_to_zone(card_data, dest_zone)
 	
 	var from_battlefield = GameZone.is_in_play(origin_zone)
 	
@@ -488,13 +479,33 @@ func _move_generic(card_data: CardData, dest_zone: GameZone.e, origin_zone: Game
 	var dest_node = game_view.get_zone_container(dest_zone)
 	card_changed_zones.emit(card_data, origin_zone_node, dest_node)
 
+func can_player_issue_commands() -> bool:
+	if playerControlLock.isLocked() or interactions.is_busy() or interactions.is_stopped():
+		return false
+	if is_resolving_triggers or effect_resolution_depth > 0 or event_batch_depth > 0 or is_checking_state_based_actions:
+		return false
+	return true
+
+func can_player_move_card(card_data: CardData) -> bool:
+	"""Authorize manual movement; rules and effects use execute_move_card instead."""
+	if not is_instance_valid(card_data) or not card_data.playerControlled or not can_player_issue_commands():
+		return false
+	var zone: GameZone.e = game_data.get_card_zone(card_data)
+	if GameZone.is_in_play(zone):
+		return not card_data.is_tapped()
+	if zone == GameZone.e.HAND_PLAYER:
+		return activeHand == game_view.player_hand
+	if zone == GameZone.e.EXTRA_DECK_PLAYER:
+		return activeHand == game_view.extra_hand
+	return false
+
 func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
 	"""Attempt to move a card to the specified location - handles user-initiated movement based on source zone
 	
 	This method is for USER INPUT (drag/drop, clicks). For programmatic card movement from effects,
 	use execute_move_card() instead.
 	"""
-	if not card_data:
+	if not can_player_move_card(card_data):
 		return
 	
 	var source_zone = game_data.get_card_zone(card_data)
@@ -515,21 +526,14 @@ func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
 		dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
 	
 	# Handle movement based on source zone
-	match source_zone:
-		GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER:
-			# Playing from hand/extra deck
-			if dest_zone == GameZone.e.UNKNOWN:
-				# Default to the player's Camp at location 1 if target is not recognized
-				dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
-			
-			# Try to play the card to the destination zone
-			tryPlayCard(card_data, dest_zone)
-		
-		GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP:
-			await _try_move_from_camp(card_data, target_location)
-		
-		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3:
-			await _try_move_from_combat(card_data, target_location)
+	if GameZone.is_hand_zone(source_zone) or source_zone == GameZone.e.EXTRA_DECK_PLAYER:
+		if dest_zone == GameZone.e.UNKNOWN:
+			dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
+		await tryPlayCard(card_data, dest_zone)
+	elif GameZone.is_camp_zone(source_zone):
+		await _try_move_from_camp(card_data, target_location)
+	elif GameZone.is_combat_zone(source_zone):
+		await _try_move_from_combat(card_data, target_location)
 
 func _try_move_from_camp(card_data: CardData, target_location: Node3D) -> void:
 	"""Handle user-initiated movement from a player's Camp into combat"""
@@ -584,6 +588,10 @@ func _canPlayCard(source_zone: GameZone.e) -> bool:
 	return GameZone.is_hand_zone(source_zone) or source_zone == GameZone.e.EXTRA_DECK_PLAYER
 
 func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN, pre_selections: SelectionManager.CardPlaySelections = null, pay_cost = true) -> void:
+	await interactions.run(InteractionCoordinator.Kind.CAST,
+		_run_card_play.bind(card_data, destination_zone, pre_selections, pay_cost), card_data)
+
+func _run_card_play(session: InteractionCoordinator.Session, card_data: CardData, destination_zone: GameZone.e, pre_selections: SelectionManager.CardPlaySelections, pay_cost: bool) -> void:
 	"""Play a card from hand/extra deck to battlefield or combat
 	
 	Args:
@@ -592,6 +600,7 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 		pre_selections: Pre-made selections for costs and targets
 		pay_cost: Whether to pay costs (false for effect-based casting)
 	"""
+	session.add_cleanup(_refresh_interaction_highlights)
 	if not card_data:
 		print("❌ [TRYPLAYCARD] CardData is null")
 		return
@@ -630,14 +639,17 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 		if card and not game_view.headless:
 			correct_hand = game_view.get_zone_container(source_zone)
 			
-			current_casting_card = card
-			casting_card_original_parent = correct_hand
+			session.add_cleanup(game_view.cleanup_cast_presentation.bind(card, correct_hand, source_zone))
 			
 			# Animate casting preparation
-			GameUtility.reparentCardWithoutMovingRepresentation(card, self)
-			await game_view.animate_casting_preparation(card, card.cardData.is_facedown)
+			if not await game_view.animate_casting_preparation(card, card.cardData.is_facedown):
+				return
+			if not session.is_open:
+				return
 			if !card_data.playerControlled:
 				await get_tree().create_timer(0.5).timeout
+				if not session.is_open:
+					return
 		elif not game_view.headless and not card:
 			# Non-headless mode but no Card view - this is an error
 			print("❌ [TRYPLAYCARD] Card view not found for animation (required in non-headless mode)")
@@ -651,16 +663,11 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 		print("🎯 Skipping selection collection - using pre-specified selections")
 	
 	# If any selection was cancelled, abort the play
-	if selection_data.cancelled:
-		_restore_cancelled_card()
+	if not session.is_open or selection_data.cancelled:
 		return
 	
 	# Execute the card play with all collected selections
 	await tryPayAndSelectsForCardPlay(card_data, selection_data, pay_cost, destination_zone)
-
-	# Clear casting state after successful play
-	current_casting_card = null
-	casting_card_original_parent = null
 
 func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 	"""Fallback combat zone for opponent cards played without an explicit combat destination, based on their Lieutenant's assigned location"""
@@ -676,6 +683,8 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 	# Handle spells differently - they cast their effects then go to graveyard
 	if cardData.hasType(CardData.CardType.SPELL):
 		var cast: OperationResult = await _executeSpellWithTargets(cardData, spell_targets, context)
+		if cast.status == OperationResult.Status.CANCELLED:
+			return cast
 		# Move spell to graveyard after effects resolve using centralized movement system
 		var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if cardData.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		var cleanup: OperationResult = await _resolve_card_movement(cardData, graveyard_zone, GameZone.e.UNKNOWN, -1, "Cast", movement_source, context)
@@ -694,6 +703,8 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 
 func _resolve_permanent_play(card: CardData, destination: GameZone.e, source: CardData, context: ResolutionContext) -> OperationResult:
 	var movement: OperationResult = await _resolve_card_movement(card, destination, GameZone.e.UNKNOWN, -1, "Cast", source, context)
+	if movement.status == OperationResult.Status.CANCELLED:
+		return movement
 	var played: bool = card in movement.affected_cards and GameZone.is_in_play(card.current_zone)
 	var cards: Array[CardData] = []
 	if played:
@@ -720,7 +731,11 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], reso
 	# Execute each spell effect with targets
 	var target_index = 0
 	var context: ResolutionContext = resolution_context.snapshot() if resolution_context else ResolutionContext.new()
+	context.bind_interaction(interactions)
 	for spell_effect in spell_effects:
+		if context.is_cancelled():
+			cast.status = OperationResult.Status.CANCELLED
+			return cast
 		var effect_type = spell_effect.get("effect_type")
 		var effect_parameters: Dictionary = spell_effect.get("effect_parameters", {}).duplicate()
 		effect_parameters["ResolutionContext"] = context
@@ -741,6 +756,9 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], reso
 		
 		var result: OperationResult = await _executeSpellEffectWithTargets(cardData, effect_type, effect_parameters, effect_targets)
 		cast.events.append_array(result.events)
+		if result.status == OperationResult.Status.CANCELLED or context.is_cancelled():
+			cast.status = OperationResult.Status.CANCELLED
+			return cast
 	
 	print("✨ Finished casting spell: ", cardData.cardName)
 	return cast
@@ -1274,6 +1292,7 @@ func _change_scene_after_combat(destination: String) -> void:
 		push_error("Game: could not leave combat: %s" % error_string(result))
 
 func _exit_tree() -> void:
+	interactions.shutdown()
 	if game_data:
 		for zone: GameZone.e in GameZone.e.values():
 			if zone != GameZone.e.UNKNOWN:
@@ -1451,30 +1470,15 @@ func _toggleExtraDeckView():
 	else:
 		setActiveHand(game_view.player_hand)
 
-func _restore_cancelled_card():
-	"""Restore casting card to its original location and clean up casting state"""
-	if current_casting_card and casting_card_original_parent:
-		# Reset visual properties before reparenting
-		game_view.restore_cancelled_card(current_casting_card, casting_card_original_parent)
-	
-	# Clear casting state
-	current_casting_card = null
-	casting_card_original_parent = null
-	
-	# Refresh castable-card highlights so the returned card is highlighted correctly
-	highlightCastableCards()
-
 func cancelSelection():
-	"""Handle UI/interaction cancellation and restore the card"""
 	if selection_manager.is_selecting():
-		# cancel_selection() emits selection_completed(null), unblocking the coroutine in
-		# start_selection_and_wait. That coroutine returns [] → selection_data.cancelled = true
-		# → tryPlayCard calls _restore_cancelled_card() to clean up.
-		# cancel_selection() also emits selection_cancelled, which re-enters this function,
-		# but is_selecting() is false by then so it falls through to _restore_cancelled_card().
 		selection_manager.cancel_selection()
 	else:
-		_restore_cancelled_card()
+		interactions.cancel_current()
+
+func _refresh_interaction_highlights() -> void:
+	if is_inside_tree() and not is_queued_for_deletion():
+		highlightCastableCards()
 
 func _on_focus_battlefield(index: int):
 	if playerControlLock.isLocked():
@@ -1506,7 +1510,9 @@ func _on_right_click(target: Node3D):
 
 func tryActivateAbility(card: Card) -> bool:
 	"""Try to activate an activated ability on the card"""
-	if not card or not card.cardData:
+	if not is_instance_valid(card) or not card.cardData or not can_player_issue_commands():
+		return false
+	if not game_view.is_card_available_for_player_interaction(card):
 		return false
 	
 	# Find activated abilities on the card
@@ -1532,13 +1538,15 @@ func tryActivateAbility(card: Card) -> bool:
 	return await AbilityManagerAL.activateAbility(card.cardData, ability_to_activate, self)
 
 func _on_left_click(objectUnderMouse):
+	if selection_manager.is_selecting():
+		if objectUnderMouse is Card:
+			selection_manager.handle_card_click(objectUnderMouse)
+		return
+	if not can_player_issue_commands():
+		return
 	if objectUnderMouse is Card:
 		var card = objectUnderMouse as Card
-		if selection_manager.is_selecting():
-			selection_manager.handle_card_click(card)
-		else:
-			if await tryActivateAbility(card):
-				return
+		await tryActivateAbility(card)
 	elif objectUnderMouse is ResolveFightButton:
 		# Convert CombatZone to GameZone.e
 		var combat_zone_view = objectUnderMouse.get_parent() as CombatZone
@@ -1559,7 +1567,7 @@ func _on_main_action_button_pressed():
 	"""Handle main action button press - delegates based on state"""
 	if selection_manager.is_selecting():
 		selection_manager.validate_selection()
-	else:
+	elif can_player_issue_commands():
 		onTurnStart()
 
 func _on_secondary_action_button_pressed():
@@ -1588,20 +1596,28 @@ func start_card_selection():
 	if not request:
 		push_error("start_card_selection: SelectionRequest.current is null — call SelectionRequest.reset() first")
 		return null
+	return await interactions.run(InteractionCoordinator.Kind.SELECTION,
+		_run_card_selection.bind(request), request.casting_card, interactions.current())
+
+func _run_card_selection(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
 	await game_view.flush_resolved_events()
+	if not session.is_open:
+		return null
 	
 	# Handle casting card animation before handing off to SelectionManager
 	if request.casting_card and request.preselected.is_empty():
 		var casting_card_node = request.casting_card.get_card_object()
 		if casting_card_node:
-			current_casting_card = casting_card_node
-			await AnimationsManagerAL.animate_card_to_card_selection_position(casting_card_node)
+			if not session.parent or session.parent.kind != InteractionCoordinator.Kind.CAST or session.parent.source != request.casting_card:
+				game_view.register_selection_presentation_cleanup(session, casting_card_node)
+			if not await game_view.animate_card_selection_preparation(casting_card_node):
+				return null
+			if not session.is_open:
+				return null
 	
 	# Pass the request object directly — SelectionManager owns unpacking
 	# (null = player rejected;  [] = player confirmed with no selection)
-	# NOTE: Do NOT clear current_casting_card / casting_card_original_parent here.
-	# Those are owned by tryPlayCard and must survive until _restore_cancelled_card().
-	return await selection_manager.start_selection_and_wait(self)
+	return await selection_manager.start_selection_and_wait(self, request, session)
 
 ## ===== UNIFIED CARD FILTER SYSTEM =====
 ## Single source of truth for matching cards against filter criteria.
@@ -1913,6 +1929,10 @@ func _resolve_spell_target_pool(valid_targets_str: String) -> Array[CardData]:
 
 func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionManager.CardPlaySelections, pay_cost: bool = true, destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
 	"""Execute card play with all selections already collected"""
+	var cancellation_context: ResolutionContext = context if context else ResolutionContext.new()
+	cancellation_context.bind_interaction(interactions)
+	if cancellation_context.is_cancelled():
+		return OperationResult.new(OperationResult.Status.CANCELLED)
 	# Validate that the card data is valid
 	if not card_data:
 		print("❌ CardData is invalid")
@@ -1973,6 +1993,8 @@ func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionM
 		var dest_zone = GameZone.e.GRAVEYARD_PLAYER if sacrifice_card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		# Starting the payment event pays the cost even if a replacement prevents the move.
 		await execute_move_card(sacrifice_card_data, dest_zone, GameZone.e.UNKNOWN, -1, "Sacrifice", card_data)
+		if cancellation_context.is_cancelled():
+			return OperationResult.new(OperationResult.Status.CANCELLED)
 	
 	return await _executeCardPlay(card_data, selection_data.spell_targets, destination_zone, context)
 
@@ -2145,20 +2167,40 @@ func _cleanup_one_shot_orphaned_abilities():
 		print("🗑️ [ORPHANED ABILITY] Cleaned up ", to_remove.size(), " end-of-turn abilities")
 
 func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) -> OperationResult:
+	var context: ResolutionContext = ResolutionContext.from_parameters(parameters)
+	context.bind_interaction(interactions)
+	if context.is_cancelled():
+		return OperationResult.new(OperationResult.Status.CANCELLED)
+	parameters = parameters.duplicate()
+	parameters["ResolutionContext"] = context
 	effect_resolution_depth += 1
 	var result: OperationResult = await effect._resolve(parameters, source, self)
 	effect_resolution_depth -= 1
+	if context.is_cancelled() or result.status == OperationResult.Status.CANCELLED:
+		result.status = OperationResult.Status.CANCELLED
+		return result
 	request_state_based_actions()
 	await resolve_queue()
+	if context.is_cancelled():
+		result.status = OperationResult.Status.CANCELLED
 	return result
 
 func resolve_queue():
 	"""Resolve all resolvables in the queue one by one"""
+	var cancellation: InteractionCoordinator.CancellationScope = interactions.cancellation_scope()
+	if cancellation.is_cancelled():
+		return
 	if effect_resolution_depth > 0 or event_batch_depth > 0 or is_checking_state_based_actions:
 		return
 	await game_view.flush_resolved_events()
+	if cancellation.is_cancelled():
+		return
 	await _settle_state_based_actions()
+	if cancellation.is_cancelled():
+		return
 	await game_view.flush_resolved_events()
+	if cancellation.is_cancelled():
+		return
 	if is_resolving_triggers:
 		print("⚠️ [RESOLVABLE QUEUE] Already resolving, skipping nested resolution")
 		return
@@ -2169,8 +2211,8 @@ func resolve_queue():
 	print("🔄 [RESOLVABLE QUEUE] Starting resolution (", trigger_queue.size(), " resolvables)")
 	is_resolving_triggers = true
 	
-	while trigger_queue.has_resolvables() or not countdown_sacrifices.is_empty():
-		while trigger_queue.has_resolvables():
+	while not cancellation.is_cancelled() and (trigger_queue.has_resolvables() or not countdown_sacrifices.is_empty()):
+		while not cancellation.is_cancelled() and trigger_queue.has_resolvables():
 			var queued_resolvable = trigger_queue.get_next_resolvable()
 			if not queued_resolvable:
 				break
@@ -2182,7 +2224,7 @@ func resolve_queue():
 				print("  ⚡ Resolving: ", queued_resolvable.source_card_data.cardName, " - ", queued_resolvable.ability.get_description())
 				await AbilityManagerAL.executeAbilityEffect(queued_resolvable.source_card_data, queued_resolvable.ability, self, queued_resolvable.event_context)
 
-		if not countdown_sacrifices.is_empty():
+		if not cancellation.is_cancelled() and not countdown_sacrifices.is_empty():
 			var sacrifice: GameEventScript = countdown_sacrifices.pop_front()
 			if GameZone.is_in_play(game_data.get_card_zone(sacrifice.source)):
 				sacrifice.parameters["OriginZone"] = game_data.get_card_zone(sacrifice.source)

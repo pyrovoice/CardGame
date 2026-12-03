@@ -3,6 +3,12 @@ class_name ControllerTestManager
 
 # No @onready - UI references will be set by TestGameRunner
 
+func requires_game(test_method: String) -> bool:
+	return test_method not in [
+		"test_managed_interaction_early_return_cleans_before_unlocking",
+		"test_managed_interaction_rejects_concurrent_roots_and_closes_once"
+	]
+
 func is_headless_mode() -> bool:
 	"""Controller tests always run in headless mode"""
 	return true
@@ -7113,6 +7119,174 @@ func test_location_capture_updates_only_own_lieutenant_budget() -> bool:
 	if not assert_test_equal(lieutenant.lieutenant_wins, 1, "Lieutenant wins are counted"):
 		return false
 	return assert_test_equal(game.game_data.get_lieutenant_data_by_role("aggro").get_turn_budget(), 3, "Other locations' budgets do not change")
+
+class _SuspendedCancellationEffect extends Effect:
+	signal resume_creation
+
+	func create_events(parameters: Dictionary, source: CardData, _game: Game) -> Array[GameEventScript]:
+		await resume_creation
+		return [GameEventScript.new(EffectType.Type.ADD_GOLD, parameters, source)]
+
+class _CancellationEventPair extends Effect:
+	func create_events(parameters: Dictionary, source: CardData, _game: Game) -> Array[GameEventScript]:
+		return [
+			GameEventScript.new(EffectType.Type.ADD_GOLD, parameters, source),
+			GameEventScript.new(EffectType.Type.ADD_GOLD, parameters, source)
+		]
+
+func _run_cancellation_effect(effect: Effect, parameters: Dictionary, results: Array[OperationResult]) -> void:
+	results.append(await effect.resolve(parameters, null, game))
+
+func test_shutdown_stops_suspended_event_creation_and_fallback() -> bool:
+	var before: int = game.game_data.player_gold.value
+	var effect := _SuspendedCancellationEffect.new()
+	var results: Array[OperationResult] = []
+	_run_cancellation_effect(effect, {
+		"Amount": 7, "eventOwner": Effect.GameEventScript.Owner.PLAYER,
+		"alternativeResolve_effect_type": "AddGold",
+		"alternativeResolve_parameters": {"Amount": 9}
+	}, results)
+	game.interactions.shutdown()
+	effect.resume_creation.emit()
+	if not assert_test_equal(results.size(), 1, "Suspended resolution must unwind when it resumes"):
+		return false
+	if not assert_test_equal(results[0].status, OperationResult.Status.CANCELLED, "Shutdown must have a distinct cancellation result"):
+		return false
+	if not assert_test_true(results[0].events.is_empty(), "Cancelled event construction must not resolve events"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before, "Neither resumed events nor fallback effects may mutate state")
+
+func test_shutdown_stops_remaining_events_and_queued_continuation() -> bool:
+	var before: int = game.game_data.player_gold.value
+	game.game_data.player_gold.value_changed.connect(
+		func(_new: int, _old: int) -> void: game.interactions.shutdown(), CONNECT_ONE_SHOT)
+	var result: OperationResult = await _CancellationEventPair.new().resolve({
+		"Amount": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER,
+		"subAbility_mode": "when_success", "subAbility_effect_type": "AddGold",
+		"subAbility_parameters": {"Amount": 9}
+	}, null, game)
+	if not assert_test_equal(result.status, OperationResult.Status.CANCELLED, "Cancellation during an event must propagate to its instruction"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, before + 1, "Already applied work stays, but later events cannot execute"):
+		return false
+	if not assert_test_false(game.trigger_queue.has_resolvables(), "Cancelled instructions cannot schedule a continuation"):
+		return false
+	return assert_test_equal(game.event_batch_depth, 0, "Cancelled events must unwind batch depth")
+
+func test_shutdown_blocks_pending_continuations_and_direct_events() -> bool:
+	var before: int = game.game_data.player_gold.value
+	game.effect_resolution_depth += 1
+	await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+		"Amount": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER,
+		"subAbility_mode": "when_success", "subAbility_effect_type": "AddGold",
+		"subAbility_parameters": {"Amount": 9}
+	}, null, game)
+	game.effect_resolution_depth -= 1
+	if not assert_test_true(game.trigger_queue.has_resolvables(), "Test must begin with a queued continuation"):
+		return false
+	game.interactions.shutdown()
+	await game.resolve_queue()
+	var event := Effect.GameEventScript.new(EffectType.Type.ADD_GOLD, {
+		"Amount": 11, "eventOwner": Effect.GameEventScript.Owner.PLAYER
+	}, null)
+	await game.event_resolver.resolve(event, game)
+	if not assert_test_equal(event.result.status, OperationResult.Status.CANCELLED, "Direct event entry points must reject shutdown work"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before + 1, "Shutdown blocks queued and newly requested gameplay work")
+
+func test_shutdown_during_queued_continuation_cancels_outer_effect() -> bool:
+	var before: int = game.game_data.player_gold.value
+	game.game_data.player_gold.value_changed.connect(
+		func(new_value: int, _old: int) -> void:
+			if new_value == before + 3:
+				game.interactions.shutdown())
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+		"Amount": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER,
+		"subAbility_mode": "when_success", "subAbility_effect_type": "AddGold",
+		"subAbility_parameters": {"Amount": 2}
+	}, null, game)
+	if not assert_test_equal(result.status, OperationResult.Status.CANCELLED, "Shutdown during queue resolution must cancel the outer effect"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, before + 3, "Cancellation must preserve already applied mutations"):
+		return false
+	if not assert_test_equal(game.effect_resolution_depth, 0, "Cancelled queue resolution must unwind effect depth"):
+		return false
+	if not assert_test_equal(game.event_batch_depth, 0, "Cancelled queue resolution must unwind event depth"):
+		return false
+	return assert_test_false(game.is_resolving_triggers, "Cancelled queue resolution must release the queue guard")
+
+func _resolve_effect_in_session(_session: InteractionCoordinator.Session, effect: _SuspendedCancellationEffect, results: Array[OperationResult]) -> void:
+	_run_cancellation_effect(effect, {
+		"Amount": 7, "eventOwner": Effect.GameEventScript.Owner.PLAYER
+	}, results)
+	await effect.resume_creation
+
+func _run_cancellable_resolution(effect: _SuspendedCancellationEffect, results: Array[OperationResult]) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_resolve_effect_in_session.bind(effect, results))
+
+func test_cancelled_session_cannot_resume_effects_after_unlocking() -> bool:
+	var before: int = game.game_data.player_gold.value
+	var effect := _SuspendedCancellationEffect.new()
+	var results: Array[OperationResult] = []
+	_run_cancellable_resolution(effect, results)
+	var context := ResolutionContext.new()
+	context.bind_interaction(game.interactions)
+	var snapshot: ResolutionContext = context.snapshot()
+	game.interactions.cancel_current()
+	if not assert_test_true(snapshot.is_cancelled(), "Snapshots must retain cancellation after their session is removed"):
+		return false
+	var fresh: OperationResult = await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+		"Amount": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER
+	}, null, game)
+	effect.resume_creation.emit()
+	if not assert_test_true(fresh.success, "Cancelling one session must not stop unrelated new operations"):
+		return false
+	if not assert_test_equal(results[0].status, OperationResult.Status.CANCELLED, "Old suspended work cannot adopt a newly available interaction scope"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before + 1, "Only the fresh operation may mutate state")
+
+func _complete_managed_interaction(session: InteractionCoordinator.Session, coordinator: InteractionCoordinator, cleanup_observations: Array[bool]) -> bool:
+	session.add_cleanup(func() -> void: cleanup_observations.append(coordinator.is_busy()))
+	return false
+
+func test_managed_interaction_early_return_cleans_before_unlocking() -> bool:
+	var coordinator := InteractionCoordinator.new()
+	var observations: Array[bool] = []
+	var result: Variant = await coordinator.run(InteractionCoordinator.Kind.CAST,
+		_complete_managed_interaction.bind(coordinator, observations))
+	if not assert_test_equal(result, false, "Managed runner preserves an operation's early failure"):
+		return false
+	if not assert_test_equal(observations, [true], "Cleanup must run while input is still restricted"):
+		return false
+	return assert_test_false(coordinator.is_busy(), "Early returns cannot leak a lock")
+
+func _hold_managed_interaction(session: InteractionCoordinator.Session, events: Array[String]) -> void:
+	session.add_cleanup(func() -> void: events.append("cleanup"))
+	await session.settled
+
+func _run_held_interaction(coordinator: InteractionCoordinator, events: Array[String], results: Array) -> void:
+	results.append(await coordinator.run(InteractionCoordinator.Kind.CAST, _hold_managed_interaction.bind(events)))
+
+func test_managed_interaction_rejects_concurrent_roots_and_closes_once() -> bool:
+	var coordinator := InteractionCoordinator.new()
+	var events: Array[String] = []
+	var results: Array = []
+	_run_held_interaction(coordinator, events, results)
+	var observations: Array[bool] = []
+	var rejected: Variant = await coordinator.run(InteractionCoordinator.Kind.ABILITY,
+		_complete_managed_interaction.bind(coordinator, observations))
+	if not assert_test_null(rejected, "Unrelated root interactions must be rejected"):
+		return false
+	if not assert_test_true(observations.is_empty(), "Rejected interactions must not execute side effects"):
+		return false
+	coordinator.shutdown()
+	coordinator.shutdown()
+	if not assert_test_equal(events, ["cleanup"], "Repeated close paths must execute cleanup exactly once"):
+		return false
+	if not assert_test_equal(results, [null], "Cancellation must release the managed caller"):
+		return false
+	return assert_test_false(coordinator.is_busy(), "Shutdown releases restrictions")
 
 func test_player_interface_reports_any_player_activation_result() -> bool:
 	var doom: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)

@@ -8,14 +8,16 @@ class_name PlayerControl
 var activeHand: CardHand
 @onready var mouse_intercept_plane: StaticBody3D = $"../Camera3D/mouseInterceptPlane"
 @onready var camera: Camera3D = $"../Camera3D"
+@onready var game_view: GameView = get_parent() as GameView
 
 signal tryMoveCard(card_data: CardData, target: Node3D)
 signal rightClick(target: Node3D)  # Can be Card or CardContainer
 signal leftClick(objectUnderMouse: Node3D)
 signal focus_battlefield(index: int)  # -1 = wide view, 0-2 = focus zone
-# Removed drag signals - now handled directly by CardAnimator
+# Drag animations are authorized through GameView.
 
 const HAND_ZONE_CUTTOFF = 600
+const DRAG_THRESHOLD: float = 8.0
 
 # Dragging offset constant
 const DRAG_OFFSET_X = 150  # Pixels to offset dragged card to the right
@@ -62,6 +64,23 @@ func clearTargetHighlight():
 
 var dragged_card: Card = null
 var mouseDownButtonPos: Vector2 = Vector2.INF
+var _pressed_target: Node3D = null
+var _pressed_movable_card: Card = null
+
+func _begin_press(target: Node3D, pointer_position: Vector2) -> void:
+	mouseDownButtonPos = pointer_position
+	_pressed_target = target
+	_pressed_movable_card = target as Card if target is Card and game_view.can_start_player_card_movement(target) else null
+
+func _try_start_drag(pointer_position: Vector2) -> void:
+	if dragged_card or mouseDownButtonPos == Vector2.INF:
+		return
+	if pointer_position.distance_to(mouseDownButtonPos) < DRAG_THRESHOLD:
+		return
+	if is_instance_valid(_pressed_movable_card) and game_view.try_start_player_card_drag(_pressed_movable_card):
+		dragged_card = _pressed_movable_card
+	_pressed_movable_card = null
+
 func _unhandled_input(event):
 	# Battlefield focus shortcuts
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -75,10 +94,11 @@ func _unhandled_input(event):
 	if event is InputEventMouseButton && event.button_index == MOUSE_BUTTON_LEFT:
 		""" CLICK """
 		if event.pressed:
-			mouseDownButtonPos = event.position
+			var target: Node3D = cardInHandUnderMouse if isMousePointerInHandZone() and is_instance_valid(cardInHandUnderMouse) else getObjectUnderMouse()
+			_begin_press(target, event.position)
 		else: 
 			# Mouse released
-			if dragged_card:
+			if is_instance_valid(dragged_card):
 				# Check if card was dropped on a valid target
 				var is_outside_hand = !isMousePointerInHandZone()
 				var drop_target = null
@@ -86,21 +106,25 @@ func _unhandled_input(event):
 					drop_target = getObjectUnderMouse(Node3D) 
 				
 				# End drag with target information
-				dragged_card.getAnimator().end_drag(drop_target)
+				var can_move: bool = game_view.finish_player_card_drag(dragged_card)
 				
 				# Handle auto-casting
-				if drop_target:
+				if can_move and drop_target:
 					# Card was dropped on a specific target
 					tryMoveCard.emit(dragged_card.cardData, drop_target)
-				elif is_outside_hand:
+				elif can_move and is_outside_hand:
 					# Card was dragged outside hand without a specific target.
 					tryMoveCard.emit(dragged_card.cardData, null)
 				
 				# HighlightManager will be notified by CardAnimator signals
 				dragged_card = null
-			elif event.position == mouseDownButtonPos:
-				leftClick.emit(getObjectUnderMouse())
+			elif mouseDownButtonPos != Vector2.INF and event.position.distance_to(mouseDownButtonPos) < DRAG_THRESHOLD \
+					and is_instance_valid(_pressed_target):
+				leftClick.emit(_pressed_target)
 			mouseDownButtonPos = Vector2.INF
+			dragged_card = null
+			_pressed_target = null
+			_pressed_movable_card = null
 			
 	""" RIGHT MOUSE BUTTON"""
 	if event is InputEventMouseButton && event.button_index == MOUSE_BUTTON_RIGHT:
@@ -121,23 +145,17 @@ func _unhandled_input(event):
 			
 			rightClick.emit(target)
 	if event is InputEventMouseMotion:
-		if !dragged_card && mouseDownButtonPos != Vector2.INF:
-			if isMousePointerInHandZone():
-				dragged_card = cardInHandUnderMouse
-			else:
-				dragged_card = getObjectUnderMouse(Card)
-			if dragged_card:
-				# Start drag directly on the card
-				dragged_card.getAnimator().start_drag()
-				# HighlightManager will be notified by CardAnimator signals
-		if dragged_card:
+		_try_start_drag(event.position)
+		if is_instance_valid(dragged_card):
 			# Update drag position directly on the card
 			var is_outside_hand = !isMousePointerInHandZone()
 			var target_pos = getMousePosition3D()
 			
 			# Skip update if position is invalid
 			if target_pos != Vector3.ZERO:
-				dragged_card.getAnimator().update_drag_position(target_pos, is_outside_hand)
+				if not game_view.update_player_card_drag(dragged_card, target_pos, is_outside_hand):
+					dragged_card = null
+					mouseDownButtonPos = Vector2.INF
 			# HighlightManager will be notified by CardAnimator signals
 		
 		# Only handle hover effects when NOT dragging
@@ -151,7 +169,7 @@ func _unhandled_input(event):
 			for card: Card in cards:
 				var card_screen_pos = camera.unproject_position(card.global_transform.origin)
 				var dist = mouse_pos.distance_to(card_screen_pos)
-				if dist < hover_range && dist < closest_dist:
+				if dist < hover_range && dist < closest_dist and game_view.can_start_player_card_movement(card):
 					closest_dist = dist
 					closest_card = card
 			
@@ -159,18 +177,18 @@ func _unhandled_input(event):
 			if closest_card != cardInHandUnderMouse:
 				# Clear previous hover if exists
 				if cardInHandUnderMouse:
-					cardInHandUnderMouse.getAnimator().go_to_rest()
+					game_view.set_player_card_hover(cardInHandUnderMouse, false)
 				
 				# Set new hover card
 				cardInHandUnderMouse = closest_card
 				
 				# Apply lift effect to new hover card
 				if cardInHandUnderMouse:
-					cardInHandUnderMouse.getAnimator().lift_and_scale()
+					game_view.set_player_card_hover(cardInHandUnderMouse, true)
 		else:
 			# Mouse left hand zone - clear any hover with immediate priority
 			if cardInHandUnderMouse:
-				cardInHandUnderMouse.getAnimator().go_to_rest()
+				game_view.set_player_card_hover(cardInHandUnderMouse, false)
 				cardInHandUnderMouse = null		# Update highlights based on current mouse position
 		updateHighlights()
 			

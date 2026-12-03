@@ -13,16 +13,6 @@ func _ready():
 			onCardEnteredOrLeft.emit()
 	)
 	
-func setCard(c: Card):
-	if getCard() != null:
-		print("Cannot assign %s to %s, already full"%[c.name, name])
-		return
-	if !c.cardData:
-		print("Cannot assign %s to %s, cardData not set"%[c.name, name])
-		return
-	# Use local position since card will be reparented to this zone
-	c.getAnimator().move_to_position(Vector3(0, 0.2, 0), 0.4, self)
-
 func getCard() -> Card:
 	# Method 1: Try find_children with different parameters
 	var cards = find_children("*", "Card", true, false)

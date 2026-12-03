@@ -56,6 +56,7 @@ class CardPlaySelections:
 var current_selection: RefCounted = null  # PlayerSelection
 var game_reference: Node = null
 var casting_card: CardData = null  # Track the card being cast
+var _interaction: InteractionCoordinator.Session
 
 # References to shared UI buttons
 var main_action_button: Button = null
@@ -90,10 +91,9 @@ func setup_buttons(main_btn: Button, secondary_btn: Button, visualizer: CardCont
 		secondary_action_button.visible = false
 
 # Start a new card selection process and wait for completion
-func start_selection_and_wait(game_ref: Node):
-	var request = SelectionRequest.current
-	if not request:
-		push_error("start_selection_and_wait: SelectionRequest.current is null")
+func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session: InteractionCoordinator.Session):
+	if not game_ref.interactions.owns(session) or session.kind != InteractionCoordinator.Kind.SELECTION:
+		push_error("Selection requires an active managed selection session")
 		return null
 	print("Starting selection and waiting for completion...")
 	
@@ -101,6 +101,8 @@ func start_selection_and_wait(game_ref: Node):
 	if not request.preselected.is_empty():
 		print("Using pre-selected cards: ", request.preselected.size())
 		return request.preselected
+	_interaction = session
+	session.add_cleanup(_cleanup_interaction.bind(session))
 	
 	# Store casting card for potential cancellation
 	casting_card = request.casting_card
@@ -139,14 +141,19 @@ func start_selection_and_wait(game_ref: Node):
 				if card_node:
 					hm.set_card_highlight(card_node, HighlightManager.CardHighlightState.CASTABLE)
 	
-	# Update button UI for selection mode
-	_update_ui()
+	var completion: Array = []
+	var observer: Callable = func(value: Variant) -> void: completion.append(value)
+	selection_completed.connect(observer)
+	_update_ui(false)
+	if completion.is_empty():
+		selection_started.emit()
+	if completion.is_empty() and _should_auto_validate():
+		validate_selection()
 	
-	# Emit signal that selection has started
-	selection_started.emit()
-	
-	# Wait for either completion or cancellation
-	var result = await selection_completed
+	if completion.is_empty():
+		await selection_completed
+	selection_completed.disconnect(observer)
+	var result: Variant = completion[0]
 	
 	if result:
 		print("Selection completed with ", result.selected_cards.size(), " cards")
@@ -213,7 +220,7 @@ func handle_card_click(card_node: Card):
 			hm.set_card_highlight(card_node, state)
 		_update_ui()
 
-func _update_ui():
+func _update_ui(auto_validate: bool = true):
 	if not current_selection:
 		return
 	
@@ -247,7 +254,7 @@ func _update_ui():
 	selection_updated.emit(desc, current_selection.is_complete)
 	
 	# Auto-validate when selection is mandatory and full (optional selections require explicit confirmation)
-	if _should_auto_validate():
+	if auto_validate and _should_auto_validate():
 		validate_selection()
 
 func _should_auto_validate() -> bool:
@@ -262,15 +269,24 @@ func _should_auto_validate() -> bool:
 func validate_selection():
 	"""Public method for controller to validate selection"""
 	if current_selection and current_selection.is_complete:
-		var selection = current_selection
-		_end_selection()
-		selection_completed.emit(selection)
+		selection_completed.emit(current_selection)
 
 func cancel_selection():
 	"""Public method for controller to cancel selection"""
-	_end_selection()
-	selection_completed.emit(null)  # Unblock any coroutine awaiting selection_completed
+	if not current_selection or not is_instance_valid(game_reference):
+		return
+	# A player's decline is a normal result; teardown cancels the session itself.
+	selection_completed.emit(null)
 	selection_cancelled.emit()
+
+func _cleanup_interaction(session: InteractionCoordinator.Session) -> void:
+	if _interaction != session:
+		return
+	_interaction = null
+	_end_selection()
+	if session.cancelled:
+		selection_cancelled.emit()
+		selection_completed.emit(null)
 
 func _end_selection():
 	# Restore card states
@@ -295,9 +311,6 @@ func _end_selection():
 		secondary_action_button.text = original_secondary_button_text
 	
 	# Clear selection state
-	if casting_card:
-		pass
-	
 	current_selection = null
 	game_reference = null
 	casting_card = null

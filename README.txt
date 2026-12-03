@@ -6,12 +6,18 @@ Automated game tests:
   with both suites it runs in each suite containing that name, and fails if
   neither contains it. For example:
   python3 Test/run_tests.py --suite view --test test_animation_completion
+  Use --match '*shutdown*' to run a group of tests. Repeat --match to select
+  multiple groups (their union); quote patterns to prevent shell expansion.
   Controller tests skip view updates but still load the game scene and assets.
   View tests use animations even though Godot runs with the headless display.
-- Each test runs in its own Godot process with isolated user data and a
-  30-second timeout. Up to four tests run concurrently; use --jobs 1 for serial
-  execution or --jobs N to set concurrency. Set --timeout SECONDS to change
-  the timeout; use --verbose or --log-dir PATH for full logs.
+- Tests run in batches of eight per Godot process with isolated user data,
+  a fresh game and test manager per scenario, and a 30-second process timeout.
+  Pure coordinator tests skip game creation. Use --batch-size 1 for full
+  process-per-test isolation, or --batch-size N to change the batch size.
+  Up to four batches run concurrently; use --jobs 1 for serial execution or
+  --jobs N to set concurrency. Set --timeout SECONDS to change the per-process
+  timeout (including all tests in a batch); a crashed or timed-out batch fails
+  all its tests. Use --verbose or --log-dir PATH for full logs.
   GODOT_BIN can supply the executable instead of --godot.
 - The command exits nonzero for assertion failures, timeouts, missing results,
   or any Godot ERROR/SCRIPT ERROR, including startup and shutdown errors.

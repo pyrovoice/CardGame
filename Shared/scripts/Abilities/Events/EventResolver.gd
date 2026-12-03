@@ -67,6 +67,12 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 		push_error("EventResolver: an event can only be resolved once")
 		return []
 	event.resolution_started = true
+	var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters)
+	context.bind_interaction(game_context.interactions)
+	event.parameters["ResolutionContext"] = context
+	if context.is_cancelled():
+		event.result = OperationResult.new(OperationResult.Status.CANCELLED)
+		return []
 	if not supports_event(event.event_type):
 		push_error("EventResolver: no rule registered for " + EffectType.type_to_string(event.event_type))
 		event.result = OperationResult.new(OperationResult.Status.FAILED)
@@ -83,13 +89,22 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 		var prepared_cards: Array[CardData] = await resolve(prepared, game_context, applied_replacements)
 		event.result = prepared.result
 		game_context.event_batch_depth -= 1
+		if context.is_cancelled():
+			event.result.status = OperationResult.Status.CANCELLED
+			return prepared_cards
 		game_context.request_state_based_actions()
 		await game_context.resolve_queue()
+		if context.is_cancelled():
+			event.result.status = OperationResult.Status.CANCELLED
 		return prepared_cards
 	var lineage: Array = applied_replacements.duplicate()
 	var cards: Array[CardData] = []
 	var replaced: bool = false
 	while true:
+		if context.is_cancelled():
+			event.result = OperationResult.new(OperationResult.Status.CANCELLED)
+			game_context.event_batch_depth -= 1
+			return []
 		var matching: ReplacementEffect = null
 		for replacement: ReplacementEffect in ReplacementEffectRegistry._replacement_effects.duplicate():
 			if replacement not in lineage and replacement.applies_to(event.event_type, event.parameters, game_context):
@@ -134,8 +149,13 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 		records.append(record)
 		event.result = OperationResult.new(OperationResult.Status.COMPLETED if rule.application_succeeded else rule.failure_status, records, cards)
 	game_context.event_batch_depth -= 1
+	if context.is_cancelled():
+		event.result.status = OperationResult.Status.CANCELLED
+		return cards
 	game_context.request_state_based_actions()
 	await game_context.resolve_queue()
+	if context.is_cancelled():
+		event.result.status = OperationResult.Status.CANCELLED
 	return cards
 
 func resolve_replacement_chain(event: GameEventScript, data: Dictionary, replaced_card: CardData, lineage: Array, game_context: Game) -> OperationResult:

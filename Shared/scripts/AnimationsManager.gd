@@ -1,9 +1,7 @@
 extends Node
 
 ## AnimationsManager - Centralized non-card animation system
-## Card animations use CardAnimator directly: card.getAnimator().method_name()
-
-const DRAW_POS = Vector3(0, 2, 1)
+## Card presentation is orchestrated by GameView and executed by CardAnimator.
 
 func show_floating_text(scene_node: Node3D, text_position: Vector3, text: String, color: Color) -> Tween:
 	"""Show floating text animation at the specified position"""
@@ -33,48 +31,3 @@ func show_floating_text(scene_node: Node3D, text_position: Vector3, text: String
 	
 	tween.finished.connect(floating_label.queue_free)
 	return tween
-
-func animate_card_to_card_selection_position(card: Card):
-	"""Smoothly animate a card to the right and allow player to choose cards"""
-	if not card:
-		return
-	print("MoveSelect: " + card.name)
-	
-	var casting_position = Vector3(3.1, 1.4, 1)
-	var animator = card.getAnimator()
-	if animator:
-		animator.move_to_position(casting_position, 0.3)
-
-func animateDraw(card: Card, from: Vector3, isTurnedOVer, cardsDrawnAtOnce: Array[Card]):
-	"""Complex draw animation sequence for multiple cards"""
-	card.card_representation.global_position = from
-	if isTurnedOVer:
-		turn_over(card)
-	
-	var spacing = 0.5
-	var offset = Vector3(-(spacing * (cardsDrawnAtOnce.size() - 1)) / 2 + spacing * cardsDrawnAtOnce.find(card), 0, 0)
-	
-	# Create a custom tween for this complex animation sequence
-	var tween = card.create_tween()
-	tween.set_ease(Tween.EASE_OUT)
-	tween.set_trans(Tween.TRANS_CUBIC)
-	tween.tween_property(card.card_representation, "global_position", DRAW_POS + offset, 0.6)
-	tween.tween_interval(0.3)
-	
-	var animator = card.getAnimator()
-	if animator:
-		tween.tween_callback(func(): animator.make_small())
-	
-	tween.tween_property(card.card_representation, "position", Vector3(0, 0, 0), 0.3)
-	return tween
-	
-func turn_over(card: Card, delay = 0.15):
-	"""Animate card flip-over effect with rotation and state change"""
-	var t = card.create_tween()
-	t.tween_interval(delay)
-	t.tween_property(card.card_representation, "rotation", Vector3(0, 0, deg_to_rad(90)), 0.15)
-	t.finished.connect(func():
-		card.setFlip(true)
-		card.card_representation.rotation.z = deg_to_rad(-90)
-		card.create_tween().tween_property(card.card_representation, "rotation", Vector3(0, 0, 0), 0.15)
-	)

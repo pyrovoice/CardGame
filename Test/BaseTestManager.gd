@@ -140,6 +140,9 @@ func _discover_test_methods() -> Array[String]:
 	
 	return test_methods
 
+func requires_game(_test_method: String) -> bool:
+	return true
+
 func _run_single_test(test_method: String, headless: bool = false) -> Dictionary:
 	"""Run a single test and capture its result
 	
@@ -166,10 +169,11 @@ func _run_single_test(test_method: String, headless: bool = false) -> Dictionary
 	if test_runner:
 		# Destroy any existing game instance
 		await test_runner.cleanup_game()
-		# Create a brand new game instance
-		game = await test_runner.ensure_game_loaded()
-		game.game_view.headless = headless
-		await test_runner.get_tree().process_frame
+		game = null
+		if requires_game(test_method):
+			game = await test_runner.ensure_game_loaded()
+			game.game_view.headless = headless
+			await test_runner.get_tree().process_frame
 	
 	var card_loader_state := _install_test_card_fixtures()
 
@@ -424,7 +428,7 @@ func waitForSelectionStart(max_frames: int = 10) -> bool:
 	return false
 
 func waitForCastGuardCleared(max_frames: int = 10) -> bool:
-	"""Wait for current_casting_card to be null (coroutine-owned cleanup after cancel)"""
+	"""Wait until the managed cast session has finished its cleanup."""
 	for i in range(max_frames):
 		if game.current_casting_card == null:
 			return true

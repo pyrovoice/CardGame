@@ -8,6 +8,15 @@ var previous_result: OperationResult = OperationResult.new()
 var lineage: Array[ReplacementEffect] = []
 var event_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED
 var owner_role: String = ""
+# Shared by snapshots so suspended and queued work observes the same cancellation.
+var cancellation: InteractionCoordinator.CancellationScope
+
+func bind_interaction(coordinator: InteractionCoordinator) -> void:
+	if cancellation == null:
+		cancellation = coordinator.cancellation_scope()
+
+func is_cancelled() -> bool:
+	return cancellation != null and cancellation.is_cancelled()
 
 func snapshot() -> ResolutionContext:
 	var copy: ResolutionContext = ResolutionContext.new()
@@ -16,6 +25,7 @@ func snapshot() -> ResolutionContext:
 	copy.lineage = lineage.duplicate()
 	copy.event_owner = event_owner
 	copy.owner_role = owner_role
+	copy.cancellation = cancellation
 	return copy
 
 static func from_parameters(parameters: Dictionary) -> ResolutionContext:

@@ -2,6 +2,8 @@
 extends Node3D
 class_name CombatZone
 
+signal card_placement_requested(card: Card, grid: GridContainer3D)
+
 @onready var opponent_total_strength: Label3D = $OpponentTotalStrength
 @onready var ally_total_strength: Label3D = $AllyTotalStrength
 @onready var location_fill_opponent: LocationFill = $LocationFillOpponent
@@ -139,19 +141,10 @@ func _place_in_grid(card: Card, target_container: GridContainer3D) -> void:
 		push_error("CombatZone._place_in_grid: Target container is invalid")
 		return
 
-	# Reparent without triggering auto-reorganize (child_entered_tree not connected)
-	# false = don't preserve global transform, so no compensating local scale is baked in.
-	# Cards inherit the zone's scale naturally (Option A sizing).
-	if card.get_parent():
-		card.reparent(target_container, false)
-	else:
-		target_container.add_child(card)
-	
-	# Reorganize explicitly: sets all card positions without moving representations
-	target_container.reorganize()
+	card_placement_requested.emit(card, target_container)
 
 func set_card(card: Card, _target_position: int = -1) -> void:
-	"""Add a card to the active combat grid (fighting side). Cards are automatically arranged by GridContainer3D"""
+	"""Request placement in the active combat grid; GameView applies the layout."""
 	if not card or not is_instance_valid(card) or not card.cardData or not is_instance_valid(card.cardData):
 		push_error("CombatZone.set_card: card has no valid cardData")
 		return

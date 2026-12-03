@@ -1,7 +1,7 @@
 extends RefCounted
 class_name OperationResult
 
-enum Status { COMPLETED, REPLACED, PREVENTED, DECLINED, FAILED }
+enum Status { COMPLETED, REPLACED, PREVENTED, DECLINED, FAILED, CANCELLED }
 
 var status: Status
 var events: Array = []

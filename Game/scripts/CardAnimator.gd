@@ -3,7 +3,9 @@ class_name CardAnimator
 
 var card: Card
 var current_tween: Tween
+var current_animation: Playback
 var size_tween: Tween
+var _flip_tween: Tween
 var current_state: AnimationState = AnimationState.IDLE
 var current_animation_priority: int = -1
 var _current_animation_name: String = ""
@@ -17,6 +19,24 @@ signal drag_position_changed(card: Card, is_outside_hand: bool)
 signal drag_ended(card: Card)
 
 enum AnimationState { IDLE, ANIMATING, PLAYER_CONTROLLED }
+enum Priority { HOVER, LAYOUT, GAMEPLAY }
+
+class Playback extends RefCounted:
+	enum Status { RUNNING, COMPLETED, CANCELLED, REJECTED }
+	signal settled
+	var status: Status = Status.RUNNING
+	var tween: Tween
+
+	func finish(result: Status) -> void:
+		if status != Status.RUNNING:
+			return
+		status = result
+		settled.emit()
+
+	func wait() -> bool:
+		if status == Status.RUNNING:
+			await settled
+		return status == Status.COMPLETED
 
 static var ANIMATION_SPEED: float = 1.0
 
@@ -25,97 +45,128 @@ func _ready():
 	name = "CardAnimator"
 	set_process(false)
 
-func get_tween(is_blocking: bool = true, priority: int = 1, animation_name: String = "") -> Tween:
-	if is_blocking and current_tween and current_tween.is_valid():
-		if priority < current_animation_priority:
-			return null
-		current_tween.kill()
-
-	var tween = create_tween()
+func _start_animation(priority: Priority, animation_name: String) -> Playback:
+	var animation := Playback.new()
+	if (current_state == AnimationState.PLAYER_CONTROLLED and priority < Priority.GAMEPLAY) or (
+		current_animation and current_animation.status == Playback.Status.RUNNING and priority < current_animation_priority
+	):
+		animation.finish(Playback.Status.REJECTED)
+		return animation
+	if current_state == AnimationState.PLAYER_CONTROLLED:
+		end_drag(false)
+	var previous: Playback = current_animation
+	if previous:
+		_stop_animation(previous)
+	var tween: Tween = create_tween()
 	tween.set_speed_scale(ANIMATION_SPEED)
+	animation.tween = tween
+	current_animation = animation
+	current_tween = tween
+	current_animation_priority = priority
+	_current_animation_name = animation_name
+	current_state = AnimationState.ANIMATING
+	tween.finished.connect(_complete_animation.bind(animation))
+	# Resume cancelled waiters only after the replacement is registered and configured.
+	if previous:
+		previous.call_deferred("finish", Playback.Status.CANCELLED)
+	return animation
 
-	if is_blocking:
-		current_tween = tween
-		current_animation_priority = priority
-		_current_animation_name = animation_name
-		tween.finished.connect(func():
-			current_tween = null
-			current_animation_priority = -1
-			_current_animation_name = ""
-		)
-	return tween
+func _stop_animation(animation: Playback) -> void:
+	if animation.tween and animation.tween.is_valid():
+		animation.tween.kill()
+	if _flip_tween and _flip_tween.is_valid():
+		_flip_tween.kill()
+		if is_instance_valid(card) and is_instance_valid(card.card_representation):
+			card.card_representation.rotation_degrees.z = 0
+
+func _complete_animation(animation: Playback) -> void:
+	if current_animation == animation:
+		current_animation = null
+		current_tween = null
+		current_animation_priority = -1
+		_current_animation_name = ""
+		current_state = AnimationState.IDLE
+	animation.finish(Playback.Status.COMPLETED)
+
+func cancel_animation() -> void:
+	var animation: Playback = current_animation
+	if not animation:
+		return
+	_stop_animation(animation)
+	current_animation = null
+	current_tween = null
+	current_animation_priority = -1
+	_current_animation_name = ""
+	current_state = AnimationState.IDLE
+	animation.finish(Playback.Status.CANCELLED)
+
+func _exit_tree() -> void:
+	_cancel_if_detached.call_deferred()
+
+func _cancel_if_detached() -> void:
+	# Reparenting temporarily exits the tree but must not cancel the movement being configured.
+	if not is_inside_tree():
+		cancel_animation()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		cancel_animation()
 
 func _process(delta):
 	if current_state == AnimationState.PLAYER_CONTROLLED and target_drag_location != Vector3.ZERO:
 		var current_pos = card.card_representation.global_position
-		card.card_representation.global_position = current_pos.lerp(target_drag_location, drag_lerp_speed * delta)
+		card.card_representation.global_position = current_pos.lerp(target_drag_location, 1.0 - exp(-drag_lerp_speed * delta))
 
 # Shared helper used by move_to_position and cast_position
-func _move_to_position(tween: Tween, target_pos: Vector3, duration: float, new_parent: Node3D = null) -> Tween:
-	if new_parent:
-		GameUtility.reparentCardWithoutMovingRepresentation(card, new_parent, target_pos)
-	else:
-		card.setPositionWithoutMovingRepresentation(target_pos, false)
+func _move_to_position(animation: Playback, target_pos: Vector3, duration: float) -> Playback:
+	var tween: Tween = animation.tween
+	card.setPositionWithoutMovingRepresentation(target_pos, false)
 	card.rotation_degrees = Vector3(0, 0, 0)
 	card.card_representation.rotation_degrees = Vector3(0, 0, 0)
 	tween.set_ease(Tween.EASE_IN_OUT)
 	tween.set_trans(Tween.TRANS_CUBIC)
 	tween.tween_property(card.card_representation, "position", Vector3(0, 0, 0), duration)
-	return tween
+	return animation
 
-func move_to_position(target_pos: Vector3, duration: float = 0.2, new_parent: Node3D = null) -> Tween:
-	var tween = get_tween(true, 2, "move_to_position")
-	if tween:
-		return _move_to_position(tween, target_pos, duration, new_parent)
-	return null
+func move_to_position(target_pos: Vector3, duration: float = 0.2) -> Playback:
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "move_to_position")
+	if animation.tween:
+		return _move_to_position(animation, target_pos, duration)
+	return animation
 
-func cast_position(should_turn_over: bool = false) -> Tween:
-	make_big()
-	if should_turn_over:
-		_perform_flip_animation()
-	var tween = get_tween(true, 2, "cast_position")
-	if tween:
-		return _move_to_position(tween, Vector3(2.5, 1.4, 1), 0.6)
-	return null
+func cast_position(target_position: Vector3, should_turn_over: bool = false) -> Playback:
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "cast_position")
+	if animation.tween:
+		make_big()
+		_move_to_position(animation, target_position, 0.6)
+		if should_turn_over:
+			_perform_flip_animation()
+	return animation
 
-func play_to_combat(combat_spot: Node3D, callback: Callable = Callable()) -> Tween:
-	var tween = get_tween(true, 2, "play_to_combat")
-	if tween:
-		if callback:
-			tween.finished.connect(callback)
-		tween.tween_property(card.card_representation, "global_position", combat_spot.global_position + Vector3(0, 0.1, 0), 1.2)
-		tween.tween_callback(func(): make_small())
-	return tween
-
-func return_to_hand(hand_position: Vector3) -> Tween:
-	var tween = get_tween(true, 1, "return_to_hand")
-	if tween:
-		tween.tween_property(card.card_representation, "global_position", hand_position, 0.8)
-	return tween
-
-func slide_to_position(target_pos: Vector3, duration: float = 0.3) -> Tween:
-	var tween = get_tween(true, 1, "slide_to_position")
-	if tween:
+func slide_to_position(target_pos: Vector3, duration: float = 0.3) -> Playback:
+	var animation: Playback = _start_animation(Priority.LAYOUT, "slide_to_position")
+	if animation.tween:
+		var tween: Tween = animation.tween
 		tween.set_ease(Tween.EASE_OUT)
 		tween.set_trans(Tween.TRANS_CUBIC)
 		tween.tween_property(card, "position", target_pos, duration)
-	return tween
+	return animation
 
-func go_to_rest(duration: float = 0.15) -> Tween:
-	if current_state != AnimationState.IDLE:
-		return null
-	var tween = get_tween(true, 0, "go_to_rest")
-	if tween:
+func go_to_rest(duration: float = 0.15, priority: Priority = Priority.HOVER) -> Playback:
+	var animation: Playback = _start_animation(priority, "go_to_rest")
+	if animation.tween:
+		var tween: Tween = animation.tween
 		tween.set_ease(Tween.EASE_IN_OUT)
 		tween.set_trans(Tween.TRANS_CUBIC)
 		tween.tween_property(card.card_representation, "position", Vector3.ZERO, duration)
 		make_small()
-	return tween
+	return animation
 
-func animate_combat_strike(target_card: Card, callback: Callable = Callable()) -> Tween:
-	var tween = get_tween(true, 2, "animate_combat_strike")
-	if not tween:
-		return null
+func animate_combat_strike(target_card: Card, callback: Callable = Callable()) -> Playback:
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "animate_combat_strike")
+	if not animation.tween:
+		return animation
+	var tween: Tween = animation.tween
 	if callback:
 		tween.finished.connect(callback)
 	var original_position = card.global_position
@@ -128,23 +179,25 @@ func animate_combat_strike(target_card: Card, callback: Callable = Callable()) -
 	tween.set_ease(Tween.EASE_IN)
 	tween.set_trans(Tween.TRANS_QUART)
 	tween.tween_property(card, "global_position", original_position, 0.2)
-	return tween
+	return animation
 
-func lift_and_scale() -> Tween:
-	var tween = get_tween(true, 0, "lift_and_scale")
-	if tween:
+func lift_and_scale() -> Playback:
+	var animation: Playback = _start_animation(Priority.HOVER, "lift_and_scale")
+	if animation.tween:
+		var tween: Tween = animation.tween
 		var target_pos = card.card_representation.position
 		target_pos.z = -0.3
 		target_pos.y = 0.1
 		tween.tween_property(card.card_representation, "position", target_pos, 0.1)
 		if card.is_small:
 			make_big()
-	return tween
+	return animation
 
-func draw_card(from_position: Vector3, draw_position: Vector3, final_position: Vector3, delay: float = 0.0, flip_card: bool = false) -> Tween:
-	var tween = get_tween(true, 1, "draw_card")
-	if not tween:
-		return null
+func draw_card(from_position: Vector3, draw_position: Vector3, final_position: Vector3, delay: float = 0.0, flip_card: bool = false) -> Playback:
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "draw_card")
+	if not animation.tween:
+		return animation
+	var tween: Tween = animation.tween
 	card.card_representation.global_position = from_position
 	make_big()
 	if delay > 0:
@@ -160,10 +213,11 @@ func draw_card(from_position: Vector3, draw_position: Vector3, final_position: V
 	else:
 		tween.tween_callback(func(): make_small())
 		tween.tween_property(card.card_representation, "global_position", final_position, 0.3)
-	return tween
+	return animation
 
 func _perform_flip_animation():
-	var flip_tween = create_tween()
+	var flip_tween: Tween = create_tween()
+	_flip_tween = flip_tween
 	flip_tween.set_speed_scale(ANIMATION_SPEED)
 	flip_tween.set_ease(Tween.EASE_OUT_IN)
 	flip_tween.tween_property(card.card_representation, "rotation_degrees:z", -90, 0.2)
@@ -192,6 +246,7 @@ func _setup_size_tween() -> Tween:
 	if size_tween and size_tween.is_valid():
 		size_tween.kill()
 	size_tween = create_tween()
+	size_tween.set_speed_scale(ANIMATION_SPEED)
 	size_tween.set_parallel()
 	return size_tween
 
@@ -223,44 +278,26 @@ func make_big() -> Tween:
 
 # --- State / drag ---
 
-func can_go_to_rest() -> bool:
-	return current_state == AnimationState.IDLE
-
 func is_available_for_interaction() -> bool:
-	return current_state == AnimationState.IDLE
+	return current_state != AnimationState.PLAYER_CONTROLLED and current_animation_priority <= Priority.HOVER
 
 func is_being_dragged() -> bool:
-	return target_drag_location != Vector3.ZERO
-
-func start_player_control():
-	current_state = AnimationState.PLAYER_CONTROLLED
-
-func end_player_control():
-	if current_state == AnimationState.PLAYER_CONTROLLED:
-		current_state = AnimationState.IDLE
-		_check_for_rest_positioning()
-
-func _check_for_rest_positioning():
-	if current_state == AnimationState.IDLE and can_go_to_rest():
-		await get_tree().process_frame
-		if current_state == AnimationState.IDLE and card.card_representation.position.distance_to(Vector3.ZERO) > 0.1:
-			go_to_rest()
+	return current_state == AnimationState.PLAYER_CONTROLLED
 
 func start_drag():
-	if current_state != AnimationState.PLAYER_CONTROLLED:
-		if current_tween and current_tween.is_valid():
-			current_tween.kill()
-			current_tween = null
+	if is_available_for_interaction():
+		cancel_animation()
 		make_small()
+		is_outside_hand_zone = false
 		current_state = AnimationState.PLAYER_CONTROLLED
 		set_process(true)
 		drag_started.emit(card)
 
-func end_drag(target_destination = null):
+func end_drag(restore_position: bool = true) -> void:
 	target_drag_location = Vector3.ZERO
 	set_process(false)
 	current_state = AnimationState.IDLE
-	if not target_destination:
+	if restore_position:
 		go_to_rest()
 	drag_ended.emit(card)
 

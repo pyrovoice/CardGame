@@ -50,8 +50,11 @@ var _btn_stack: Array[Dictionary] = []
 var headless: bool = false
 var _pending_presentations: Array[Dictionary] = []
 var _presenting_events: bool = false
+var _pending_card_layouts: Dictionary[int, Node3D] = {}
 
 const CARD_SCENE = preload("res://Game/scenes/Card.tscn")
+const CASTING_POSITION := Vector3(2.5, 1.4, 1)
+const SELECTION_POSITION := Vector3(3.1, 1.4, 1)
 
 # Container visualizer instance (created on demand)
 var current_viewing_container: CardContainer = null
@@ -81,6 +84,105 @@ func setup(is_headless: bool = false) -> void:
 	# both the wide and focused layouts, so switching states never moves zones
 	# away from where they start in the scene.
 	_reference_zone_position = combat_zones[1].position
+	if Engine.is_editor_hint():
+		return
+	for zone: CombatZone in combat_zones:
+		if not zone.card_placement_requested.is_connected(_place_card_in_grid):
+			zone.card_placement_requested.connect(_place_card_in_grid)
+		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			var callback: Callable = _on_grid_layout_changed.bind(grid)
+			if not grid.layout_changed.is_connected(callback):
+				grid.layout_changed.connect(callback)
+	for hand: CardHand in [player_hand, extra_hand, commander_hand,
+			combat_zones[0].lieutenant_hand, combat_zones[1].lieutenant_hand, combat_zones[2].lieutenant_hand]:
+		var callback: Callable = _on_hand_layout_changed.bind(hand)
+		if not hand.layout_changed.is_connected(callback):
+			hand.layout_changed.connect(callback)
+
+func _place_card_in_grid(card: Card, grid: GridContainer3D) -> void:
+	var was_in_tree: bool = card.is_inside_tree()
+	var visual_start: Vector3 = card.card_representation.global_position if was_in_tree else Vector3.ZERO
+	if card.get_parent() != grid:
+		if card.get_parent():
+			card.reparent(grid, false)
+		else:
+			grid.add_child(card)
+	card.scale.x = card.cardData.get_combat_size()
+	card.position = grid.get_card_positions()[card]
+	if was_in_tree:
+		card.card_representation.global_position = visual_start
+	else:
+		card.card_representation.position = Vector3.ZERO
+	_refresh_grid_layout(grid, null, card)
+
+func _on_grid_layout_changed(exiting_node: Node, grid: GridContainer3D) -> void:
+	if exiting_node is Card:
+		exiting_node.scale.x = 1.0
+	_refresh_grid_layout(grid, exiting_node)
+
+func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, placed_card: Card = null) -> void:
+	if is_queued_for_deletion() or grid.is_queued_for_deletion() or not grid.is_inside_tree():
+		return
+	var positions: Dictionary[Card, Vector3] = grid.get_card_positions(exiting_node)
+	for card: Card in positions:
+		if card == placed_card or _defer_busy_card_layout(card, grid):
+			continue
+		var target: Vector3 = positions[card]
+		if card.position.is_equal_approx(target) and card.card_representation.position.is_zero_approx():
+			continue
+		var visual_start: Vector3 = card.card_representation.global_position
+		card.position = target
+		card.scale.x = card.cardData.get_combat_size()
+		card.card_representation.global_position = visual_start
+		card.getAnimator().go_to_rest()
+
+func _on_hand_layout_changed(exiting_node: Node, hand: CardHand) -> void:
+	_refresh_hand_layout(hand, [], exiting_node)
+
+func _refresh_hand_layout(hand: CardHand, added_cards: Array[Card] = [], exiting_node: Node = null) -> void:
+	if is_queued_for_deletion() or hand.is_queued_for_deletion() or not hand.is_inside_tree():
+		return
+	var positions: Dictionary[Card, Vector3] = hand.get_card_positions(exiting_node)
+	for card: Card in positions:
+		if _defer_busy_card_layout(card, hand):
+			continue
+		var target: Vector3 = positions[card]
+		if card in added_cards:
+			target.y = 0.0
+			target.z = 0.0
+			card.setPositionWithoutMovingRepresentation(target)
+			card.getAnimator().go_to_rest()
+		elif not card.position.is_equal_approx(target):
+			card.getAnimator().slide_to_position(target)
+
+func _defer_busy_card_layout(card: Card, container: Node3D) -> bool:
+	var animator: CardAnimator = card.getAnimator()
+	if not animator.is_being_dragged() and animator.current_animation_priority < CardAnimator.Priority.GAMEPLAY:
+		return false
+	var card_id: int = card.get_instance_id()
+	var already_pending: bool = _pending_card_layouts.has(card_id)
+	_pending_card_layouts[card_id] = container
+	if not already_pending:
+		var callback: Callable = _resume_card_layout.bind(card_id, weakref(card))
+		if animator.is_being_dragged():
+			animator.drag_ended.connect(_resume_dragged_card_layout.bind(card_id, weakref(card)), CONNECT_ONE_SHOT | CONNECT_DEFERRED)
+		else:
+			animator.current_animation.settled.connect(callback, CONNECT_ONE_SHOT | CONNECT_DEFERRED)
+	return true
+
+func _resume_dragged_card_layout(_card: Card, card_id: int, card_ref: WeakRef) -> void:
+	_resume_card_layout(card_id, card_ref)
+
+func _resume_card_layout(card_id: int, card_ref: WeakRef) -> void:
+	var container: Node3D = _pending_card_layouts.get(card_id)
+	_pending_card_layouts.erase(card_id)
+	var card: Card = card_ref.get_ref() as Card
+	if not is_instance_valid(card) or not is_instance_valid(container) or card.get_parent() != container:
+		return
+	if container is GridContainer3D:
+		_refresh_grid_layout(container)
+	elif container is CardHand:
+		_refresh_hand_layout(container)
 
 ## Create a Card view node for the given CardData
 func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN) -> Card:
@@ -120,7 +222,7 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 				if zone == GameZone.e.HAND_PLAYER and card_data:
 					card_data.is_facedown = false
 					card.updateDisplay()
-				zone_container.arrange_cards_fan(([card] as Array[Card]))
+				arrange_hand(zone_container, [card])
 		else:
 			game.add_child(card)
 		
@@ -197,12 +299,15 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 			combat_zone.place_in_camp(card)
 			card.card_representation.global_position = visual_start
 
-			var tween = card.getAnimator().go_to_rest(duration)
-			if tween:
-				await tween.finished
+			var tween = card.getAnimator().go_to_rest(duration, CardAnimator.Priority.GAMEPLAY)
+			await tween.wait()
 			return
 		else:
 			final_local_target = Vector3.ZERO
+			if target_node is CardHand:
+				var incoming_cards: Array[Card] = [card]
+				var positions: Dictionary[Card, Vector3] = target_node.get_card_positions(null, incoming_cards)
+				final_local_target = Vector3(positions[card].x, 0, 0)
 
 	if turn_face_up:
 		card.setFlip(true)
@@ -210,9 +315,15 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 	if make_small_before_move:
 		card.getAnimator().make_small()
 
-	var tween = card.getAnimator().move_to_position(final_local_target, duration, target_node)
-	if tween:
-		await tween.finished
+	var visual_start: Vector3 = card.card_representation.global_position
+	GameUtility.reparentCardWithoutMovingRepresentation(card, target_node, final_local_target)
+	card.scale = Vector3.ONE
+	card.card_representation.global_position = visual_start
+	var tween = card.getAnimator().move_to_position(final_local_target, duration)
+	if target_node is CardHand:
+		_refresh_hand_layout(target_node)
+	if not await tween.wait():
+		return
 	
 	# If moving to a container zone, destroy the temporary Card 3D object after animation
 	if _is_container_zone(target_zone) and is_instance_valid(card):
@@ -266,30 +377,6 @@ func _deck_zone_for_hand(hand_zone: GameZone.e) -> GameZone.e:
 		GameZone.e.HAND_COMBO: return GameZone.e.DECK_COMBO
 		_: return GameZone.e.DECK_OPPONENT
 
-## Animate card draw from deck to hand
-func animate_draw_card(card_data: CardData, deck_position: Vector3, hand_position: Vector3, delay: float = 0.0, should_flip: bool = true) -> void:
-	if headless:
-		return
-	
-	var card = card_data.get_card_object()
-	if not card:
-		push_error("GameView.animate_draw_card: No view exists for card")
-		return
-	
-	var draw_position = Vector3(0, 2, 1)
-	var animator = card.getAnimator()
-	
-	var tween = animator.draw_card(
-		deck_position,
-		draw_position,
-		hand_position,
-		delay,
-		should_flip
-	)
-	
-	if tween:
-		await tween.finished
-
 ## Animate card from deck to hand (complete flow)
 func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 	"""Complete deck-to-hand animation: creates card view, animates draw, arranges hand"""
@@ -330,11 +417,11 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 	GameUtility.reparentCardWithoutMovingRepresentation(card, dest_hand)
 	
 	# Wait for animation to complete
-	if tween:
-		await tween.finished
+	if not await tween.wait():
+		return
 	
 	# Arrange cards in hand
-	dest_hand.arrange_cards_fan([card])
+	arrange_hand(dest_hand, [card])
 
 ## Animate card entering battlefield
 func animate_card_to_battlefield(card_data: CardData, dest_zone: GameZone.e) -> void:
@@ -373,42 +460,12 @@ func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, target
 	card.card_representation.global_position = visual_start
 	
 	# Animate representation to slot with a visible duration
-	var tween = card.getAnimator().go_to_rest()
-	if tween:
-		await tween.finished
+	var tween = card.getAnimator().go_to_rest(0.15, CardAnimator.Priority.GAMEPLAY)
+	await tween.wait()
 
 ## Animate card back to base from combat
 func animate_card_to_base(card_data: CardData, targetZone: GameZone.e) -> void:
 	await move_card_to_zone(card_data, targetZone, 0.8, Vector3.INF, true, true)
-
-## Generic card movement animation
-func animate_card_move(card_data: CardData, target_position: Vector3, duration: float = 0.5) -> void:
-	if headless:
-		return
-	
-	var card = card_data.get_card_object()
-	if not card:
-		push_error("GameView.animate_card_move: No view exists for card")
-		return
-	
-	card.setFlip(true)
-	var tween = card.getAnimator().move_to_position(target_position, duration)
-	if tween:
-		await tween.finished
-
-## Move card view to appropriate zone container (reparent in scene tree)
-func move_card_view_to_zone(card_data: CardData, zone: GameZone.e) -> void:
-	var card = card_data.get_card_object()
-	if not card:
-		push_error("GameView.move_card_view_to_zone: No view exists for card")
-		return
-	
-	var zone_container = get_zone_container(zone)
-	if not zone_container:
-		return
-	
-	# Reparent without moving visual position
-	GameUtility.reparentCardWithoutMovingRepresentation(card, zone_container)
 
 ## Destroy a card view and clean up
 func destroy_card_view(card_data: CardData) -> void:
@@ -436,10 +493,10 @@ func channel_card_view(card_data: CardData) -> void:
 
 ## Update hand arrangement
 func arrange_hand(hand_zone: CardHand, cards: Array[Card] = []) -> void:
-	if cards.is_empty():
-		hand_zone.arrange_cards_fan()
-	else:
-		hand_zone.arrange_cards_fan(cards)
+	for card: Card in cards:
+		if card.get_parent() != hand_zone:
+			GameUtility.reparentWithoutMoving(card, hand_zone)
+	_refresh_hand_layout(hand_zone, cards)
 
 ## Setup UI connections and bindings
 func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable, on_secondary_action_callback: Callable, on_admin_callback: Callable) -> void:
@@ -586,12 +643,100 @@ func arrange_extra_deck_hand(castable_cards: Array[CardData]) -> void:
 	
 	arrange_hand(extra_hand)
 
-## Animate card to casting position
-func animate_casting_preparation(card: Card, is_facedown: bool) -> void:
+func is_card_available_for_player_interaction(card: Card) -> bool:
+	if not is_instance_valid(card):
+		return false
+	if headless:
+		return true
+	var animator: CardAnimator = card.getAnimator()
+	return is_instance_valid(animator) and animator.is_available_for_interaction()
+
+func can_start_player_card_movement(card: Card) -> bool:
+	return is_card_available_for_player_interaction(card) and (get_parent() as Game).can_player_move_card(card.cardData)
+
+func try_start_player_card_drag(card: Card) -> bool:
+	if not can_start_player_card_movement(card):
+		return false
+	card.getAnimator().start_drag()
+	var callback: Callable = _on_dragged_card_exiting.bind(card)
+	if not card.tree_exiting.is_connected(callback):
+		card.tree_exiting.connect(callback, CONNECT_ONE_SHOT)
+	return true
+
+func _on_dragged_card_exiting(card: Card) -> void:
+	if card.getAnimator().is_being_dragged():
+		card.getAnimator().end_drag(false)
+
+func update_player_card_drag(card: Card, target_position: Vector3, outside_hand: bool) -> bool:
+	if not is_instance_valid(card):
+		return false
+	if not card.getAnimator().is_being_dragged():
+		return false
+	if not (get_parent() as Game).can_player_move_card(card.cardData):
+		finish_player_card_drag(card)
+		return false
+	card.getAnimator().update_drag_position(target_position, outside_hand)
+	return true
+
+func finish_player_card_drag(card: Card) -> bool:
+	if not is_instance_valid(card):
+		return false
+	var allowed: bool = (get_parent() as Game).can_player_move_card(card.cardData)
+	var callback: Callable = _on_dragged_card_exiting.bind(card)
+	if card.tree_exiting.is_connected(callback):
+		card.tree_exiting.disconnect(callback)
+	if not card.getAnimator().is_being_dragged():
+		return false
+	card.getAnimator().end_drag()
+	return allowed
+
+func set_player_card_hover(card: Card, hovered: bool) -> void:
+	if not is_instance_valid(card):
+		return
+	if hovered:
+		if can_start_player_card_movement(card):
+			card.getAnimator().lift_and_scale()
+	else:
+		card.getAnimator().go_to_rest()
+
+func animate_card_selection_preparation(card: Card) -> bool:
+	if headless:
+		return true
+	return await card.getAnimator().move_to_position(SELECTION_POSITION, 0.3).wait()
+
+func register_selection_presentation_cleanup(session: InteractionCoordinator.Session, card: Card) -> void:
 	if headless:
 		return
+	session.add_cleanup(_restore_selection_presentation.bind(weakref(card), card.get_parent(), card.position, card.cardData.current_zone))
+
+func _restore_selection_presentation(card_ref: WeakRef, original_parent: Node, original_position: Vector3, original_zone: GameZone.e) -> void:
+	var card: Card = card_ref.get_ref() as Card
+	if not is_instance_valid(card) or not is_instance_valid(original_parent) \
+			or not card.is_inside_tree() or card.get_parent() != original_parent or card.cardData.current_zone != original_zone:
+		return
+	card.getAnimator().cancel_animation()
+	card.position = original_position
+	card.card_representation.position = Vector3.ZERO
+	if original_parent is GridContainer3D:
+		_refresh_grid_layout(original_parent)
+	elif original_parent is CardHand:
+		_refresh_hand_layout(original_parent)
+
+func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone: GameZone.e) -> void:
+	if not is_instance_valid(card) or not is_instance_valid(original_parent) \
+			or not card.is_inside_tree() or not original_parent.is_inside_tree() \
+			or card.get_parent() != get_parent() or card.cardData.current_zone != original_zone:
+		return
+	card.getAnimator().cancel_animation()
+	restore_cancelled_card(card, original_parent)
+
+## Animate card to casting position
+func animate_casting_preparation(card: Card, is_facedown: bool) -> bool:
+	if headless:
+		return true
 	
-	await card.getAnimator().cast_position(is_facedown).finished
+	GameUtility.reparentCardWithoutMovingRepresentation(card, get_parent())
+	return await card.getAnimator().cast_position(CASTING_POSITION, is_facedown).wait()
 
 ## Restore cancelled card to its original location
 func restore_cancelled_card(card: Card, original_parent: Node) -> void:
@@ -600,7 +745,7 @@ func restore_cancelled_card(card: Card, original_parent: Node) -> void:
 	
 	card.getAnimator().make_small()
 	if original_parent is CardHand:
-		original_parent.arrange_card_fan(card)
+		arrange_hand(original_parent, [card])
 
 ## Show floating text at a position
 func show_floating_text(position: Vector3, text: String, color: Color, game_node: Node) -> void:
@@ -617,10 +762,8 @@ func animate_combat_strike(attacker: Card, defender: Card) -> void:
 	var attacker_tween = attacker.getAnimator().animate_combat_strike(defender)
 	var defender_tween = defender.getAnimator().animate_combat_strike(attacker)
 	
-	if attacker_tween:
-		await attacker_tween.finished
-	if defender_tween:
-		await defender_tween.finished
+	await attacker_tween.wait()
+	await defender_tween.wait()
 
 func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
 	if headless:
@@ -697,7 +840,7 @@ func _present_deck_to_hand_events(records: Array) -> void:
 			if not groups.has(destination):
 				groups[destination] = []
 			groups[destination].append(data)
-	var tweens: Array[Tween] = []
+	var animations: Array[CardAnimator.Playback] = []
 	for destination: GameZone.e in groups:
 		var entries: Array[Dictionary] = []
 		var seen: Array[CardData] = []
@@ -712,16 +855,14 @@ func _present_deck_to_hand_events(records: Array) -> void:
 		if not hand:
 			push_error("GameView: unable to present deck-to-hand events for invalid zones")
 			continue
-		var tween: Tween = _start_draw_animations(entries, hand, destination == GameZone.e.HAND_PLAYER)
-		if tween:
-			tweens.append(tween)
-	for tween: Tween in tweens:
-		if tween.is_valid() and tween.is_running():
-			await tween.finished
+		animations.append_array(_start_draw_animations(entries, hand, destination == GameZone.e.HAND_PLAYER))
+	for animation: CardAnimator.Playback in animations:
+		await animation.wait()
 
-func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_player: bool) -> Tween:
+func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_player: bool) -> Array[CardAnimator.Playback]:
+	var animations: Array[CardAnimator.Playback] = []
 	if headless:
-		return null
+		return animations
 
 	var card_views: Array[Card] = []
 	var deck_positions: Array[Vector3] = []
@@ -745,7 +886,7 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 		if source_deck not in source_decks:
 			source_decks.append(source_deck)
 	
-	hand.arrange_cards_fan(card_views)
+	arrange_hand(hand, card_views)
 	
 	var final_positions: Array[Vector3] = []
 	for card in card_views:
@@ -755,7 +896,6 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 		source_deck.update_size()
 	
 	var draw_position_base = Vector3(0, 2, 1)
-	var last_tween: Tween = null
 	for i in range(card_views.size()):
 		var card_view = card_views[i]
 		var offset_x = (i - (card_views.size() - 1) / 2.0) * 0.6
@@ -768,10 +908,9 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 			i * 0.1,
 			is_player and card_view.cardData.is_facedown
 		)
-		if tween:
-			last_tween = tween
+		animations.append(tween)
 	
-	return last_tween
+	return animations
 
 ## Update extra deck outline visibility
 func update_extra_deck_outline(has_castable_cards: bool) -> void:

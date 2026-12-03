@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run controller and view test scenarios in isolated Godot processes."""
+"""Run controller and view scenarios with fresh games in batched Godot processes."""
 
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import tempfile
 
 PROJECT = Path(__file__).resolve().parent.parent
 PREFIX = "CARDGAME_TEST_RESULT:"
+TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
 EXPECTED_ERRORS = {
     ("controller", "test_replacement_filters_reject_unsupported_syntax"): Counter({
@@ -29,7 +31,8 @@ EXPECTED_ERRORS = {
 def run_godot(godot, suite, test_name, timeout):
     command = [
         godot, "--headless", "--path", str(PROJECT),
-        "--script", "res://Test/CliTestRunner.gd", "--", suite, test_name,
+        "--script", "res://Test/CliTestRunner.gd", "--", suite,
+        *([test_name] if isinstance(test_name, str) else test_name),
     ]
     try:
         with tempfile.TemporaryDirectory(prefix="cardgame-test-") as home:
@@ -82,24 +85,54 @@ def valid_test_result(record, test_name):
     )
 
 
+def run_test_batch(godot, suite, names, timeout):
+    if len(names) == 1:
+        return [run_godot(godot, suite, names[0], timeout)]
+    record, output, problem = run_godot(godot, suite, names, timeout)
+    if problem is None:
+        results = record.get("results")
+        if (not isinstance(results, list) or len(results) != len(names)
+                or not all(valid_test_result({"result": result}, name)
+                           for result, name in zip(results, names))):
+            problem = "Invalid or missing batch results"
+    sections = re.split(r"^" + TEST_START_PREFIX + r"([^\r\n]+)\r?\n",
+                        output, flags=re.MULTILINE)
+    if problem is None and sections[1::2] != names:
+        problem = "Invalid or missing batch output boundaries"
+    if problem:
+        return [(None, output if index == 0 else "", problem)
+                for index in range(len(names))]
+    outputs = sections[2::2]
+    outputs[0] = sections[0] + outputs[0]
+    return [({"suite": suite, "result": result}, log, None)
+            for result, log in zip(results, outputs)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"),
                         help="Godot executable (default: GODOT_BIN or godot on PATH)")
     parser.add_argument("--suite", choices=("controller", "view", "both"), default="controller",
                         help="Suite to run (default: controller)")
-    parser.add_argument("--test", help="Run an exact test name in the selected suite(s)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--test", help="Run an exact test name in the selected suite(s)")
+    selection.add_argument("--match", action="append", default=[],
+                           help="Run matching test names (shell glob; repeat to select multiple groups)")
     parser.add_argument("--timeout", type=float, default=30,
                         help="Maximum seconds per Godot process (default: 30)")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
                         help="Maximum concurrent Godot processes (default: up to 4; 1 for serial)")
-    parser.add_argument("--log-dir", type=Path, help="Save complete Godot output per process")
+    parser.add_argument("--batch-size", type=int, default=8,
+                        help="Tests per Godot process (default: 8; 1 for process-per-test isolation)")
+    parser.add_argument("--log-dir", type=Path, help="Save Godot output per test and discovery")
     parser.add_argument("--verbose", action="store_true", help="Print complete Godot output")
     args = parser.parse_args(argv)
     if args.timeout <= 0 or not args.timeout < float("inf"):
         parser.error("--timeout must be a positive finite number")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be positive")
     if args.log_dir:
         args.log_dir.mkdir(parents=True, exist_ok=True)
 
@@ -112,6 +145,7 @@ def main(argv=None):
     suites = ("controller", "view") if args.suite == "both" else (args.suite,)
     test_found = False
     discovery_failed = False
+    matched_patterns = set()
 
     def collect(suite, name, outcome):
         record, output, problem = outcome
@@ -153,35 +187,49 @@ def main(argv=None):
                 continue
             test_found = True
             tests = [args.test]
+        elif args.match:
+            for pattern in args.match:
+                if any(fnmatch.fnmatchcase(name, pattern) for name in tests):
+                    matched_patterns.add(pattern)
+            tests = [name for name in tests
+                     if any(fnmatch.fnmatchcase(name, pattern) for pattern in args.match)]
+            if not tests:
+                continue
         print(f"\nRunning {len(tests)} {suite} test(s) with up to {args.jobs} workers", flush=True)
+        batches = [tests[index:index + args.batch_size]
+                   for index in range(0, len(tests), args.batch_size)]
         with ThreadPoolExecutor(max_workers=args.jobs) as executor:
             futures = {
-                executor.submit(run_godot, args.godot, suite, test_name, args.timeout): test_name
-                for test_name in tests
+                executor.submit(run_test_batch, args.godot, suite, batch, args.timeout): batch
+                for batch in batches
             }
             for future in as_completed(futures):
-                test_name = futures[future]
-                record, problem, error_count = collect(suite, test_name, future.result())
-                if error_count:
-                    tests_with_engine_errors += 1
-                error_suffix = f"; {error_count} Godot error messages" if error_count else ""
-                if problem is None and not valid_test_result(record, test_name):
-                    problem = "Invalid test result record"
-                if problem:
-                    infrastructure_failures += 1
-                    print(f"ERROR {suite}/{test_name}: {problem}{error_suffix}", flush=True)
-                elif record["result"]["passed"]:
-                    passed += 1
-                    print(f"ASSERTIONS PASS {suite}/{test_name} "
-                          f"({record['result']['duration_ms']}ms{error_suffix})", flush=True)
-                else:
-                    failed += 1
-                    print(f"ASSERTIONS FAIL {suite}/{test_name}: "
-                          f"{record['result']['error']}{error_suffix}", flush=True)
+                for test_name, outcome in zip(futures[future], future.result()):
+                    record, problem, error_count = collect(suite, test_name, outcome)
+                    if error_count:
+                        tests_with_engine_errors += 1
+                    error_suffix = f"; {error_count} Godot error messages" if error_count else ""
+                    if problem is None and not valid_test_result(record, test_name):
+                        problem = "Invalid test result record"
+                    if problem:
+                        infrastructure_failures += 1
+                        print(f"ERROR {suite}/{test_name}: {problem}{error_suffix}", flush=True)
+                    elif record["result"]["passed"]:
+                        passed += 1
+                        print(f"ASSERTIONS PASS {suite}/{test_name} "
+                              f"({record['result']['duration_ms']}ms{error_suffix})", flush=True)
+                    else:
+                        failed += 1
+                        print(f"ASSERTIONS FAIL {suite}/{test_name}: "
+                              f"{record['result']['error']}{error_suffix}", flush=True)
 
     if args.test and not test_found and not discovery_failed:
         print(f"ERROR {args.suite}: unknown test {args.test} in selected suite(s)", flush=True)
         infrastructure_failures += 1
+    for pattern in args.match:
+        if pattern not in matched_patterns and not discovery_failed:
+            print(f"ERROR {args.suite}: no tests match {pattern}", flush=True)
+            infrastructure_failures += 1
 
     if error_counts:
         print("\nGodot errors (counts across discovery and test processes):")

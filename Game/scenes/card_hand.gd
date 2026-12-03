@@ -1,43 +1,23 @@
 extends Node3D
 class_name CardHand
 
-func _ready():
-	# Signal when a child is added or removed - reorganize cards
-	child_exiting_tree.connect(func(_c): call_deferred("arrange_cards_fan")) 
+signal layout_changed(exiting_node: Node)
 
-func arrange_card_fan(card: Card):
-	return arrange_cards_fan([card])
-	
-func arrange_cards_fan(addedCards: Array[Card] = []):
-	# Add new cards to hand if any were provided
-	for c in addedCards:
-		if c.get_parent() != self:
-			GameUtility.reparentWithoutMoving(c, self)
-	# Get current cards and count after any reparenting
-	var cards = get_children()
-	var count = cards.size()
-	if count == 0:
-		return
-	
-	var spacing = 0.60       # Horizontal space between cards
-	
-	# Calculate starting offset to center the cards
-	var total_width = spacing * (count - 1)
-	var start_x = -total_width / 2
-	
-	for i in range(count):
-		var card: Card = cards[i]
-		if not card is Card:
-			continue
-		
-		var target_x = start_x + spacing * i
-		
-		if addedCards != null && addedCards.find(card) != -1:
-			# For newly added cards, set logical position without moving representation
-			card.setPositionWithoutMovingRepresentation(Vector3(target_x, 0, 0))
-			card.getAnimator().go_to_rest()
-		else:
-			# For existing cards, slide to new X position while preserving visual effects
-			var current_pos = card.position
-			var new_pos = Vector3(target_x, current_pos.y, current_pos.z)
-			card.getAnimator().slide_to_position(new_pos)
+func _ready() -> void:
+	child_exiting_tree.connect(func(node: Node) -> void: layout_changed.emit(node))
+
+func get_card_positions(exiting_node: Node = null, additional_cards: Array[Card] = []) -> Dictionary[Card, Vector3]:
+	var cards: Array[Card] = []
+	for child: Node in get_children():
+		if child is Card and child != exiting_node:
+			cards.append(child)
+	for card: Card in additional_cards:
+		if card not in cards:
+			cards.append(card)
+	var positions: Dictionary[Card, Vector3] = {}
+	var spacing: float = 0.60
+	var start_x: float = -spacing * (cards.size() - 1) / 2.0
+	for index in range(cards.size()):
+		var card: Card = cards[index]
+		positions[card] = Vector3(start_x + spacing * index, card.position.y, card.position.z)
+	return positions
