@@ -47,6 +47,13 @@ Player interaction:
 - Only the dispatcher can issue an active execution permit. Shared rules/effect
   operations stay independent; UI handlers must submit intents instead.
   Selection responses, inspection and hover are not gameplay commands.
+- Selection requests distinguish effect source from casting presentation.
+  Ability/effect prompts leave their source in place; only explicit casting
+  selections request the casting display.
+- Draft pickers and selections own their controls through interaction sessions.
+  Prompts hide and release their exact button ownership before returning a
+  result; stale cleanup cannot pop another prompt's controls. Shutdown hides
+  active prompts and cancels resolution rather than running decline fallbacks.
 - Turn and combat sequences stop cooperatively after awaited work on shutdown.
   Already applied work is not rolled back; locks and batch depths still unwind.
 

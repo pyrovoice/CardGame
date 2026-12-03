@@ -388,7 +388,7 @@ func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int,
 				.with_count(num_to_select)\
 				.with_description(valid_card_type)\
 				.with_context(selection_context)\
-				.with_casting_card(source_card_data)
+				.with_source_card(source_card_data)
 		var result = await game_context.start_card_selection()
 		_event_creation_declined = result == null
 		# null = cancelled; treat as empty (no cards selected)

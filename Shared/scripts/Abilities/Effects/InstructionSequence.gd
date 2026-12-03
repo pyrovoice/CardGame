@@ -24,7 +24,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 		var declined: bool = false
 		for request: SelectionRequest in effect.declare_selections(parameters, source, game):
 			SelectionRequest.current = request
-			request.with_casting_card(source).with_context("instruction")
+			request.with_source_card(source).with_context("instruction")
 			parameters[request.result_key] = await game.start_card_selection()
 			if context.is_cancelled():
 				return OperationResult.new(OperationResult.Status.CANCELLED)

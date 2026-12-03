@@ -142,7 +142,7 @@ func _ready() -> void:
 	game_view.setup()
 	
 	# Setup UI connections
-	game_view.setup_ui_connections(game_data, _on_main_action_button_pressed, _on_secondary_action_button_pressed, func(): game_view.show_admin_console())
+	game_view.setup_ui_connections(game_data, _on_main_action_button_pressed, func(): game_view.show_admin_console())
 	game_view.admin_scene.game = self
 	
 	# Set zone names for GameData
@@ -182,7 +182,7 @@ func _ready() -> void:
 	CardPaymentManagerAL.set_game_context(self)
 	
 	# Initialize selection manager
-	selection_manager.setup_buttons(game_view.main_action_button, game_view.secondary_action_button, game_view.container_visualizer)
+	selection_manager.container_visualizer = game_view.container_visualizer
 	selection_manager.selection_started.connect(player_control.cancel_player_drag)
 	
 	player_control.tryMoveCard.connect(submit_player_drop)
@@ -1862,11 +1862,6 @@ func _on_main_action_button_pressed():
 	else:
 		submit_player_end_turn()
 
-func _on_secondary_action_button_pressed():
-	"""Handle secondary action button press - cancel selection"""
-	if selection_manager.is_selecting():
-		selection_manager.cancel_selection()
-
 func showCardPopup(card: Card):
 	"""Show popup for a card"""
 	
@@ -1883,13 +1878,38 @@ func _calculate_game_popup_position() -> Vector2:
 func _card_matches_requirement(card: Card, requirement: Dictionary) -> bool:
 	return GameUtility._card_matches_requirement(card, requirement)
 
+func choose_card(items: Array[CardData], dismissible: bool, source: CardData) -> Variant:
+	return await interactions.run(InteractionCoordinator.Kind.CHOICE,
+		_run_card_choice.bind(items, dismissible), source, interactions.current())
+
+func _run_card_choice(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int:
+	var picker: CardChoicePicker = game_view.card_choice_picker
+	var completion: Array[int] = []
+	var observer: Callable = func(index: int) -> void: completion.append(index)
+	picker.choice_made.connect(observer)
+	session.add_cleanup(func() -> void:
+		if picker.choice_made.is_connected(observer):
+			picker.choice_made.disconnect(observer))
+	# Release buttons before dismissing on shutdown, which can resume this waiter.
+	session.add_cleanup(picker.skip)
+	game_view.set_session_action_buttons(session,
+		{"text": "Skip", "callback": _skip_card_choice.bind(session)} if dismissible else null, null)
+	picker.show_choices(items, dismissible)
+	if completion.is_empty() and session.is_open:
+		await picker.choice_made
+	return completion[0] if not completion.is_empty() else -1
+
+func _skip_card_choice(session: InteractionCoordinator.Session) -> void:
+	if interactions.owns(session):
+		game_view.card_choice_picker.skip()
+
 func start_card_selection():
 	var request = SelectionRequest.current
 	if not request:
 		push_error("start_card_selection: SelectionRequest.current is null — call SelectionRequest.reset() first")
 		return null
 	return await interactions.run(InteractionCoordinator.Kind.SELECTION,
-		_run_card_selection.bind(request), request.casting_card, interactions.current())
+		_run_card_selection.bind(request), request.source_card, interactions.current())
 
 func _run_card_selection(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
 	await game_view.flush_resolved_events()

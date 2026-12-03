@@ -25,18 +25,10 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	pool.shuffle()
 	var choices: Array[CardData] = []
 	choices.assign(pool.slice(0, min(3, pool.size())))
-	var picker: CardChoicePicker = game_context.game_view.card_choice_picker
-
-	if not mandatory:
-		game_context.game_view.push_action_buttons(
-			{"text": "Skip", "callback": func(): picker.skip()},
-			null,  # hide secondary during draft
-			picker  # auto-pops when picker hides
-		)
-
-	picker.show_choices(choices, not mandatory)
-
-	var chosen_index: int = await picker.choice_made
+	var choice: Variant = await game_context.choose_card(choices, not mandatory, source_card_data)
+	if choice == null:
+		return []
+	var chosen_index: int = choice
 
 	if chosen_index == -1:
 		_event_creation_declined = true

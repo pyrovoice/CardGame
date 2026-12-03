@@ -60,7 +60,7 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 						break
 				pre_selections.sacrifice_targets.assign(default_candidates)
 			else:
-				SelectionRequest.reset().with_pool(sacrifice_candidates).with_count(selection_count).with_description("valid creature at this location").with_context("sacrifice_for_" + source_card_data.cardName).with_casting_card(source_card_data)
+				SelectionRequest.reset().with_pool(sacrifice_candidates).with_count(selection_count).with_description("valid creature at this location").with_context("sacrifice_for_" + source_card_data.cardName).with_source_card(source_card_data)
 				var selected = await game_context.start_card_selection()
 				if not session.is_open or selected == null or selected.size() != selection_count:
 					return false
@@ -83,7 +83,7 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 				pre_selections.ability_targets.append(valid_targets[0])
 			else:
 				var selection_context: String = "pump" if activated_ability.effect_type == EffectType.Type.PUMP else "redirect_damage"
-				SelectionRequest.reset().with_pool(valid_targets).with_count(1).with_description("creature").with_context(selection_context)
+				SelectionRequest.reset().with_pool(valid_targets).with_count(1).with_description("creature").with_context(selection_context).with_source_card(source_card_data)
 				var selected_targets = await game_context.start_card_selection()
 				if not session.is_open or selected_targets == null or selected_targets.size() != 1:
 					return false

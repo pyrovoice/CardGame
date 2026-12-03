@@ -572,7 +572,7 @@ func arrange_hand(hand_zone: CardHand, cards: Array[Card] = []) -> void:
 	_refresh_hand_layout(hand_zone, cards)
 
 ## Setup UI connections and bindings
-func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable, on_secondary_action_callback: Callable, on_admin_callback: Callable) -> void:
+func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable, on_admin_callback: Callable) -> void:
 	# Setup UI to follow game data signals
 	game_ui.setup_game_data(game_data)
 
@@ -584,7 +584,7 @@ func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable
 	# Push defaults — text from scene, callbacks from game
 	_btn_stack = [{
 		"main": {"text": main_action_button.text, "callback": on_main_action_callback},
-		"secondary": {"text": secondary_action_button.text, "callback": on_secondary_action_callback}
+		"secondary": null
 	}]
 	_apply_buttons_top()
 
@@ -600,22 +600,27 @@ func _dispatch_secondary_action() -> void:
 		if cfg and cfg.get("callback", Callable()).is_valid():
 			cfg["callback"].call()
 
-## Push a temporary button state for both buttons.
-## Pass null for a button config to hide it. When owner_node hides, the state is automatically popped.
-func push_action_buttons(main_config, secondary_config, owner_node: Node = null) -> void:
-	_btn_stack.push_back({"main": main_config, "secondary": secondary_config})
+## Session cleanup releases only its own controls before publishing completion.
+func set_session_action_buttons(session: InteractionCoordinator.Session, main_config: Variant, secondary_config: Variant) -> void:
+	if not (get_parent() as Game).interactions.owns(session):
+		push_error("GameView: action buttons require the active interaction session")
+		return
+	for entry: Dictionary in _btn_stack:
+		if entry.get("owner") == session:
+			entry["main"] = main_config
+			entry["secondary"] = secondary_config
+			_apply_buttons_top()
+			return
+	_btn_stack.push_back({"owner": session, "main": main_config, "secondary": secondary_config})
+	session.add_cleanup(release_session_action_buttons.bind(session))
 	_apply_buttons_top()
-	if owner_node:
-		owner_node.visibility_changed.connect(
-			func(): if not owner_node.visible: pop_action_buttons(),
-			CONNECT_ONE_SHOT
-		)
 
-## Pop the top button state, restoring the previous one.
-func pop_action_buttons() -> void:
-	if _btn_stack.size() > 1:  # Never pop the default
-		_btn_stack.pop_back()
-	_apply_buttons_top()
+func release_session_action_buttons(session: InteractionCoordinator.Session) -> void:
+	for index: int in range(_btn_stack.size() - 1, 0, -1):
+		if _btn_stack[index].get("owner") == session:
+			_btn_stack.remove_at(index)
+			_apply_buttons_top()
+			return
 
 func _apply_buttons_top() -> void:
 	if _btn_stack.is_empty():
@@ -630,6 +635,7 @@ func _configure_button(btn: Button, config) -> void:
 	else:
 		btn.visible = true
 		btn.text = config.get("text", btn.text)
+		btn.disabled = config.get("disabled", false)
 
 ## Set zone names for GameData queries
 func set_zone_names() -> void:

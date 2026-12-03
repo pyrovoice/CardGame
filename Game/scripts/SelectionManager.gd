@@ -58,37 +58,11 @@ var game_reference: Node = null
 var casting_card: CardData = null  # Track the card being cast
 var _interaction: InteractionCoordinator.Session
 
-# References to shared UI buttons
-var main_action_button: Button = null
-var secondary_action_button: Button = null
-
 # Reference to container visualizer
 var container_visualizer: CardContainerVizualizer = null
 
-# Store original button text to restore later
-var original_main_button_text: String = ""
-var original_secondary_button_text: String = ""
-
 # Track if using visualizer for current selection
 var using_visualizer: bool = false
-
-func _ready():
-	# References to buttons are set by game.gd via setup_buttons()
-	pass
-
-func setup_buttons(main_btn: Button, secondary_btn: Button, visualizer: CardContainerVizualizer = null):
-	"""Setup references to shared UI buttons and visualizer - called by game.gd"""
-	main_action_button = main_btn
-	secondary_action_button = secondary_btn
-	container_visualizer = visualizer
-	
-	# Store original button text
-	if main_action_button:
-		original_main_button_text = main_action_button.text
-	if secondary_action_button:
-		original_secondary_button_text = secondary_action_button.text
-		# Hide secondary button by default
-		secondary_action_button.visible = false
 
 # Start a new card selection process and wait for completion
 func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session: InteractionCoordinator.Session):
@@ -228,23 +202,15 @@ func _update_ui(auto_validate: bool = true):
 	
 	# Custom confirm label takes priority over the auto-generated description
 	if not current_selection.request.confirm_text.is_empty():
-		if main_action_button:
-			main_action_button.text = current_selection.request.confirm_text
-			main_action_button.disabled = not current_selection.is_complete
 		desc = current_selection.request.confirm_text
 	else:
 		# Build description text with count
 		desc = current_selection.get_requirement_description()
 		desc += " (" + str(current_selection.selected_cards.size()) + "/" + str(current_selection.request.count) + ")"
-		if main_action_button:
-			main_action_button.text = desc
-			main_action_button.disabled = not current_selection.is_complete
-	
-	# Show secondary button for cancellation
-	if secondary_action_button:
-		secondary_action_button.text = "Cancel"
-		secondary_action_button.visible = true
-		secondary_action_button.disabled = false
+	var game: Game = game_reference as Game
+	game.game_view.set_session_action_buttons(_interaction,
+		{"text": desc, "callback": validate_selection.bind(_interaction), "disabled": not current_selection.is_complete},
+		{"text": "Cancel", "callback": cancel_selection.bind(_interaction)})
 	
 	# Update visualizer selection states if using it
 	if using_visualizer and container_visualizer:
@@ -266,13 +232,17 @@ func _should_auto_validate() -> bool:
 	var max_count = current_selection.request.effective_max()
 	return current_selection.selected_cards.size() >= max_count
 
-func validate_selection():
+func validate_selection(owner: InteractionCoordinator.Session = null):
 	"""Public method for controller to validate selection"""
+	if owner != null and owner != _interaction:
+		return
 	if current_selection and current_selection.is_complete:
 		selection_completed.emit(current_selection)
 
-func cancel_selection():
+func cancel_selection(owner: InteractionCoordinator.Session = null):
 	"""Public method for controller to cancel selection"""
+	if owner != null and owner != _interaction:
+		return
 	if not current_selection or not is_instance_valid(game_reference):
 		return
 	# A player's decline is a normal result; teardown cancels the session itself.
@@ -300,15 +270,6 @@ func _end_selection():
 		var hm := _get_highlight_manager()
 		if hm:
 			hm.onHighlight()
-	
-	# Restore button states
-	if main_action_button:
-		main_action_button.text = original_main_button_text
-		main_action_button.disabled = false
-	
-	if secondary_action_button:
-		secondary_action_button.visible = false
-		secondary_action_button.text = original_secondary_button_text
 	
 	# Clear selection state
 	current_selection = null

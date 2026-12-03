@@ -5,7 +5,7 @@ signal changed
 
 ## Owns input restrictions and synchronous cleanup for asynchronous interactions.
 ## Operations register cleanup before side effects and check is_open after awaits.
-enum Kind { CAST, ABILITY, SELECTION }
+enum Kind { CAST, ABILITY, SELECTION, CHOICE }
 
 class CancellationScope extends RefCounted:
 	var cancelled: bool = false
@@ -61,8 +61,8 @@ func run(kind: Kind, operation: Callable, source: CardData = null, parent: Sessi
 			or (parent != null and (not parent.is_open or parent != current())):
 		print("Interaction rejected: another interaction owns player input")
 		return null
-	if parent and parent.kind == Kind.SELECTION:
-		print("Interaction rejected: a selection cannot start another interaction")
+	if parent and parent.kind in [Kind.SELECTION, Kind.CHOICE]:
+		print("Interaction rejected: a prompt cannot start another interaction")
 		return null
 	var session := Session.new()
 	session.kind = kind

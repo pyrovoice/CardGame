@@ -44,6 +44,7 @@ var result_key: String = "PlayerSelection"  ## Key injected into effect paramete
 var context: String = ""                    ## Debug / selection_type label passed to SelectionManager
 
 # ── Game / animation side ─────────────────────────────────────────────────────
+var source_card: CardData = null     ## Effect source; does not request animation
 var casting_card: CardData = null    ## Card being cast — drives casting animation (may be null)
 var preselected: Array[CardData] = [] ## Pre-selected cards that bypass the UI entirely
 
@@ -78,7 +79,11 @@ func with_context(c: String) -> SelectionRequest:
 	context = c; return self
 
 func with_casting_card(c: CardData) -> SelectionRequest:
+	source_card = c
 	casting_card = c; return self
+
+func with_source_card(c: CardData) -> SelectionRequest:
+	source_card = c; return self
 
 func with_preselected(p: Array[CardData]) -> SelectionRequest:
 	preselected = p; return self
@@ -90,4 +95,3 @@ func effective_min() -> int:
 
 func effective_max() -> int:
 	return max_count if max_count >= 0 else count
-

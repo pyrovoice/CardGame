@@ -8,6 +8,7 @@ signal choice_made(index: int)  # -1 = skipped
 
 var _items: Array = []
 var _dismissible: bool = false
+var _accepting_choice: bool = false
 
 func _ready():
 	for card2d in h_box_container.get_children():
@@ -21,6 +22,7 @@ func show_choices(items: Array, dismissible: bool = false) -> void:
 	assert(items.size() >= 1 and items.size() <= 3, "CardChoicePicker expects 1–3 items")
 	_items = items
 	_dismissible = dismissible
+	_accepting_choice = true
 	var cards = h_box_container.get_children()
 	for i in 3:
 		var card2d := cards[i] as Card2D
@@ -52,7 +54,10 @@ func _on_card_clicked(card2d: Card2D) -> void:
 		_dismiss(index)
 
 func _dismiss(index: int) -> void:
+	if not _accepting_choice:
+		return
+	_accepting_choice = false
 	_items = []
 	_dismissible = false
-	choice_made.emit(index)
 	hide()
+	choice_made.emit(index)

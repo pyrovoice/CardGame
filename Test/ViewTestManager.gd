@@ -195,6 +195,140 @@ func test_managed_ability_selection_cancellation_cleans_parent() -> bool:
 func _run_managed_ability(source: CardData, results: Array[bool]) -> void:
 	results.append(await AbilityManagerAL.activateAbility(source, source.activated_abilities[0], game))
 
+func test_merchant_draft_releases_ui_before_recycle_cancel() -> bool:
+	var merchant: CardData = createCardFromName("Punglynd Merchant", GameZone.e.HAND_PLAYER)
+	setPlayerGold(99)
+	var picker: CardChoicePicker = game.game_view.card_choice_picker
+	var draft_sessions: Array[InteractionCoordinator.Session] = []
+	var handoff: Array[bool] = []
+	picker.visibility_changed.connect(func() -> void:
+		if picker.visible:
+			draft_sessions.append(game.interactions.current())
+			picker.call_deferred("_on_card_clicked", picker.h_box_container.get_child(0)))
+	game.selection_manager.selection_started.connect(func() -> void:
+		if SelectionRequest.current.context.begins_with("replace_for_"):
+			game.game_view.main_action_button.call_deferred("emit_signal", "pressed")
+		else:
+			handoff.append(not picker.visible)
+			handoff.append(not draft_sessions.is_empty() and not draft_sessions[0].is_open)
+			handoff.append(game.game_view.secondary_action_button.visible)
+			handoff.append(game.game_view.main_action_button.text == "Recycle 3")
+			if not draft_sessions.is_empty():
+				game.game_view.release_session_action_buttons(draft_sessions[0])
+			game.game_view.secondary_action_button.call_deferred("emit_signal", "pressed"))
+	var played: bool = await game.tryPlayCard(merchant, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	if not assert_test_true(played, "Cancelling optional Recycle must not cancel Merchant's completed play"):
+		return false
+	if not assert_test_equal(handoff, [true, true, true, true], "Recycle must acquire controls only after Draft hides and releases its session"):
+		return false
+	if not assert_test_not_null(game.last_drafted_card, "The chosen draft must be retained after declining Recycle"):
+		return false
+	if not assert_test_equal(merchant.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Merchant must stay at the played location"):
+		return false
+	if not assert_test_false(game.interactions.is_busy(), "Actual Cancel button must release all interactions"):
+		return false
+	if not assert_test_false(game.game_view.secondary_action_button.visible, "No stale Cancel button may remain after completion"):
+		return false
+	return assert_test_equal(game.game_view._btn_stack.size(), 1, "Only default button ownership may remain")
+
+func _run_draft_for_ui_shutdown(parameters: Dictionary, results: Array[OperationResult]) -> void:
+	results.append(await EffectFactory.execute_effect(EffectType.Type.DRAFT, parameters, null, game))
+
+func test_draft_shutdown_hides_ui_before_completion_without_fallback() -> bool:
+	var picker: CardChoicePicker = game.game_view.card_choice_picker
+	var before: int = game.game_data.player_gold.value
+	var results: Array[OperationResult] = []
+	_run_draft_for_ui_shutdown({
+		"Archetype": "Punglynd", "Mandatory": true,
+		"alternativeResolve_effect_type": "AddGold",
+		"alternativeResolve_parameters": {"Amount": 7}
+	}, results)
+	if not assert_test_true(picker.visible, "Mandatory Draft must open its picker"):
+		return false
+	if not assert_test_false(game.game_view.main_action_button.visible or game.game_view.secondary_action_button.visible, "Mandatory picker must exclusively own and hide shared action buttons"):
+		return false
+	game.interactions.shutdown()
+	picker.skip()
+	if not assert_test_equal(results.size(), 1, "Shutdown and duplicate dismissal must complete the effect only once"):
+		return false
+	if not assert_test_equal(results[0].status, OperationResult.Status.CANCELLED, "Shutdown must remain distinct from declining"):
+		return false
+	if not assert_test_false(picker.visible or game.interactions.is_busy(), "Shutdown result must only be published after UI is hidden and ownership released"):
+		return false
+	if not assert_test_equal(game.game_view._btn_stack.size(), 1, "Shutdown must release its exact button token"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before, "Shutdown must not execute a decline fallback")
+
+func test_choice_hides_before_publishing_and_ignores_duplicate_clicks() -> bool:
+	var picker: CardChoicePicker = game.game_view.card_choice_picker
+	var source: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var hidden_at_choice: Array[bool] = []
+	picker.choice_made.connect(func(_index: int) -> void: hidden_at_choice.append(not picker.visible))
+	picker.visibility_changed.connect(func() -> void:
+		if picker.visible:
+			picker.call_deferred("_on_card_clicked", picker.h_box_container.get_child(0)))
+	var index: Variant = await game.choose_card([source], true, source)
+	picker.skip()
+	picker._on_card_clicked(picker.h_box_container.get_child(0))
+	if not assert_test_equal(index, 0, "Chosen card must propagate after UI closure"):
+		return false
+	if not assert_test_equal(hidden_at_choice, [true], "Choice must emit only once, after hiding"):
+		return false
+	return assert_test_equal(game.game_view._btn_stack.size(), 1, "Choice completion must release its controls before resuming the caller")
+
+func test_shutdown_while_draft_is_closing_does_not_start_next_prompt() -> bool:
+	var picker: CardChoicePicker = game.game_view.card_choice_picker
+	var results: Array[OperationResult] = []
+	var selections: Array[bool] = []
+	game.selection_manager.selection_started.connect(func() -> void: selections.append(true))
+	var closing: Callable = func() -> void:
+		if not picker.visible:
+			game.interactions.shutdown()
+	picker.visibility_changed.connect(closing)
+	_run_draft_for_ui_shutdown({
+		"Archetype": "Punglynd", "Mandatory": false,
+		"subAbility_effect_type": "Recycle",
+		"subAbility_parameters": {"Num": 3, "Mandatory": false}
+	}, results)
+	picker._on_card_clicked(picker.h_box_container.get_child(0))
+	if not assert_test_equal(results.size(), 1, "Shutdown during hide must settle the awaiting effect once"):
+		return false
+	if not assert_test_equal(results[0].status, OperationResult.Status.CANCELLED, "A stored choice must not become success after shutdown while closing"):
+		return false
+	if not assert_test_true(selections.is_empty(), "Shutdown while closing must prevent subsequent prompts"):
+		return false
+	if not assert_test_false(picker.visible or game.interactions.is_busy(), "Closing shutdown must release all presentation ownership"):
+		return false
+	return assert_test_equal(game.game_view._btn_stack.size(), 1, "Closing cleanup must leave only defaults")
+
+func test_enter_play_recycle_prompt_keeps_merchant_in_its_battlefield_slot() -> bool:
+	var source: CardData = createCardFromName("Punglynd Merchant", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var card: Card = source.get_card_object()
+	await game.get_tree().create_timer(0.1).timeout
+	var parent: Node = card.get_parent()
+	var position_before: Vector3 = card.position
+	var visual_before: Vector3 = card.card_representation.global_position
+	var observations: Array[bool] = []
+	game.selection_manager.selection_started.connect(func() -> void:
+		observations.append(SelectionRequest.current.source_card == source)
+		observations.append(SelectionRequest.current.casting_card == null)
+		observations.append(card.position.is_equal_approx(position_before))
+		observations.append(card.card_representation.global_position.is_equal_approx(visual_before))
+		game.selection_manager.call_deferred("cancel_selection"), CONNECT_ONE_SHOT)
+	await game.interactions.run(InteractionCoordinator.Kind.CAST,
+		func(_session: InteractionCoordinator.Session) -> bool:
+			var result: OperationResult = await EffectFactory.execute_effect(
+				EffectType.Type.RECYCLE, {"Num": 3, "Mandatory": false}, source, game)
+			return result.success,
+		source)
+	if not assert_test_equal(observations, [true, true, true, true], "Enter-play confirmation must retain source identity without moving it into a casting display"):
+		return false
+	if not assert_test_equal(card.get_parent(), parent, "Prompt must not reparent the Merchant"):
+		return false
+	if not assert_test_equal(source.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Prompt must not change its battlefield location"):
+		return false
+	return assert_test_true(card.position.is_equal_approx(position_before) and card.card_representation.global_position.is_equal_approx(visual_before), "Merchant must stay in its original slot after declining Recycle")
+
 func _start_optional_recycle_for_cancellation_test(parameters: Dictionary, results: Array[bool]) -> CardData:
 	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	source.activated_abilities.clear()
