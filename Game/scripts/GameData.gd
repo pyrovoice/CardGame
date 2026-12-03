@@ -41,6 +41,8 @@ func _init():
 	channeling_remaining = SignalInt.new(3)  # Channeling uses per turn
 	danger_level = SignalInt.new(0)
 	current_turn = SignalInt.new(1)
+	for _index: int in range(3):
+		combatLocationDatas.append(CombatLocationData.new())
 	
 	# Initialize empty deck lists (will be populated in game.gd)
 	playerDeckList = DeckList.new([])
@@ -190,27 +192,11 @@ func debug_player_resources():
 	print("Danger Level: ", danger_level.value)
 	print("========================")
 
-func is_combat_resolved(combat_zone: CombatZone):
-	return get_combat_zone_data(combat_zone).isCombatResolved.value
-
-func set_combat_resolved(combat_zone, b):
-	get_combat_zone_data(combat_zone).isCombatResolved.value = b
-	
-func get_combat_zone_data(combat_zone) -> CombatLocationData:
-	var finds = combatLocationDatas.filter(func(c:CombatLocationData): return c.relatedLocation == combat_zone)
-	if finds.size()==0:
-		return
-	return finds[0]
-
-func add_location_capture_value(damage: int, is_player_damage: bool, combatZone: CombatZone):
-	var data: CombatLocationData = get_combat_zone_data(combatZone)
-	var capture = data.player_capture_current if is_player_damage else data.opponent_capture_current
-	capture.setValue(capture.getValue() + damage)
-
-func reset_combat_zone_data(combat_zone):
-	var data = get_combat_zone_data(combat_zone)
-	data.opponent_capture_current.setValue(0)
-	data.player_capture_current.setValue(0)
+func get_combat_location(index: int) -> CombatLocationData:
+	if index < 0 or index >= combatLocationDatas.size():
+		push_error("GameData: invalid combat location index " + str(index))
+		return null
+	return combatLocationDatas[index]
 
 # === CARD DATA MODEL METHODS ===
 

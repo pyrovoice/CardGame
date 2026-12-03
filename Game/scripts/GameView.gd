@@ -59,6 +59,33 @@ var _blocking_playbacks: Dictionary[CardAnimator.Playback, bool] = {}
 var _pending_commands: Dictionary[CardData, PlayerCommand] = {}
 var _pending_labels: Dictionary[CardData, Label3D] = {}
 var _playing_combat: bool = false
+var _card_views: Dictionary[int, WeakRef] = {}
+
+func get_card_view(card_data: CardData) -> Card:
+	if card_data == null:
+		return null
+	var card_id: int = card_data.get_instance_id()
+	var view_ref: WeakRef = _card_views.get(card_id) as WeakRef
+	if view_ref == null:
+		return null
+	var card_view: Card = view_ref.get_ref() as Card
+	if not is_instance_valid(card_view) or card_view.is_queued_for_deletion() or card_view.cardData != card_data:
+		_card_views.erase(card_id)
+		return null
+	return card_view
+
+func _register_card_view(card_data: CardData, card_view: Card) -> void:
+	if card_data != null and is_instance_valid(card_view):
+		_card_views[card_data.get_instance_id()] = weakref(card_view)
+
+func _unregister_card_view(card_data: CardData, card_view: Card) -> void:
+	if card_data == null:
+		return
+	if get_card_view(card_data) == card_view:
+		_card_views.erase(card_data.get_instance_id())
+
+func _exit_tree() -> void:
+	_card_views.clear()
 
 func has_blocking_presentation() -> bool:
 	return _playing_combat or _collecting_combat or not _blocking_playbacks.is_empty()
@@ -74,7 +101,7 @@ func _on_gameplay_settled(animation: CardAnimator.Playback) -> void:
 
 func hold_pending_command(command: PlayerCommand) -> void:
 	_pending_commands[command.card] = command
-	var card_view: Card = command.card.get_card_object()
+	var card_view: Card = get_card_view(command.card)
 	if not is_instance_valid(card_view):
 		return
 	var label := Label3D.new()
@@ -102,7 +129,7 @@ func release_pending_command(command: PlayerCommand, restore: bool) -> void:
 func restore_player_card_layout(card: CardData) -> void:
 	if not is_instance_valid(card) or _pending_commands.has(card):
 		return
-	var card_view: Card = card.get_card_object()
+	var card_view: Card = get_card_view(card)
 	if not is_instance_valid(card_view) or not card_view.is_inside_tree():
 		return
 	if card_view.getAnimator().current_animation_priority >= CardAnimator.Priority.GAMEPLAY:
@@ -116,7 +143,7 @@ func restore_player_card_layout(card: CardData) -> void:
 
 func show_command_rejection(command: PlayerCommand) -> void:
 	print("Player command rejected: ", command.reason)
-	var card_view: Card = command.card.get_card_object() if command.card else null
+	var card_view: Card = get_card_view(command.card) if command.card else null
 	if is_instance_valid(card_view):
 		show_floating_text(card_view.global_position, command.reason, Color.ORANGE, get_parent())
 	elif not headless:
@@ -259,7 +286,7 @@ func _resume_card_layout(card_id: int, card_ref: WeakRef) -> void:
 ## Create a Card view node for the given CardData
 func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN) -> Card:
 	if headless:
-		return card_data.get_card_object() if card_data else null
+		return get_card_view(card_data) if card_data else null
 	
 	# Container zones (deck, graveyard) don't need Card 3D nodes - only 2D visualizer
 	if _is_container_zone(zone):
@@ -272,6 +299,7 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 
 	if card_data:
 		card.setData(card_data)
+		_register_card_view(card_data, card)
 		card.name = card_data.cardName + "_" + str(Game.getObjectCountAndIncrement())
 
 	var game = get_parent() as Game
@@ -327,7 +355,7 @@ func get_target_node_for_zone(zone: GameZone.e) -> Node3D:
 	return null
 
 func _get_or_create_card_for_zone_move(card_data: CardData) -> Card:
-	var card = card_data.get_card_object() if card_data else null
+	var card: Card = get_card_view(card_data) if card_data else null
 	if card and is_instance_valid(card):
 		return card
 
@@ -340,6 +368,7 @@ func _get_or_create_card_for_zone_move(card_data: CardData) -> Card:
 	card = CARD_SCENE.instantiate()
 	if card:
 		card.setData(card_data)
+		_register_card_view(card_data, card)
 		card.name = card_data.cardName + "_temp_" + str(Game.getObjectCountAndIncrement())
 		add_child(card)
 	return card
@@ -456,7 +485,7 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 	if headless:
 		return
 	
-	var card = card_data.get_card_object()
+	var card: Card = get_card_view(card_data)
 	if not card:
 		push_error("GameView.animate_deck_to_hand: No view exists for card")
 		return
@@ -509,7 +538,7 @@ func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, target
 	if headless:
 		return
 	
-	var card = card_data.get_card_object()
+	var card: Card = get_card_view(card_data)
 	if not card:
 		push_error("GameView.animate_card_to_combat: No view exists for card")
 		return
@@ -545,9 +574,10 @@ func destroy_card_view(card_data: CardData) -> void:
 	if headless:
 		return
 	
-	var card = card_data.get_card_object()
+	var card: Card = get_card_view(card_data)
 	if not card:
 		return
+	_unregister_card_view(card_data, card)
 	
 	if card.get_parent():
 		card.get_parent().remove_child(card)
@@ -844,7 +874,7 @@ func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: Ga
 	if not hand or not source_deck:
 		push_error("GameView: invalid deck-to-hand presentation zones")
 		return
-	var card_view: Card = card_data.get_card_object()
+	var card_view: Card = get_card_view(card_data)
 	if not is_instance_valid(card_view):
 		card_view = create_card_view(card_data, GameZone.e.UNKNOWN)
 		if not card_view:
@@ -919,7 +949,7 @@ func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void
 	var cards: Array[Card] = []
 	var center := Vector3.ZERO
 	for participant: CardData in participants:
-		var card_view: Card = participant.get_card_object()
+		var card_view: Card = get_card_view(participant)
 		if is_instance_valid(card_view):
 			cards.append(card_view)
 			center += card_view.global_position
@@ -970,21 +1000,17 @@ func present_resolved_events(records: Array) -> void:
 			EffectType.Type.MOVE_CARD:
 				await _present_deck_to_hand_events(group)
 			EffectType.Type.DEAL_DAMAGE, EffectType.Type.HEAL, EffectType.Type.PUMP, EffectType.Type.SWITCH_POSITIONS:
-				await _present_floating_text_events(group)
+				_present_floating_text_events(group)
 			_:
 				push_error("GameView: no presentation handler for " + EffectType.type_to_string(event_type))
 
 func _present_floating_text_events(records: Array) -> void:
 	if headless:
 		return
-	var tweens: Array[Tween] = []
 	for record: Dictionary in records:
 		var data: Dictionary = record.get("data", {})
 		var presentation: Dictionary = data["presentation"]
-		tweens.append(AnimationsManagerAL.show_floating_text(get_parent(), presentation["position"], presentation["text"], presentation["color"]))
-	for tween: Tween in tweens:
-		if tween.is_valid() and tween.is_running():
-			await tween.finished
+		AnimationsManagerAL.show_floating_text(get_parent(), presentation["position"], presentation["text"], presentation["color"])
 
 func _present_deck_to_hand_events(records: Array) -> void:
 	var groups: Dictionary = {}
@@ -1029,7 +1055,7 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 		if not source_deck:
 			push_error("GameView: unable to present a draw from an invalid deck")
 			continue
-		var card_view: Card = card_data.get_card_object()
+		var card_view: Card = get_card_view(card_data)
 		if not is_instance_valid(card_view):
 			card_view = create_card_view(card_data, GameZone.e.UNKNOWN)
 			if not card_view:

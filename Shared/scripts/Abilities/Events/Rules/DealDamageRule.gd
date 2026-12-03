@@ -11,19 +11,23 @@ func _init(p_event: GameEventScript) -> void:
 	super(p_event)
 	requested_amount = resolve_numeric(event.parameters.get("NumDamage", 0))
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var damage: int = resolve_numeric(event.parameters.get("NumDamage", 0))
 	if damage < 0:
 		push_error("DealDamageEvent: damage cannot be negative")
 		application_succeeded = false
 		return []
-	var location: CombatZone = event.parameters.get("Location")
-	if location:
+	if event.parameters.has("LocationIndex"):
+		var location_index: int = event.parameters["LocationIndex"]
+		if location_index < 0 or location_index >= game_context.data.combatLocationDatas.size():
+			push_error("DealDamageEvent: invalid location index")
+			application_succeeded = false
+			return []
 		if not require_owner():
 			return []
-		game_context._apply_damage_to_location(damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER), location)
+		game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER))
 		applied_amount = maxi(damage, 0)
-		applied_data = {"amount": applied_amount, "location": location}
+		applied_data = {"amount": applied_amount, "location_index": location_index}
 		return []
 	var event_targets: Array = event.parameters.get("Targets", [])
 	if event_targets.size() != 1 or not event_targets[0] is CardData:
@@ -36,9 +40,7 @@ func apply(game_context: Game) -> Array[CardData]:
 	target.receiveDamage(damage)
 	applied_amount = damage
 	applied_data = {"amount": damage, "target": target}
-	var target_node: Card = target.get_card_object()
-	if target_node and is_instance_valid(target_node):
-		applied_data["presentation"] = {"position": target_node.global_position, "text": "-" + str(damage), "color": Color.RED}
+	applied_data["presentation"] = {"card": target, "text": "-" + str(damage), "color": Color.RED}
 	if damage > 0:
 		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, {
 			"source": event.source, "cause": event.parameters.get("Cause", "Effect"),

@@ -1,17 +1,17 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
 	var card: CardData = event.parameters.get("TargetCard")
 	if not card:
 		push_error("CastCardEvent: target card is required")
 		application_succeeded = false
 		return []
-	var selections = SelectionManager.CardPlaySelections.new()
+	var selections = MatchSelections.CardPlaySelections.new()
 	if card.hasType(CardData.CardType.SPELL):
 		var spell_targets: Array[CardData] = []
 		spell_targets.assign(event.parameters.get("SpellTargets", []))
-		var target_result: SelectionManager.SpellTargetSelection = await game_context._getSpellTargetsIfRequired(card, spell_targets)
+		var target_result: MatchSelections.SpellTargetSelection = await game_context._getSpellTargetsIfRequired(card, spell_targets)
 		if context.is_cancelled():
 			application_succeeded = false
 			failure_status = OperationResult.Status.CANCELLED

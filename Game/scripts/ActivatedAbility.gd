@@ -18,12 +18,14 @@ func _init(p_owner: CardData, p_effect: EffectType.Type):
 ## the between-turns step to auto-refresh. Activation itself is always player/AI-initiated,
 ## never signal-driven.
 
-func register_to_game(game: Node) -> void:
+func register_to_game(host: Object) -> void:
+	var game: MatchRuntime = MatchContext.from_host(host)
 	game_ref = weakref(game)
 	if refreshes_on_turn_start and not game.is_connected("between_turns", _on_refresh_signal):
 		game.connect("between_turns", _on_refresh_signal)
 
-func unregister_from_game(game: Node) -> void:
+func unregister_from_game(host: Object) -> void:
+	var game: MatchRuntime = MatchContext.from_host(host)
 	if game.is_connected("between_turns", _on_refresh_signal):
 		game.disconnect("between_turns", _on_refresh_signal)
 

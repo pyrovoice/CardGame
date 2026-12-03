@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var targets: Array = event.parameters.get("Targets", [])
 	if targets.size() != 1 or not targets[0] is CardData:
 		push_error("RestRule: expected exactly one valid target")

@@ -1,6 +1,6 @@
 extends ReplacementEffect
 
-func applies_to_specific(context: Dictionary, game_context: Game) -> bool:
+func applies_to_specific(context: Dictionary, game_context: MatchRuntime) -> bool:
 	var schema: Dictionary = game_context.event_resolver.numeric_parameters(conditions.get("EventType", EffectType.Type.NONE))
 	if not _valid_stage() or not _validate(modifications, schema):
 		push_error("ReplaceNumericParameterEffect: invalid numeric modifier")
@@ -12,7 +12,7 @@ func applies_to_specific(context: Dictionary, game_context: Game) -> bool:
 		return false
 	return true
 
-func apply_modification(context: Dictionary, game_context: Game) -> Dictionary:
+func apply_modification(context: Dictionary, game_context: MatchRuntime) -> Dictionary:
 	var modified: Dictionary = context.duplicate()
 	var parameter: String = modifications.get("Parameter", "Amount")
 	var schema: Dictionary = game_context.event_resolver.numeric_parameters(conditions.get("EventType", EffectType.Type.NONE))

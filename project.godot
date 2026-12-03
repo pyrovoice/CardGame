@@ -26,7 +26,6 @@ DeckConfigAL="*res://Shared/scripts/DeckConfig.gd"
 AdventureRunAL="*res://adventure/adventure_run.gd"
 AbilityManagerAL="*res://Game/scripts/AbilityManager.gd"
 AnimationsManagerAL="*res://Shared/scripts/AnimationsManager.gd"
-CardPaymentManagerAL="*res://Game/scripts/CardPaymentManager.gd"
 CardLoaderAL="*res://Game/scripts/CardLoader.gd"
 
 [debug_draw_3d]

@@ -1426,7 +1426,6 @@ func duplicateCardScript(original: CardData) -> CardData:
 	# Don't copy runtime state (these should be fresh for new cards)
 	copy.hasAttackedThisTurn = false
 	copy.isTapped = false
-	copy.card_object = null
 	var temp_effects: Array[TemporaryEffect] = []
 	copy.temporary_effects = temp_effects
 	

@@ -7,7 +7,7 @@ class_name GameHelper
 ## Filter cards by complex criteria with AND (+) and OR (/) logic
 ## Example: "Card.YouCtrl+Creature+Cost.1" matches your 1-cost creatures
 ## Example: "Creature/Spell" matches creatures OR spells
-static func filterCardsByParameters(cards: Array[Card], filter: String, game: Game) -> Array[Card]:
+static func filterCardsByParameters(cards: Array[Card], filter: String, game: MatchRuntime) -> Array[Card]:
 	"""Filter cards by complex criteria using AND (+) and OR (/) logic"""
 	if filter == "Any":
 		return cards
@@ -91,7 +91,7 @@ static func process_filter_part(part: String, criteria: Dictionary) -> void:
 		# Treat as subtype (Goblin, Grown-up, etc.)
 		criteria.subtypes.append(part)
 
-static func matchesAllCriteria(card: Card, criteria: Dictionary, game: Game) -> bool:
+static func matchesAllCriteria(card: Card, criteria: Dictionary, game: MatchRuntime) -> bool:
 	"""Check if a card matches all the parsed criteria"""
 	var card_data = card.cardData
 	

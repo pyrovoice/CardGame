@@ -6,7 +6,7 @@ class_name AddTypeEffect
 ##   1. Pre-resolved Targets in parameters (from AbilityManager targeting)
 ##   2. ValidCard$ filter applied to all in-play cards (random or player choice per Choice$)
 
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
+func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
 	# Base class handles pre-selected targets, conditions, and ValidTargets checks
 	if not super.can_execute(parameters, source_card_data, game_context):
 		return false
@@ -18,7 +18,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	
 	return true
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	# targets, types, and duration are already parsed by _parse_parameters()
 	var target_cards: Array[CardData] = []
 	target_cards.assign(targets)

@@ -5,7 +5,7 @@ class_name RemoveCardFromPlayEffect
 ## The card ceases to exist entirely (not graveyard, not exile)
 ## Used for replacement effects that need to prevent normal death
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	# defined is already parsed by _parse_parameters()
 	var card_to_remove: CardData = null
 	

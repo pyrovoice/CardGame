@@ -11,12 +11,14 @@ func _init(p_owner: CardData, p_effect: EffectType.Type):
 	super(p_owner)
 	effect_type = p_effect
 
-func apply_to_game(game: Node):
+func apply_to_game(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Apply this static ability to the game (for future continuous effects)"""
 	# Future: Apply continuous modifications to other cards
 	pass
 
-func remove_from_game(game: Node):
+func remove_from_game(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Remove this static ability from the game"""
 	# Future: Remove continuous modifications
 	pass

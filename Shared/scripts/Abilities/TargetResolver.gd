@@ -4,7 +4,7 @@ class_name TargetResolver
 ## Resolves targets for ability effects based on targeting parameters
 ## Handles ValidCards, Target specifications, and filtering
 
-static func resolve_targets(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+static func resolve_targets(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
 	"""
 	Resolve targets for an ability effect based on parameters.
 	
@@ -14,7 +14,7 @@ static func resolve_targets(parameters: Dictionary, source_card_data: CardData, 
 		- ValidTargets: String - Alternative to ValidCards
 		- Targets: Array - Pre-selected targets (CardData if already resolved)
 	@param source_card_data: CardData - The card creating the effect
-	@param game_context: Game - The game context
+	@param game_context: MatchRuntime - The game context
 	@return: Array - Resolved target cards (CardData for pre-selected, Card for resolved)
 	"""
 	
@@ -47,12 +47,12 @@ static func _resolve_self_target(source_card_data: CardData) -> Array[CardData]:
 	"""Resolve 'Self' target to the source card (returns CardData for consistency)"""
 	return [source_card_data]
 
-static func find_valid_cards(condition: String, game_context: Game) -> Array[CardData]:
+static func find_valid_cards(condition: String, game_context: MatchRuntime) -> Array[CardData]:
 	"""
 	Find all cards matching the given condition.
 	
 	@param condition: String - Filter condition (e.g., "Creature.YouCtrl", "Card.Other+Goblin")
-	@param game_context: Game - The game context
+	@param game_context: MatchRuntime - The game context
 	@return: Array[CardData] - CardData instances matching the condition
 	"""
 	# Query GameData for cards in play

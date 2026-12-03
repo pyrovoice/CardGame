@@ -3,7 +3,7 @@ class_name PumpEffect
 
 ## Effect that increases/decreases a creature's power temporarily
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	# power_bonus, valid_targets, duration, and targets are already parsed by _parse_parameters()
 	# Effects expect targets to be resolved by the caller, or via Affected$ Card.Remembered.
 	var preselected_targets: Array = targets

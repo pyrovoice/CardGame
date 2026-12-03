@@ -3,7 +3,7 @@ extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 static func numeric_parameters(type: EffectType.Type) -> Dictionary:
 	return {"Amount": 1} if type == EffectType.Type.REDUCE_COST else {}
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var event_targets: Array = event.parameters.get("Targets", [])
 	if event_targets.size() != 1 or not event_targets[0] is CardData:
 		push_error("CardPropertyEvent: expected exactly one valid target")

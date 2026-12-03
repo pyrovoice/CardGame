@@ -29,7 +29,7 @@ static func _add(kw: Keyword) -> void:
 
 ## Called by CardModifier when a keyword is granted during gameplay.
 ## Automatically fires keyword.on_apply() if a handler is registered.
-static func on_keyword_applied(card: CardData, keyword_name: String, game: Game) -> void:
+static func on_keyword_applied(card: CardData, keyword_name: String, game: MatchRuntime) -> void:
 	var kw: Keyword = _registry.get(keyword_name)
 	if kw:
 		kw.on_apply(card, game)

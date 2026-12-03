@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	if not event.source:
 		push_error("DelayedAbilityEvent: an original source is required for a triggered ability")
 		application_succeeded = false

@@ -4,7 +4,7 @@ class_name ReplacementEffectManager
 ## Manages replacement effects that modify ability effects before execution
 ## Replacement effects are checked when abilities go on the trigger queue
 
-static func apply_replacement_effects(effect_context: Dictionary, game_context: Game) -> Dictionary:
+static func apply_replacement_effects(effect_context: Dictionary, game_context: MatchRuntime) -> Dictionary:
 	"""
 	Apply all applicable replacement effects to an effect context.
 	This should be called before executing an effect.
@@ -13,7 +13,7 @@ static func apply_replacement_effects(effect_context: Dictionary, game_context: 
 		- effect_type: String - Type of effect being modified
 		- source_card_data: CardData - Card creating the effect
 		- Any other effect-specific data
-	@param game_context: Game - The game context
+	@param game_context: MatchRuntime - The game context
 	@return: Modified effect_context with replacement effects applied
 	"""
 	var modified_context = effect_context.duplicate()
@@ -25,20 +25,15 @@ static func apply_replacement_effects(effect_context: Dictionary, game_context: 
 		if card_data.replacement_abilities.is_empty():
 			continue
 		
-		# Get Card node if it exists
-		var card = card_data.get_card_object()
-		if not card or not is_instance_valid(card):
-			continue
-		
 		for ability in card_data.replacement_abilities:
 			# Check if this replacement effect applies
-			if _should_replacement_apply(ability, effect_context, card, game_context):
+			if _should_replacement_apply(ability, effect_context, card_data, game_context):
 				# Apply the replacement effect
-				modified_context = _apply_replacement(ability, modified_context, card)
+				modified_context = _apply_replacement(ability, modified_context, card_data)
 	
 	return modified_context
 
-static func _should_replacement_apply(replacement_ability: ReplacementAbility, effect_context: Dictionary, replacement_source: Card, game_context: Game) -> bool:
+static func _should_replacement_apply(replacement_ability: ReplacementAbility, effect_context: Dictionary, replacement_source: CardData, game_context: MatchRuntime) -> bool:
 	"""Check if a replacement effect should apply to the given effect"""
 	var effect_type = effect_context.get("effect_type", "")
 	var ability_event_type = replacement_ability.effect_parameters.get("event_type", "")
@@ -55,7 +50,7 @@ static func _should_replacement_apply(replacement_ability: ReplacementAbility, e
 	var active_zones = conditions.get("ActiveZones", "Any")
 	
 	if active_zones != "Any":
-		var replacement_source_zone = game_context.getCardZone(replacement_source)
+		var replacement_source_zone = game_context.data.get_card_zone(replacement_source)
 		if not _is_zone_condition_met(active_zones, replacement_source_zone):
 			return false
 	
@@ -114,7 +109,7 @@ static func _is_zone_condition_met(zone_condition: String, actual_zone: GameZone
 		_:
 			return false
 
-static func _apply_replacement(replacement_ability: ReplacementAbility, effect_context: Dictionary, replacement_source: Card) -> Dictionary:
+static func _apply_replacement(replacement_ability: ReplacementAbility, effect_context: Dictionary, replacement_source: CardData) -> Dictionary:
 	"""Apply a replacement effect to modify the effect context"""
 	var modified_context = effect_context.duplicate()
 	var effect_parameters = replacement_ability.effect_parameters
@@ -126,7 +121,7 @@ static func _apply_replacement(replacement_ability: ReplacementAbility, effect_c
 			var amount_to_add = int(effect_parameters.get("Amount", "0"))
 			var current_amount = modified_context.get("tokens_to_create", 1)
 			modified_context["tokens_to_create"] = current_amount + amount_to_add
-			print("  📝 [REPLACEMENT] ", replacement_source.cardData.cardName, " adds ", amount_to_add, " token(s). Total: ", modified_context["tokens_to_create"])
+			print("  📝 [REPLACEMENT] ", replacement_source.cardName, " adds ", amount_to_add, " token(s). Total: ", modified_context["tokens_to_create"])
 		_:
 			print("  ⚠️ Unknown replacement type: ", replacement_type)
 	

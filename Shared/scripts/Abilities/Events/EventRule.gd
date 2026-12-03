@@ -20,13 +20,13 @@ static func numeric_parameters(_type: EffectType.Type) -> Dictionary:
 func resolve_numeric(value: Variant) -> int:
 	return Effect.resolve_numeric(value, ResolutionContext.from_parameters(event.parameters))
 
-func prepare_event(_game_context: Game) -> GameEventScript:
+func prepare_event(_game_context: MatchRuntime) -> GameEventScript:
 	return null
 
-func can_begin(_game_context: Game) -> bool:
+func can_begin(_game_context: MatchRuntime) -> bool:
 	return true
 
-func apply(_game_context: Game) -> Array[CardData]:
+func apply(_game_context: MatchRuntime) -> Array[CardData]:
 	push_error("EventRule.apply() must be implemented")
 	application_succeeded = false
 	return []
@@ -38,13 +38,13 @@ func require_owner() -> bool:
 		return false
 	return true
 
-func owner_gold_pool(game_context: Game) -> SignalInt:
+func owner_gold_pool(game_context: MatchRuntime) -> SignalInt:
 	if event.eventOwner == Owner.PLAYER:
 		return game_context.game_data.player_gold
 	var lieutenant: LieutenantData = game_context.game_data.get_lieutenant_data_by_role(event.parameters.get("eventOwnerRole", ""))
 	return lieutenant.gold if lieutenant else game_context.game_data.commander_gold
 
-func owner_hand_zone(game_context: Game) -> GameZone.e:
+func owner_hand_zone(game_context: MatchRuntime) -> GameZone.e:
 	if event.eventOwner == Owner.PLAYER:
 		return GameZone.e.HAND_PLAYER
 	var lieutenant: LieutenantData = game_context.game_data.get_lieutenant_data_by_role(event.parameters.get("eventOwnerRole", ""))

@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func can_begin(game_context: Game) -> bool:
+func can_begin(game_context: MatchRuntime) -> bool:
 	var targets: Array = event.parameters.get("Targets", [])
 	if targets.size() != 1 or not targets[0] is CardData:
 		push_error("ChannelEvent: expected exactly one valid target")
@@ -14,7 +14,7 @@ func can_begin(game_context: Game) -> bool:
 		return false
 	return true
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	if not can_begin(game_context):
 		application_succeeded = false
 		return []
@@ -23,7 +23,7 @@ func apply(game_context: Game) -> Array[CardData]:
 		push_error("ChannelEvent: failed to remove " + card.cardName)
 		application_succeeded = false
 		return []
-	game_context.game_view.channel_card_view(card)
+	game_context.presentation.channel_card(card)
 	game_context.game_data.channeling_remaining.value -= 1
 	game_context.game_data.add_gold(1)
 	applied_data = {"origin_zone": GameZone.e.HAND_PLAYER, "target": card}

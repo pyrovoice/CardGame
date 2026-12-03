@@ -95,7 +95,7 @@ func _event_callback() -> Callable:
 		return _on_contextual_event
 	return _on_game_event
 
-func _init(p_owner: CardData, p_trigger: GameEventType, p_effect: EffectType.Type, game: Node = null):
+func _init(p_owner: CardData, p_trigger: GameEventType, p_effect: EffectType.Type, game: Object = null):
 	super(p_owner)
 	game_event_trigger = p_trigger
 	effect_type = p_effect
@@ -111,7 +111,8 @@ func with_trigger_condition(condition_key: String, condition_value) -> Triggered
 	trigger_conditions[condition_key] = condition_value
 	return self
 
-func register_to_game(game: Node):
+func register_to_game(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Register this ability to listen to the appropriate game signal"""
 	game_ref = weakref(game)
 	
@@ -133,7 +134,8 @@ func register_to_game(game: Node):
 	if refreshes_on_turn_start and not game.is_connected("between_turns", _on_refresh_signal):
 		game.connect("between_turns", _on_refresh_signal)
 
-func unregister_from_game(game: Node):
+func unregister_from_game(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Disconnect from game signal (called when card leaves play or is destroyed)"""
 	var signal_name = EVENT_TO_SIGNAL.get(game_event_trigger, "")
 	var callback: Callable = _event_callback()
@@ -200,7 +202,7 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 		game.unregister_orphaned_ability(self)
 		print("  🔥 [ONE-SHOT] Ability auto-removed after triggering")
 
-func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, game: Game, from_zone = null, to_zone = null) -> bool:
+func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, game: MatchRuntime, from_zone = null, to_zone = null) -> bool:
 	"""Check if the trigger conditions for this ability are met"""
 	var skip_zone_check_for_own_death = (game_event_trigger == GameEventType.CARD_DIED and
 		event_card_data == cardData)
@@ -261,7 +263,7 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	var condition_str = trigger_conditions.get(TriggerCondition.CONDITION, "")
 	if condition_str != "":
 		# Use AbilityManager to evaluate the condition
-		var condition_met = AbilityManagerAL.evaluateCondition(condition_str, cardData, game)
+		var condition_met = game.abilities.evaluateCondition(condition_str, cardData, game)
 		if not condition_met:
 			return false
 	

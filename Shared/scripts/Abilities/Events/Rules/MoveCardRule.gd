@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func destination_zone(game_context: Game) -> GameZone.e:
+func destination_zone(game_context: MatchRuntime) -> GameZone.e:
 	var destination: GameZone.e = event.parameters.get("DestinationZone", GameZone.e.UNKNOWN)
 	if event.parameters.has("OwnerRelativeDestination") and destination == event.parameters.get("OwnerDestinationZone", destination):
 		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], event.eventOwner == Owner.PLAYER)
@@ -8,7 +8,7 @@ func destination_zone(game_context: Game) -> GameZone.e:
 		destination = owner_hand_zone(game_context)
 	return destination
 
-func prepare_event(game_context: Game) -> GameEventScript:
+func prepare_event(game_context: MatchRuntime) -> GameEventScript:
 	if event.parameters.get("DrawMovement", false) or event.parameters.get("Cause", "") == "Search":
 		return null
 	var origin: GameZone.e = event.parameters.get("OriginZone", GameZone.e.UNKNOWN)
@@ -36,7 +36,7 @@ func prepare_event(game_context: Game) -> GameEventScript:
 	var draw_script = GameEventScript
 	return draw_script.new(EffectType.Type.DRAW, draw_params, event.source)
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var prepared: GameEventScript = prepare_event(game_context)
 	if prepared:
 		var cards: Array[CardData] = await resolver.resolve(prepared, game_context, active_lineage)
@@ -67,7 +67,7 @@ func apply(game_context: Game) -> Array[CardData]:
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
 				if lieutenant.hand_zone == destination:
 					card.lieutenant_role = lieutenant.role
-			game_context.game_view.prepare_drawn_card(card, origin, destination)
+			game_context.presentation.prepare_drawn_card(card, origin, destination)
 			applied_data["deck_to_hand"] = true
 		if deck_to_hand and event.parameters.get("DrawMovement", false) and event.parameters.get("Cause", "") != "Search":
 			applied_data["draw"] = true

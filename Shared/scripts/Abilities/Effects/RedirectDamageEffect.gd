@@ -1,7 +1,7 @@
 extends Effect
 class_name RedirectDamageEffect
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	if targets.size() != 1:
 		push_error("RedirectDamageEffect: exactly one target is required")
 		_event_creation_failed = true

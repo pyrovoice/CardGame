@@ -49,7 +49,6 @@ var playerControlled: bool:
 			command_state_changed.emit()
 var playerOwned: bool       # Whether this card is owned by the player
 var lieutenant_role: String = ""  # Which opponent Lieutenant owns this card ("aggro", "control", "combo"), empty if not applicable
-var card_object: WeakRef  # Reference to Card object (using WeakRef to avoid cycles)
 var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
 var isTapped: bool = false  # Track if the card is currently tapped
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
@@ -372,7 +371,8 @@ func add_temporary_effect(effect: TemporaryEffect):
 	"""Add a temporary effect to this card"""
 	temporary_effects.append(effect)
 
-func subscribe_to_game_signals(game: Node):
+func subscribe_to_game_signals(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Subscribe to game signals and register all abilities"""
 	# Register all triggered abilities to game signals
 	for ability in triggered_abilities:
@@ -396,7 +396,8 @@ func subscribe_to_game_signals(game: Node):
 		if not game.is_connected("end_of_turn", _on_end_of_turn):
 			game.end_of_turn.connect(_on_end_of_turn)
 
-func unsubscribe_from_game_signals(game: Node):
+func unsubscribe_from_game_signals(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Unsubscribe from game signals when card is removed"""
 	if game and is_instance_valid(game):
 		if game.has_signal("end_of_turn") and game.is_connected("end_of_turn", _on_end_of_turn):
@@ -436,22 +437,6 @@ func get_temporary_effects_by_duration(duration: TemporaryEffect.Duration) -> Ar
 func clear_temporary_effect(effect: TemporaryEffect):
 	"""Remove a specific temporary effect from this card"""
 	temporary_effects.erase(effect)
-
-# Card object reference methods
-func set_card_object(card: Card):
-	"""Set the Card object reference (uses WeakRef to avoid reference cycles)"""
-	if card:
-		card_object = weakref(card)
-	else:
-		card_object = null
-
-func get_card_object() -> Card:
-	"""Get the Card object if it still exists, null otherwise"""
-	if card_object:
-		var card = card_object.get_ref()
-		if card and is_instance_valid(card):
-			return card
-	return null
 
 ## Ability management methods
 

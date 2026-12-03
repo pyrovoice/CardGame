@@ -53,14 +53,14 @@ static func _calculate_game_popup_position(game: Game) -> Vector2:
 	return Vector2(POPUP_LEFT_MARGIN, vertical_center)
 
 static func _card_matches_requirement(card: Card, requirement: Dictionary) -> bool:
+	return card_data_matches_requirement(card.cardData, requirement)
+
+static func card_data_matches_requirement(card: CardData, requirement: Dictionary) -> bool:
 	var valid_card_filter = requirement.get("valid_card", "Any")
 	if valid_card_filter == "Any":
 		return true
 	
-	# Use the universal filtering method from CardPaymentManager
-	var cards_to_filter = [card]
-	var filtered_cards = CardPaymentManagerAL.filterCardsByParameters(cards_to_filter, valid_card_filter, CardPaymentManagerAL.current_game)
-	return filtered_cards.size() > 0
+	return matchesCardDataCriteria(card, parseCriteria(valid_card_filter))
 
 static func get_zone_from_string(game: Game, zone: String, from_perspective_of_player_owned: bool = true) -> Node:
 	"""Get the container node for a zone string
@@ -160,7 +160,7 @@ static func getControllerCards(game: Game, playerSide = true) -> Array[Card]:
 	for zone in zones:
 		var cards_in_zone = game.game_data.get_cards_in_zone(zone)
 		for card_data in cards_in_zone:
-			var card = card_data.get_card_object()
+			var card: Card = game.game_view.get_card_view(card_data)
 			if card and is_instance_valid(card):
 				controlled_cards.append(card)
 	
@@ -238,7 +238,9 @@ static func parseCriteria(filter_str: String) -> Dictionary:
 
 static func process_filter_part(part: String, criteria: Dictionary) -> void:
 	"""Process a single filter part and update criteria dictionary"""
-	if part == "Card.YouCtrl":
+	if part in ["Card", "Any"]:
+		return
+	elif part == "Card.YouCtrl":
 		criteria.controller = "YouCtrl"
 	elif part == "Card.OppCtrl":
 		criteria.controller = "OppCtrl"
@@ -275,19 +277,15 @@ static func process_filter_part(part: String, criteria: Dictionary) -> void:
 
 static func matchesAllCriteria(card: Card, criteria: Dictionary, game: Game) -> bool:
 	"""Check if a card matches all the parsed criteria"""
-	var card_data = card.cardData
-	
-	# Check token status (Card-specific)
-	if criteria.token == "Token" and not card.isToken:
-		return false
-	elif criteria.token == "NonToken" and card.isToken:
-		return false
-	
-	# Delegate to CardData matching
-	return matchesCardDataCriteria(card_data, criteria)
+	return matchesCardDataCriteria(card.cardData, criteria)
 
 static func matchesCardDataCriteria(card_data: CardData, criteria: Dictionary) -> bool:
 	"""Check if a CardData matches all the parsed criteria (used for graveyard/deck filtering)"""
+	if criteria.token == "Token" and not card_data.isToken:
+		return false
+	elif criteria.token == "NonToken" and card_data.isToken:
+		return false
+
 	# Check controller
 	if criteria.controller == "YouCtrl" and not card_data.playerControlled:
 		return false

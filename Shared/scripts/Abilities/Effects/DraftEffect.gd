@@ -9,7 +9,7 @@ class_name DraftEffect
 ##                          Also executed by the sequencer when the player skips (Mandatory$ false)
 ##   SubAbility$          — SVar to run after a successful draft (the drafted card is remembered)
 
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
+func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
 	# Base class handles pre-selected targets, conditions, and ValidTargets checks
 	if not super.can_execute(parameters, source_card_data, game_context):
 		return false
@@ -17,7 +17,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	# Draft-specific check: pool must not be empty
 	return not _get_draft_pool(parameters).is_empty()
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	# mandatory, archetype, and alternative_resolve are already parsed by _parse_parameters()
 	var pool = _get_draft_pool(parameters)
 

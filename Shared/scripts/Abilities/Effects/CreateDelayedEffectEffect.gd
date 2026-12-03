@@ -5,7 +5,7 @@ class_name CreateDelayedEffectEffect
 ## The ability is not attached to any card and persists independently
 ## Used for effects like "Sacrifice at end of turn" from spells
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	print("⏰ [CREATE DELAYED EFFECT] Creating delayed effect from ", source_card_data.cardName if source_card_data else "Game")
 	
 	# trigger_event, nested_effect_type, nested_parameters, and targets are already parsed by _parse_parameters()

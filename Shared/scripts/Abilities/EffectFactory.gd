@@ -88,7 +88,8 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 			push_error("Unknown effect type: " + str(effect_type))
 			return null
 
-static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
+static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, host: Object) -> OperationResult:
+	var game_context: MatchRuntime = MatchContext.from_host(host)
 	"""Convenience method to create and run an effect in one call"""
 	var effect = create_effect(effect_type)
 	if effect:

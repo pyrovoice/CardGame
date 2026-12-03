@@ -441,7 +441,7 @@ func getCardsInPlay() -> Array[Card]:
 	"""Return card views in the player's first location camp"""
 	var cards: Array[Card] = []
 	for card_data: CardData in getCardsInPlayData():
-		var card := card_data.get_card_object()
+		var card: Card = game.game_view.get_card_view(card_data)
 		if card:
 			cards.append(card)
 	return cards
@@ -495,7 +495,8 @@ func clickCombatButton(combat_zone: CombatZone):
 	"""Helper method to click a combat zone's button. Performs the 'start combat' click first if
 	needed (moving opponent Camp creatures into the fight), then the 'resolve' click, waiting for
 	each phase to complete."""
-	var cld = game.game_data.get_combat_zone_data(combat_zone)
+	var zone_index: int = game.game_view.combat_zones.find(combat_zone)
+	var cld: CombatLocationData = game.game_data.get_combat_location(zone_index)
 	
 	if not cld.isCombatStarted:
 		game._on_left_click(combat_zone.resolve_fight_button)
@@ -506,6 +507,6 @@ func clickCombatButton(combat_zone: CombatZone):
 	
 	game._on_left_click(combat_zone.resolve_fight_button)
 	var counter = 10
-	while counter>0 && game.game_data.get_combat_zone_data(combat_zone).isCombatResolved.value == false:
+	while counter > 0 and not cld.isCombatResolved.value:
 		await test_runner.get_tree().process_frame
 		counter -= 1

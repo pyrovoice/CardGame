@@ -1,7 +1,7 @@
 extends Effect
 class_name ChannelEffect
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	var cards: Array[CardData] = targets.duplicate()
 	if cards.is_empty() and target_card:
 		cards.append(target_card)

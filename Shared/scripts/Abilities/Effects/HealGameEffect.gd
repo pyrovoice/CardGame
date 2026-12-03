@@ -3,7 +3,7 @@ class_name HealGameEffect
 
 ## Heals creatures independently, applying replacements to each healing event.
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	var preselected_targets: Array = targets
 	if preselected_targets.is_empty():
 		preselected_targets.assign(Effect.resolve_affected(parameters))

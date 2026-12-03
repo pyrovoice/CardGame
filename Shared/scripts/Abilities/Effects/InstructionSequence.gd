@@ -1,7 +1,7 @@
 extends RefCounted
 class_name InstructionSequence
 
-static func run(effect: Effect, parameters: Dictionary, source: CardData, game: Game) -> OperationResult:
+static func run(effect: Effect, parameters: Dictionary, source: CardData, game: MatchRuntime) -> OperationResult:
 	parameters = parameters.duplicate()
 	var context: ResolutionContext = ResolutionContext.from_parameters(parameters)
 	context.bind_interaction(game.interactions)
@@ -23,9 +23,8 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	if effect.can_execute(parameters, source, game):
 		var declined: bool = false
 		for request: SelectionRequest in effect.declare_selections(parameters, source, game):
-			SelectionRequest.current = request
 			request.with_source_card(source).with_context("instruction")
-			parameters[request.result_key] = await game.start_card_selection()
+			parameters[request.result_key] = await game.select_cards(request)
 			if context.is_cancelled():
 				return OperationResult.new(OperationResult.Status.CANCELLED)
 			declined = declined or parameters[request.result_key] == null

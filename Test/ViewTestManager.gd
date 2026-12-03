@@ -37,6 +37,231 @@ func runTests():
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
 
+func test_match_local_card_view_mapping_survives_replacement_and_recreation() -> bool:
+	var card_data := CardData.new()
+	card_data.cardName = "View Mapping Regression"
+	var first_view: Card = game.game_view.create_card_view(card_data)
+	game.game_view.add_child(first_view)
+	var replacement_view: Card = game.game_view.create_card_view(card_data)
+	game.game_view.add_child(replacement_view)
+	if not assert_test_equal(game.game_view.get_card_view(card_data), replacement_view,
+			"Game-owned view creation must register the newest match-local view"):
+		return false
+	game.game_view._unregister_card_view(card_data, first_view)
+	if not assert_test_equal(game.game_view.get_card_view(card_data), replacement_view,
+			"Unregistering an old view must not remove its replacement"):
+		return false
+
+	var standalone_view: Card = load("res://Game/scenes/Card.tscn").instantiate() as Card
+	standalone_view.setData(card_data)
+	add_child(standalone_view)
+	if not assert_test_equal(game.game_view.get_card_view(card_data), replacement_view,
+			"Standalone cards must not override a game-owned mapping"):
+		return false
+	standalone_view.free()
+	first_view.free()
+
+	game.game_view.destroy_card_view(card_data)
+	if not assert_test_null(game.game_view.get_card_view(card_data),
+			"Destroying the mapped view must clear the match-local mapping"):
+		return false
+	await test_runner.get_tree().process_frame
+	var recreated_view: Card = game.game_view.create_card_view(card_data)
+	game.game_view.add_child(recreated_view)
+	if not assert_test_equal(game.game_view.get_card_view(card_data), recreated_view,
+			"A recreated view must register after destruction"):
+		return false
+	if not assert_test_true(recreated_view != replacement_view,
+			"Recreation must produce a distinct live view"):
+		return false
+	recreated_view.queue_free()
+	if not assert_test_null(game.game_view.get_card_view(card_data),
+			"A queued-for-deletion view must not remain observable"):
+		return false
+	await test_runner.get_tree().process_frame
+	var final_view: Card = game.game_view.create_card_view(card_data)
+	game.game_view.add_child(final_view)
+	return assert_test_equal(game.game_view.get_card_view(card_data), final_view,
+			"A view must be registerable again after external destruction")
+
+func test_match_outcome_rules_scene_adapter_releases_capture_subscription() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	runtime.outcomes.apply_location_damage(0, 3, true)
+	if not assert_test_equal(game.game_view.combat_zones[0].location_fill_player.control.current_value, 3.0, "Runtime capture damage must update the bound scene bar"):
+		return false
+	location.player_capture_current.value = 10
+	runtime.outcomes.check_captures()
+	if not assert_test_equal([runtime.data.player_points.value, location.player_capture_threshold.value], [1, 15], "Direct runtime capture must retain scene-backed rewards"):
+		return false
+	var game_ref: WeakRef = weakref(game)
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(runtime.outcomes.location_capturing.get_connections().is_empty(), "Scene exit must detach capture presentation from a retained runtime"):
+		return false
+	return assert_test_null(game_ref.get_ref(), "Runtime outcome signals must not retain the scene")
+
+func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> bool:
+	var view: CombatZone = game.game_view.combat_zones[1]
+	var original: CombatLocationData = game.runtime.data.get_combat_location(1)
+	if not assert_test_equal(view.location_data, original, "Combat view must bind the runtime's indexed location"):
+		return false
+	original.player_capture_current.value = 4
+	original.opponent_capture_threshold.value = 17
+	original.isCombatResolved.value = true
+	if not assert_test_equal(view.location_fill_player.control.current_value, 4.0, "Bound player capture bar must follow runtime state"):
+		return false
+	if not assert_test_equal(view.location_fill_opponent.control.max_value, 17.0, "Bound opponent threshold must follow runtime state"):
+		return false
+	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "DONE", "Bound completion button must follow runtime state"):
+		return false
+	var replacement := CombatLocationData.new()
+	replacement.player_capture_current.value = 2
+	view.bind_location(replacement)
+	view.bind_location(replacement)
+	original.player_capture_current.value = 9
+	original.isCombatResolved.value = true
+	if not assert_test_equal(view.location_fill_player.control.current_value, 2.0, "Rebinding must initialize the new model and disconnect the old capture bar"):
+		return false
+	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "FIGHT", "Rebinding must initialize unresolved button state"):
+		return false
+	if not assert_test_false(original.player_capture_current.value_changed.is_connected(view.location_fill_player.setCurrentValue), "Old model must not retain view subscriptions"):
+		return false
+	view.bind_location(original)
+	var runtime: MatchRuntime = game.runtime
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	for location: CombatLocationData in runtime.data.combatLocationDatas:
+		for observable: Variant in [location.player_capture_current, location.player_capture_threshold,
+				location.opponent_capture_current, location.opponent_capture_threshold, location.isCombatResolved]:
+			if not assert_test_true(observable.value_changed.get_connections().is_empty(), "Retained runtime location must release all scene subscriptions on exit"):
+				return false
+	return true
+
+func test_match_runtime_scene_bridge_shares_state_and_releases_on_teardown() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	if not assert_test_equal(game.game_data, runtime.data, "Game must expose runtime state, not maintain a second model"):
+		return false
+	if not assert_test_equal(game.interactions, runtime.interactions, "Runtime and scene prompts must share one cancellation owner"):
+		return false
+	var card: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	if not assert_test_true(card in runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER), "Legacy card creation must update the runtime-owned model"):
+		return false
+	var results: Array = []
+	_wait_runtime_bridge_choice(results)
+	if not assert_test_true(game.game_view.card_choice_picker.visible, "Runtime choice must reach the existing scene picker"):
+		return false
+	var game_ref: WeakRef = weakref(game)
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(results, [null], "Scene exit must cancel a prompt requested through the runtime"):
+		return false
+	if not assert_test_true(runtime.interactions.is_stopped(), "Scene exit must shut down its runtime"):
+		return false
+	if not assert_test_false(runtime.interactions.is_busy(), "Runtime shutdown must release scene-backed prompts"):
+		return false
+	if not assert_test_null(await runtime.choose_card([], true, null), "Retained stopped runtime must not reopen freed scene controls"):
+		return false
+	return assert_test_null(game_ref.get_ref(), "Retained runtime and presentation adapter must not retain the Game scene")
+
+func _wait_runtime_bridge_choice(results: Array) -> void:
+	results.append(await game.runtime.choose_card([CardLoaderAL.getCardByName("Goblin")], true, null))
+
+func test_combat_controller_position_exchange_updates_model_and_view() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var middle: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var last: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var opponent: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
+	var camped: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(game.exchange_card_positions_in_combat(first, last), "Game facade must delegate same-zone exchanges to the combat owner"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1), [last, middle, first], "Exchange must swap model order without moving the middle card"):
+		return false
+	var first_view: Card = game.game_view.get_card_view(first)
+	var middle_view: Card = game.game_view.get_card_view(middle)
+	var last_view: Card = game.game_view.get_card_view(last)
+	var parent: Node = first_view.get_parent()
+	if not assert_test_equal(parent.get_children(), [last_view, middle_view, first_view], "View order must match the combat model"):
+		return false
+	if not assert_test_equal(game.combat.get_creatures_in_front(last), [opponent], "Front targeting must immediately use the exchanged order"):
+		return false
+	if not assert_test_false(game.combat.exchange_positions(last, opponent), "Combat owner must reject exchanges across opposing sides"):
+		return false
+	if not assert_test_false(game.combat.exchange_positions(last, camped), "Combat owner must reject exchanges with camp cards"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1), [last, middle, first], "Rejected exchanges must not mutate combat order"):
+		return false
+	var controller: CombatController = game.combat
+	var game_ref: WeakRef = weakref(game)
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_not_null(controller, "Test must retain the combat owner across teardown"):
+		return false
+	return assert_test_null(game_ref.get_ref(), "Neither the retained combat owner nor its internal resolver may retain Game")
+
+func test_orphaned_registry_clears_on_teardown_without_retaining_game() -> bool:
+	var registry: OrphanedAbilityRegistry = game.orphaned_registry
+	var game_ref: WeakRef = weakref(game)
+	var source := CardData.new()
+	source.cardName = "Persistent Teardown Source"
+	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	game.register_orphaned_ability(ability)
+	if not assert_test_equal(registry.abilities, [ability], "Registry must own the live ability before teardown"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(registry.abilities.is_empty(), "Game exit must clear even persistent abilities from a retained registry"):
+		return false
+	if not assert_test_null(ability.game_ref.get_ref(), "Retained ability must not keep Game alive"):
+		return false
+	return assert_test_null(game_ref.get_ref(), "Retained registry must not keep Game alive")
+
+func test_battle_outcome_coordinator_does_not_retain_game() -> bool:
+	var coordinator: BattleOutcomeCoordinator = game.outcomes
+	var game_ref: WeakRef = weakref(game)
+	var view: CombatZone = game.game_view.combat_zones[0]
+	var location: CombatLocationData = view.location_data
+	var before: int = location.player_capture_current.value
+	game._apply_damage_to_location(0, true, view)
+	if not assert_test_equal(location.player_capture_current.value, before, "Nonpositive location damage must leave capture progress unchanged"):
+		return false
+	game._apply_damage_to_location(1, true, view)
+	await game.game_view.flush_resolved_events()
+	if not assert_test_equal(location.player_capture_current.value, before + 1, "Location damage facade must update the coordinator's capture state"):
+		return false
+	game.combat_finished = true
+	if not assert_test_true(coordinator.finished, "Game's compatibility property must share the outcome owner's completion flag"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(coordinator.finished, "Retained outcome owner must remain available for the lifetime check"):
+		return false
+	return assert_test_null(game_ref.get_ref(), "Outcome owner must not retain Game after teardown")
+
+func test_deck_coordinator_creates_drawable_views_and_releases_with_game() -> bool:
+	var template: CardData = CardLoaderAL.getCardByName("Goblin")
+	game.game_data.playerDeckList.deck_cards = [template]
+	var coordinator: DeckCoordinator = game.decks
+	var game_ref: WeakRef = weakref(game)
+	game.replenish_deck_zone(GameZone.e.DECK_PLAYER)
+	var card: CardData = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)[0]
+	if not assert_test_true(card != template and card.playerOwned and card.playerControlled, "Deck owner must use the shared owned-card creation path"):
+		return false
+	if not assert_test_null(game.game_view.get_card_view(card), "Deck containers must retain lazy view creation until a card is drawn"):
+		return false
+	await game.drawCard(1, true)
+	if not assert_test_equal(card.current_zone, GameZone.e.HAND_PLAYER, "Replenished card must pass through the normal draw pipeline"):
+		return false
+	if not assert_test_not_null(game.game_view.get_card_view(card), "Drawing a replenished card must create its view"):
+		return false
+	if not assert_test_equal(game.game_view.get_card_view(card).get_parent(), game.game_view.player_hand, "Draw must finish with its view in the player's hand"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_not_null(coordinator, "Test must retain the collaborator across teardown"):
+		return false
+	return assert_test_null(game_ref.get_ref(), "Retaining the deck coordinator must not retain Game")
+
 func test_player_movement_permission_uses_current_control() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	card_data.playerOwned = false
@@ -61,32 +286,118 @@ func test_player_movement_permission_uses_current_control() -> bool:
 	if not assert_test_false(locked, "Game locks prevent manual movement"):
 		return false
 	var pool: Array[CardData] = [card_data]
-	SelectionRequest.reset().with_pool(pool)
+	var request: SelectionRequest = SelectionRequest.new().with_pool(pool)
 	var results: Array = []
-	_run_managed_selection(results)
+	_run_managed_selection(results, request)
 	if not await waitForSelectionStart(30):
 		return false
 	var selecting: bool = game.can_player_move_card(card_data)
 	game.cancelSelection()
 	return assert_test_false(selecting, "Target selection must not start a drag")
 
-func _run_managed_selection(results: Array) -> void:
-	results.append(await game.start_card_selection())
+func _run_managed_selection(results: Array, request: SelectionRequest) -> void:
+	results.append(await game.start_card_selection(request))
+
+func test_prompt_coordinator_uses_independent_explicit_requests() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var other: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var request: SelectionRequest = SelectionRequest.new().with_pool([first]).with_preselected([first])
+	var other_request: SelectionRequest = SelectionRequest.new().with_pool([other]).with_preselected([other])
+	var result: Variant = await game.prompts.select_cards(request)
+	if not assert_test_equal(result, [first], "Prompt coordinator must use the request passed to this invocation"):
+		return false
+	var other_result: Variant = await game.prompts.select_cards(other_request)
+	if not assert_test_equal(other_result, [other], "A second prompt must use its own explicit request"):
+		return false
+	if not assert_test_false(game.interactions.is_busy(), "Direct prompt entry must release the shared session"):
+		return false
+	return assert_test_equal(game.game_view._btn_stack.size(), 1, "Preselected prompt must not acquire persistent controls")
+
+func test_prompt_coordinator_releases_active_choice_on_game_teardown() -> bool:
+	var coordinator_ref: WeakRef = weakref(game.prompts)
+	var interactions: InteractionCoordinator = game.interactions
+	var results: Array[OperationResult] = []
+	_run_draft_for_ui_shutdown({"Archetype": "Punglynd", "Mandatory": false}, results)
+	if not assert_test_true(game.game_view.card_choice_picker.visible, "Test must tear down an active picker"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(results.size(), 1, "Teardown must release the caller awaiting the extracted coordinator"):
+		return false
+	if not assert_test_equal(results[0].status, OperationResult.Status.CANCELLED, "Teardown must preserve shutdown rather than player-decline semantics"):
+		return false
+	if not assert_test_false(interactions.is_busy(), "No prompt session may survive game teardown"):
+		return false
+	return assert_test_null(coordinator_ref.get_ref(), "Prompt callbacks must not keep the extracted coordinator or game alive")
+
+func test_cast_coordinator_releases_pending_cast_on_game_teardown() -> bool:
+	var source: CardData = createCardFromName("Bolt", GameZone.e.HAND_PLAYER)
+	createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	setPlayerGold(5)
+	var coordinator_ref: WeakRef = weakref(game.casting)
+	var game_ref: WeakRef = weakref(game)
+	var interactions: InteractionCoordinator = game.interactions
+	var completed: Array = []
+	_capture_cast_result(source, GameZone.e.LOCATION_2_PLAYER_CAMP, completed)
+	if not await waitForSelectionStart(30):
+		return false
+	if not assert_test_true(interactions.is_busy(), "Teardown must exercise a suspended cast and its nested target prompt"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(completed, [false], "Teardown must release the casting caller exactly once without playing"):
+		return false
+	if not assert_test_false(interactions.is_busy(), "Cast and nested prompt sessions must both close during teardown"):
+		return false
+	if not assert_test_null(game_ref.get_ref(), "Pending cast callbacks must not retain Game after shutdown"):
+		return false
+	return assert_test_null(coordinator_ref.get_ref(), "Suspended cast must not retain its extracted coordinator")
+
+func _capture_cast_result(card: CardData, destination: GameZone.e, results: Array) -> void:
+	results.append(await game.tryPlayCard(card, destination))
+
+func test_resolution_coordinator_releases_active_trigger_on_game_teardown() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var coordinator_ref: WeakRef = weakref(game.resolution)
+	var game_ref: WeakRef = weakref(game)
+	var interactions: InteractionCoordinator = game.interactions
+	game.trigger_queue.add_resolvable(source, {
+		"type": "InstructionContinuation", "effect_type": EffectType.Type.DRAFT
+	}, {"Archetype": "Punglynd", "Mandatory": false})
+	var completed: Array = []
+	_capture_resolution_guard_after_drain(completed)
+	if not assert_test_true(game.game_view.card_choice_picker.visible, "Queued instruction must suspend in a real choice prompt"):
+		return false
+	if not assert_test_true(game.is_resolving_triggers, "The extracted drain must retain its guard while awaiting UI"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(completed, [false], "Shutdown must release the drain exactly once and unwind its guard"):
+		return false
+	if not assert_test_false(interactions.is_busy(), "No trigger-owned prompt session may survive shutdown"):
+		return false
+	if not assert_test_null(game_ref.get_ref(), "The suspended resolution must not retain Game"):
+		return false
+	return assert_test_null(coordinator_ref.get_ref(), "Resolution callbacks must release their owner after teardown")
+
+func _capture_resolution_guard_after_drain(results: Array) -> void:
+	await game.resolve_queue()
+	results.append(game.is_resolving_triggers)
 
 func test_managed_selection_restores_source_and_releases_commands() -> bool:
 	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var target: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = source.get_card_object()
+	var card: Card = game.game_view.get_card_view(source)
 	var position_before: Vector3 = card.position
 	var pool: Array[CardData] = [target]
-	SelectionRequest.reset().with_pool(pool).with_casting_card(source)
+	var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_casting_card(source)
 	var results: Array = []
-	_run_managed_selection(results)
+	_run_managed_selection(results, request)
 	if not await waitForSelectionStart(30):
 		return false
 	if not assert_test_false(game.can_player_issue_commands(), "Selection owns input until cleanup completes"):
 		return false
-	game.selection_manager.handle_card_click(target.get_card_object())
+	game.selection_manager.handle_card_click(game.game_view.get_card_view(target))
 	if not assert_test_equal(results, [pool], "Selection should return its chosen cards"):
 		return false
 	if not assert_test_false(game.interactions.is_busy(), "A standalone selection must release its session"):
@@ -108,7 +419,7 @@ func test_managed_cast_cancellation_during_preparation_restores_hand() -> bool:
 		return false
 	if not assert_test_equal(completed.size(), 1, "Cancellation should release the cast waiter"):
 		return false
-	if not assert_test_equal(source.get_card_object().get_parent(), game.game_view.player_hand, "Cancelled cast returns to its hand"):
+	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.player_hand, "Cancelled cast returns to its hand"):
 		return false
 	if not assert_test_equal(game.game_data.player_gold.getValue(), 5.0, "Cancelled preparation must not spend gold"):
 		return false
@@ -120,7 +431,7 @@ func test_managed_cast_cleanup_does_not_restore_forcibly_moved_card() -> bool:
 	var completed: Array = []
 	_play_card_for_view_test(source, GameZone.e.LOCATION_1_PLAYER_CAMP, completed)
 	await game.execute_move_card(source, GameZone.e.LOCATION_2_PLAYER_CAMP)
-	if not assert_test_equal(source.get_card_object().get_parent(), game.game_view.combat_zones[1].ally_camp, "Cancelled cast must not restore a newer forced move"):
+	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.combat_zones[1].ally_camp, "Cancelled cast must not restore a newer forced move"):
 		return false
 	return assert_test_false(game.interactions.is_busy(), "Superseded preparation releases the cast session")
 
@@ -128,16 +439,16 @@ func test_managed_cast_failed_payment_restores_hand() -> bool:
 	var source: CardData = createCardFromName("Bolt", GameZone.e.HAND_PLAYER)
 	createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	setPlayerGold(0)
-	var selections := SelectionManager.CardPlaySelections.new()
+	var selections := MatchSelections.CardPlaySelections.new()
 	selections.spell_targets.append(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)[0])
 	await game.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
-	if not assert_test_equal(source.get_card_object().get_parent(), game.game_view.player_hand, "Payment failure must restore the cast preview"):
+	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.player_hand, "Payment failure must restore the cast preview"):
 		return false
 	return assert_test_true(game.can_player_issue_commands(), "Payment failure cannot leave player input restricted")
 
 func test_managed_selection_immediate_confirmation_releases_session() -> bool:
-	SelectionRequest.reset().with_count(0)
-	var result: Variant = await game.start_card_selection()
+	var request: SelectionRequest = SelectionRequest.new().with_count(0)
+	var result: Variant = await game.start_card_selection(request)
 	if not assert_test_equal(result, [], "Immediate completion must not lose the selection result"):
 		return false
 	if not assert_test_false(game.selection_manager.is_selecting(), "Immediate completion must clean up selection UI"):
@@ -147,9 +458,9 @@ func test_managed_selection_immediate_confirmation_releases_session() -> bool:
 func test_managed_selection_can_cancel_when_it_starts() -> bool:
 	var source: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var pool: Array[CardData] = [source]
-	SelectionRequest.reset().with_pool(pool)
+	var request: SelectionRequest = SelectionRequest.new().with_pool(pool)
 	game.selection_manager.selection_started.connect(game.cancelSelection, CONNECT_ONE_SHOT)
-	var result: Variant = await game.start_card_selection()
+	var result: Variant = await game.start_card_selection(request)
 	if not assert_test_null(result, "Immediate cancellation returns rejection"):
 		return false
 	if not assert_test_false(game.game_view.secondary_action_button.visible, "Cancelled setup must not reopen selection buttons"):
@@ -163,7 +474,7 @@ func test_managed_ability_selection_success_releases_parent() -> bool:
 	_run_managed_ability(source, results)
 	if not await waitForSelectionStart(30):
 		return false
-	game.selection_manager.handle_card_click(victim.get_card_object())
+	game.selection_manager.handle_card_click(game.game_view.get_card_view(victim))
 	var deadline: int = Time.get_ticks_msec() + 2000
 	while results.is_empty() and Time.get_ticks_msec() < deadline:
 		await test_runner.get_tree().process_frame
@@ -206,7 +517,7 @@ func test_merchant_draft_releases_ui_before_recycle_cancel() -> bool:
 			draft_sessions.append(game.interactions.current())
 			picker.call_deferred("_on_card_clicked", picker.h_box_container.get_child(0)))
 	game.selection_manager.selection_started.connect(func() -> void:
-		if SelectionRequest.current.context.begins_with("replace_for_"):
+		if game.selection_manager.current_selection.request.context.begins_with("replace_for_"):
 			game.game_view.main_action_button.call_deferred("emit_signal", "pressed")
 		else:
 			handoff.append(not picker.visible)
@@ -303,15 +614,15 @@ func test_shutdown_while_draft_is_closing_does_not_start_next_prompt() -> bool:
 
 func test_enter_play_recycle_prompt_keeps_merchant_in_its_battlefield_slot() -> bool:
 	var source: CardData = createCardFromName("Punglynd Merchant", GameZone.e.LOCATION_2_PLAYER_CAMP)
-	var card: Card = source.get_card_object()
+	var card: Card = game.game_view.get_card_view(source)
 	await game.get_tree().create_timer(0.1).timeout
 	var parent: Node = card.get_parent()
 	var position_before: Vector3 = card.position
 	var visual_before: Vector3 = card.card_representation.global_position
 	var observations: Array[bool] = []
 	game.selection_manager.selection_started.connect(func() -> void:
-		observations.append(SelectionRequest.current.source_card == source)
-		observations.append(SelectionRequest.current.casting_card == null)
+		observations.append(game.selection_manager.current_selection.request.source_card == source)
+		observations.append(game.selection_manager.current_selection.request.casting_card == null)
 		observations.append(card.position.is_equal_approx(position_before))
 		observations.append(card.card_representation.global_position.is_equal_approx(visual_before))
 		game.selection_manager.call_deferred("cancel_selection"), CONNECT_ONE_SHOT)
@@ -432,11 +743,26 @@ func test_managed_interaction_teardown_releases_waiters() -> bool:
 		return false
 	return assert_test_equal(completed.size(), 1, "Teardown must release the cast's waiter")
 
+func test_player_command_queue_does_not_outlive_game_teardown() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
+	var queue_ref: WeakRef = weakref(game.player_commands)
+	var command: PlayerCommand = game.submit_player_drop(source, null)
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(command.status, PlayerCommand.Status.CANCELLED, "Game teardown must cancel the extracted owner's queued work"):
+		return false
+	if not assert_test_false(source.command_state_changed.has_connections(), "Teardown must disconnect command invalidation listeners"):
+		return false
+	if not assert_test_null(queue_ref.get_ref(), "Queue must not retain itself or the destroyed game through readiness subscriptions"):
+		return false
+	return assert_test_not_null(lock, "Keeping a lock token must not keep the queue alive")
+
 func test_player_drop_waits_for_unrelated_animation_and_preserves_pending_preview() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var moving: Card = first.get_card_object()
-	var card: Card = second.get_card_object()
+	var moving: Card = game.game_view.get_card_view(first)
+	var card: Card = game.game_view.get_card_view(second)
 	await game.get_tree().create_timer(0.1).timeout
 	var active: CardAnimator.Playback = moving.getAnimator().move_to_position(moving.position, 10.0)
 	active.tween.pause()
@@ -474,11 +800,11 @@ func test_ability_click_waits_for_other_gameplay_animation() -> bool:
 	ability.effect_parameters = {"Amount": 7}
 	source.activated_abilities.append(ability)
 	await game.get_tree().create_timer(0.1).timeout
-	var animator: CardAnimator = moving.get_card_object().getAnimator()
-	var blocking: CardAnimator.Playback = animator.move_to_position(moving.get_card_object().position, 10.0)
+	var animator: CardAnimator = game.game_view.get_card_view(moving).getAnimator()
+	var blocking: CardAnimator.Playback = animator.move_to_position(game.game_view.get_card_view(moving).position, 10.0)
 	blocking.tween.pause()
 	var before: int = game.game_data.player_gold.value
-	game._on_left_click(source.get_card_object())
+	game._on_left_click(game.game_view.get_card_view(source))
 	await game.get_tree().process_frame
 	if not assert_test_equal(game.game_data.player_gold.value, before, "Ability click must not execute while another card's gameplay blocks the queue"):
 		return false
@@ -494,12 +820,48 @@ func test_ability_click_waits_for_other_gameplay_animation() -> bool:
 		return false
 	return assert_test_equal(game.game_data.player_gold.value, before + 7, "Queued ability must resolve once")
 
+func test_shutdown_during_strike_prompt_releases_combat_collection() -> bool:
+	var player: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var opponent: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
+	var ability := TriggeredAbility.new(player, TriggeredAbility.GameEventType.STRIKE, EffectType.Type.DRAFT)
+	ability.effect_parameters = {"Archetype": "Punglynd", "Mandatory": false}
+	player.triggered_abilities.append(ability)
+	ability.register_to_game(game)
+	var completed: Array[bool] = []
+	_resolve_buffered_combat(completed)
+	if not assert_test_true(game.game_view.card_choice_picker.visible and game.game_view._collecting_combat,
+			"Combat must suspend in a strike prompt after presentation collection opens"):
+		return false
+	# Seed the same buffers later strikes would fill, ensuring cleanup releases
+	# retained model references as well as the blocking flag.
+	game.game_view.record_combat_hit(player, opponent)
+	game.game_view.queue_resolved_event({
+		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
+		"data": {"presentation": {"text": "Cancelled", "position": Vector3.ZERO}}
+	})
+	if not assert_test_true(not game.game_view._combat_hits.is_empty() and not game.game_view._combat_presentations.is_empty(),
+			"The regression must exercise nonempty combat buffers"):
+		return false
+	game.interactions.shutdown()
+	if not assert_test_equal(completed, [true], "Cancelled prompt must let combat unwind"):
+		return false
+	if not assert_test_false(game.game_view._collecting_combat or game.game_view._playing_combat or
+			game.game_view.has_blocking_presentation(), "Cancelled combat must release collection and playback ownership"):
+		return false
+	if not assert_test_true(game.game_view._combat_hits.is_empty() and game.game_view._combat_presentations.is_empty(),
+			"Cancelled combat must discard buffered hits and event records"):
+		return false
+	if not assert_test_equal([player.damage, opponent.damage, game.state_based_defer_depth], [0, 0, 0],
+			"Cancelled strike must not apply damage, and deferred state checks must unwind"):
+		return false
+	return assert_test_false(game.playerControlLock.isLocked(), "Cancelled combat must release its control lock")
+
 func test_shutdown_during_combat_animation_unwinds_without_finishing_turn() -> bool:
 	var player: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var opponent: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
 	await game.get_tree().create_timer(0.1).timeout
 	var animators: Array[CardAnimator] = [
-		player.get_card_object().getAnimator(), opponent.get_card_object().getAnimator()
+		game.game_view.get_card_view(player).getAnimator(), game.game_view.get_card_view(opponent).getAnimator()
 	]
 	var paused: Array[CardAnimator.Playback] = []
 	for animator: CardAnimator in animators:
@@ -535,9 +897,69 @@ func test_shutdown_during_combat_animation_unwinds_without_finishing_turn() -> b
 		return false
 	return assert_test_false(game.playerControlLock.isLocked(), "Cancelled presentation must release combat and turn locks")
 
+func test_combat_controller_releases_suspended_combat_on_game_teardown() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.ATTACK_DECLARED, EffectType.Type.DRAFT)
+	ability.effect_parameters = {"Archetype": "Punglynd", "Mandatory": false}
+	source.triggered_abilities.append(ability)
+	ability.register_to_game(game)
+	var controller_ref: WeakRef = weakref(game.combat)
+	var game_ref: WeakRef = weakref(game)
+	var lock: PlayerControlLock = game.playerControlLock
+	var interactions: InteractionCoordinator = game.interactions
+	var completed: Array[bool] = []
+	_resolve_buffered_combat(completed)
+	if not assert_test_true(game.game_view.card_choice_picker.visible, "Combat must suspend in its attack-declared trigger's prompt"):
+		return false
+	if not assert_test_true(lock.isLocked(), "The combat resolver must retain input ownership while a trigger awaits UI"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(completed, [true], "Teardown must release the combat caller exactly once"):
+		return false
+	if not assert_test_false(lock.isLocked() or interactions.is_busy(), "Teardown must release combat input and nested prompt ownership"):
+		return false
+	if not assert_test_null(game_ref.get_ref(), "Suspended combat must not retain Game after teardown"):
+		return false
+	return assert_test_null(controller_ref.get_ref(), "Combat owner and its internal resolver must be released with their game")
+
+func test_movement_coordinator_releases_enter_play_prompt_on_game_teardown() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, EffectType.Type.DRAFT)
+	ability.effect_parameters = {"Archetype": "Punglynd", "Mandatory": false}
+	source.triggered_abilities.append(ability)
+	ability.register_to_game(game)
+	var coordinator_ref: WeakRef = weakref(game.movement)
+	var game_ref: WeakRef = weakref(game)
+	var interactions: InteractionCoordinator = game.interactions
+	var completed: Array[bool] = []
+	_capture_movement_result(source, completed)
+	for attempt: int in range(100):
+		if game.game_view.card_choice_picker.visible:
+			break
+		await game.get_tree().create_timer(0.01).timeout
+	if not assert_test_true(game.game_view.card_choice_picker.visible, "Movement must suspend in its enter-play trigger's real choice prompt"):
+		return false
+	if not assert_test_equal(source.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Model movement must precede its entry trigger"):
+		return false
+	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.combat_zones[1].ally_camp, "Entry trigger must wait for the view to reach the new camp"):
+		return false
+	await test_runner.cleanup_game()
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(completed, [true], "Teardown must release movement once while preserving its already-applied zone change"):
+		return false
+	if not assert_test_false(interactions.is_busy(), "Movement-owned trigger prompt must close during teardown"):
+		return false
+	if not assert_test_null(game_ref.get_ref(), "Suspended movement must not retain Game after teardown"):
+		return false
+	return assert_test_null(coordinator_ref.get_ref(), "Movement callbacks must release their coordinator")
+
+func _capture_movement_result(card: CardData, results: Array[bool]) -> void:
+	results.append(await game.execute_move_card(card, GameZone.e.LOCATION_2_PLAYER_CAMP))
+
 func test_rejected_pending_preview_does_not_cancel_new_gameplay() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var card: Card = data.get_card_object()
+	var card: Card = game.game_view.get_card_view(data)
 	await game.get_tree().create_timer(0.1).timeout
 	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
 	var command: PlayerCommand = game.submit_player_drop(data, null)
@@ -553,7 +975,7 @@ func test_rejected_pending_preview_does_not_cancel_new_gameplay() -> bool:
 
 func test_selection_interrupts_drag_and_blocks_new_queued_drops() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var card: Card = data.get_card_object()
+	var card: Card = game.game_view.get_card_view(data)
 	await game.get_tree().create_timer(0.1).timeout
 	if not assert_test_true(game.game_view.try_start_player_card_drag(card), "Idle hand card must be draggable"):
 		return false
@@ -563,13 +985,13 @@ func test_selection_interrupts_drag_and_blocks_new_queued_drops() -> bool:
 		observations.append(not card.getAnimator().is_being_dragged())
 		observations.append(not game.game_view.can_start_player_card_movement(card))
 		game.cancelSelection(), CONNECT_ONE_SHOT)
-	SelectionRequest.reset().with_pool([data]).with_count(1).with_description("card").with_context("drag_priority")
-	await game.start_card_selection()
+	var request: SelectionRequest = SelectionRequest.new().with_pool([data]).with_count(1).with_description("card").with_context("drag_priority")
+	await game.start_card_selection(request)
 	return assert_test_equal(observations, [true, true], "Mandatory selection input must interrupt and prevent unrelated dragging")
 
 func test_immediately_rejected_drop_restores_layout_without_overriding_owners() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = data.get_card_object()
+	var card: Card = game.game_view.get_card_view(data)
 	await game.get_tree().create_timer(0.1).timeout
 	if not assert_test_true(game.game_view.try_start_player_card_drag(card), "Idle card must start dragging"):
 		return false
@@ -646,7 +1068,7 @@ func test_queued_hand_actions_survive_switching_displayed_hand() -> bool:
 
 func test_rejected_pending_card_restores_latest_hand_layout() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var card: Card = data.get_card_object()
+	var card: Card = game.game_view.get_card_view(data)
 	await game.get_tree().create_timer(0.1).timeout
 	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
 	card.card_representation.global_position = Vector3(1, 1, 0)
@@ -663,7 +1085,8 @@ func test_rejected_pending_card_restores_latest_hand_layout() -> bool:
 	return assert_test_true(card.card_representation.position.is_zero_approx(), "Rejected preview must return fully to its authoritative slot")
 
 func test_hand_hover_lifts_an_extra_100_screen_pixels() -> bool:
-	var card: Card = createCardFromName("Goblin", GameZone.e.HAND_PLAYER).get_card_object()
+	var card_data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var card: Card = game.game_view.get_card_view(card_data)
 	card.getAnimator().cancel_animation()
 	var camera: Camera3D = card.get_viewport().get_camera_3d()
 	var previous_target: Vector2 = camera.unproject_position(card.to_global(Vector3(0, 0.1, -0.3)))
@@ -702,19 +1125,76 @@ func _resolve_buffered_combat(results: Array[bool]) -> void:
 	await game.resolveCombatInZone(GameZone.e.COMBAT_PLAYER_1)
 	results.append(true)
 
+func test_floating_text_does_not_block_events_combat_or_commands() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await game.get_tree().create_timer(0.1).timeout
+	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
+	ability.effect_parameters = {"Amount": 1}
+	source.activated_abilities.append(ability)
+	var view: GameView = game.game_view
+	var before: Array[Tween] = game.get_tree().get_processed_tweens()
+	for type: EffectType.Type in [EffectType.Type.DEAL_DAMAGE, EffectType.Type.HEAL,
+			EffectType.Type.PUMP, EffectType.Type.SWITCH_POSITIONS]:
+		view.queue_resolved_event({
+			"event_type": type, "success": true,
+			"data": {"presentation": {"position": Vector3.ZERO, "text": "Feedback", "color": Color.WHITE}}
+		})
+	var flushed: Array[bool] = []
+	_flush_events_and_record(flushed)
+	view.begin_combat()
+	game.runtime.apply_location_damage(0, 1, true)
+	var finished: Array[bool] = []
+	_finish_combat_presentation(finished)
+	var floating: Array[Tween] = []
+	for tween: Tween in game.get_tree().get_processed_tweens():
+		if tween not in before:
+			tween.pause()
+			floating.append(tween)
+	var feedback_labels: int = 0
+	for child: Node in game.get_children():
+		if child is Label3D and (child.text == "Feedback" or child.text == "+1 Capture"):
+			feedback_labels += 1
+	if not assert_test_equal(feedback_labels, 5, "Every floating-text event, including capture, must create its visible label"):
+		return false
+	if not assert_test_true(floating.size() >= feedback_labels, "Every feedback label must have a live animation"):
+		return false
+	if not assert_test_equal([flushed, finished], [[true], [true]], "Event flush and combat completion must return before floating text finishes"):
+		return false
+	if not assert_test_false(view.has_blocking_presentation() or view._presenting_events, "Floating text must not retain gameplay presentation ownership"):
+		return false
+	var gold: int = game.game_data.player_gold.value
+	var command: PlayerCommand = game.submit_player_activation(source, ability)
+	for attempt: int in range(10):
+		if command.status not in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_equal(command.status, PlayerCommand.Status.COMPLETED, "Player commands must execute while floating text remains paused"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, gold + 1, "The command must actually apply its gameplay effect"):
+		return false
+	for tween: Tween in floating:
+		if not assert_test_true(tween.is_valid(), "Commands must complete while cosmetic tweens still exist"):
+			return false
+		tween.play()
+	return true
+
+func _flush_events_and_record(results: Array[bool]) -> void:
+	await game.game_view.flush_resolved_events()
+	results.append(true)
+
 func test_lethal_combat_presents_before_deaths_and_camp_returns() -> bool:
 	var attacker: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var defender: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
 	var results: Array[bool] = []
 	_resolve_buffered_combat(results)
 	for attempt: int in range(60):
-		var animator: CardAnimator = attacker.get_card_object().getAnimator()
+		var animator: CardAnimator = game.game_view.get_card_view(attacker).getAnimator()
 		if animator._current_animation_name == "animate_combat_strike":
 			break
 		await game.get_tree().create_timer(0.01).timeout
-	if not assert_test_equal(attacker.get_card_object().getAnimator()._current_animation_name, "animate_combat_strike", "Combat must play its buffered strike before removing lethal fighters"):
+	if not assert_test_equal(game.game_view.get_card_view(attacker).getAnimator()._current_animation_name, "animate_combat_strike", "Combat must play its buffered strike before removing lethal fighters"):
 		return false
-	if not assert_test_equal(defender.get_card_object().getAnimator()._current_animation_name, "animate_combat_strike", "Both lethal fighters must strike in the same clash"):
+	if not assert_test_equal(game.game_view.get_card_view(defender).getAnimator()._current_animation_name, "animate_combat_strike", "Both lethal fighters must strike in the same clash"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(attacker), GameZone.e.COMBAT_PLAYER_1, "Attacker must remain in combat during playback"):
 		return false
@@ -740,7 +1220,7 @@ func test_combat_buffer_defers_damage_and_plays_both_strikes_once() -> bool:
 	view.queue_resolved_event({
 		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true, "source": attacker,
 		"data": {"target": defender, "presentation": {
-			"position": defender.get_card_object().global_position, "text": "-1", "color": Color.RED
+			"position": game.game_view.get_card_view(defender).global_position, "text": "-1", "color": Color.RED
 		}}
 	})
 	await view.flush_resolved_events()
@@ -748,8 +1228,8 @@ func test_combat_buffer_defers_damage_and_plays_both_strikes_once() -> bool:
 		return false
 	var results: Array[bool] = []
 	_finish_combat_presentation(results)
-	var attack: CardAnimator.Playback = attacker.get_card_object().getAnimator().current_animation
-	var defend: CardAnimator.Playback = defender.get_card_object().getAnimator().current_animation
+	var attack: CardAnimator.Playback = game.game_view.get_card_view(attacker).getAnimator().current_animation
+	var defend: CardAnimator.Playback = game.game_view.get_card_view(defender).getAnimator().current_animation
 	if not assert_test_not_null(attack, "The attacker must animate when combat finishes"):
 		return false
 	if not assert_test_not_null(defend, "The defender must animate concurrently, not in a second exchange"):
@@ -767,8 +1247,10 @@ func test_combat_buffer_defers_damage_and_plays_both_strikes_once() -> bool:
 	return assert_test_true(view._combat_hits.is_empty() and view._combat_presentations.is_empty(), "Finished combat must clear its buffer")
 
 func test_combat_strike_meets_between_cards_without_moving_layout() -> bool:
-	var attacker: Card = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP).get_card_object()
-	var defender: Card = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP).get_card_object()
+	var attacker_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var defender_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP)
+	var attacker: Card = game.game_view.get_card_view(attacker_data)
+	var defender: Card = game.game_view.get_card_view(defender_data)
 	await game.get_tree().process_frame
 	attacker.getAnimator().cancel_animation()
 	defender.getAnimator().cancel_animation()
@@ -803,7 +1285,7 @@ func test_combat_strike_meets_between_cards_without_moving_layout() -> bool:
 
 func test_drag_rechecks_permission_before_animation() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	var input: PlayerControl = game.player_control
 	input._begin_press(card, Vector2.ZERO)
 	card_data.playerControlled = false
@@ -830,27 +1312,27 @@ func test_drag_threshold_keeps_the_pressed_card() -> bool:
 	var clicked: Array[Node3D] = []
 	var observer: Callable = func(target: Node3D) -> void: clicked.append(target)
 	input.leftClick.connect(observer)
-	input._begin_press(first.get_card_object(), Vector2.ZERO)
+	input._begin_press(game.game_view.get_card_view(first), Vector2.ZERO)
 	input._try_start_drag(Vector2(2, 0))
 	var release := InputEventMouseButton.new()
 	release.button_index = MOUSE_BUTTON_LEFT
 	release.position = Vector2(2, 0)
 	input._unhandled_input(release)
 	input.leftClick.disconnect(observer)
-	if not assert_test_equal(clicked, [first.get_card_object()], "Small pointer movements should remain clicks"):
+	if not assert_test_equal(clicked, [game.game_view.get_card_view(first)], "Small pointer movements should remain clicks"):
 		return false
-	input._begin_press(first.get_card_object(), Vector2.ZERO)
-	input.cardInHandUnderMouse = second.get_card_object()
+	input._begin_press(game.game_view.get_card_view(first), Vector2.ZERO)
+	input.cardInHandUnderMouse = game.game_view.get_card_view(second)
 	input._try_start_drag(Vector2(20, 0))
 	var dragged: Card = input.dragged_card
 	if is_instance_valid(dragged):
 		dragged.getAnimator().end_drag()
 	input.dragged_card = null
-	return assert_test_equal(dragged, first.get_card_object(), "Dragging must stay attached to the card originally pressed")
+	return assert_test_equal(dragged, game.game_view.get_card_view(first), "Dragging must stay attached to the card originally pressed")
 
 func test_losing_control_during_drag_restores_the_card() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	if not assert_test_true(game.game_view.try_start_player_card_drag(card), "Controlled card should start dragging"):
 		return false
 	card.card_representation.position = Vector3(1, 1, 0)
@@ -864,7 +1346,7 @@ func test_losing_control_during_drag_restores_the_card() -> bool:
 
 func test_system_movement_can_end_a_player_drag() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	game.game_view.try_start_player_card_drag(card)
 	await game.execute_move_card(card_data, GameZone.e.LOCATION_2_PLAYER_CAMP)
 	if not assert_test_false(card.getAnimator().is_being_dragged(), "A forced move should terminate the old drag"):
@@ -878,7 +1360,7 @@ func _prepare_selection_for_view_test(card: Card, results: Array[bool]) -> void:
 
 func test_selection_preparation_preserves_and_waits_for_second_shift() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	await game.game_view.animate_casting_preparation(card, false)
 	var results: Array[bool] = []
 	_prepare_selection_for_view_test(card, results)
@@ -894,10 +1376,10 @@ func test_selection_preparation_preserves_and_waits_for_second_shift() -> bool:
 class _FirstDrawReplacement extends ReplacementEffect:
 	var count: int = 0
 
-	func applies_to_specific(_context: Dictionary, _game_context: Game) -> bool:
+	func applies_to_specific(_context: Dictionary, _game_context: MatchRuntime) -> bool:
 		return count == 0
 
-	func apply_modification(context: Dictionary, _game_context: Game) -> Dictionary:
+	func apply_modification(context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
 		count += 1
 		context["event_was_replaced"] = true
 		return context
@@ -905,13 +1387,13 @@ class _FirstDrawReplacement extends ReplacementEffect:
 class _FirstDrawOwnerChange extends _FirstDrawReplacement:
 	const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
 
-	func apply_modification(context: Dictionary, _game_context: Game) -> Dictionary:
+	func apply_modification(context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
 		count += 1
 		context["eventOwner"] = GameEventScript.Owner.OPPONENT
 		return context
 
 class _MixedPresentationEffect extends Effect:
-	func create_events(_parameters: Dictionary, source: CardData, _game_context: Game) -> Array[GameEventScript]:
+	func create_events(_parameters: Dictionary, source: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 		return [
 			GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {"Targets": [source], "NumDamage": 1}, source),
 			GameEventScript.new(EffectType.Type.HEAL, {"Targets": [source], "Amount": 1}, source),
@@ -931,19 +1413,19 @@ func _check_grouped_draw(replacement: ReplacementEffect, expected: int) -> bool:
 	for index in range(3):
 		cards.append(createCardFromName("Goblin", GameZone.e.DECK_PLAYER))
 	if replacement:
-		ReplacementEffectRegistry.register_replacement_effect(replacement)
+		game.runtime.replacements.register_replacement_effect(replacement)
 	var results: Array = []
 	_start_draw_for_view_test(2 if replacement else 3, results)
 	var active_draws: int = 0
 	for card_data: CardData in cards:
-		var card: Card = card_data.get_card_object()
+		var card: Card = game.game_view.get_card_view(card_data)
 		if is_instance_valid(card) and card.getAnimator()._current_animation_name == "draw_card":
 			active_draws += 1
 	var deadline: int = Time.get_ticks_msec() + 5000
 	while results.is_empty() and Time.get_ticks_msec() < deadline:
 		await test_runner.get_tree().process_frame
 	if replacement:
-		ReplacementEffectRegistry.unregister_replacement_effect(replacement)
+		game.runtime.replacements.unregister_replacement_effect(replacement)
 	if not assert_test_false(results.is_empty(), "Draw animation must finish"):
 		return false
 	if not assert_test_equal(active_draws, expected, "All actual draws should animate in the same batch"):
@@ -972,18 +1454,18 @@ func test_redirected_draws_animate_from_each_deck_together() -> bool:
 	var player_card: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
 	var opponent_card: CardData = createCardFromName("Goblin", GameZone.e.DECK_OPPONENT, false)
 	var replacement := _FirstDrawOwnerChange.new(provider, {"EventType": EffectType.Type.DRAW}, {})
-	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	game.runtime.replacements.register_replacement_effect(replacement)
 	var results: Array = []
 	_start_draw_for_view_test(2, results)
-	var player_view: Card = player_card.get_card_object()
-	var opponent_view: Card = opponent_card.get_card_object()
+	var player_view: Card = game.game_view.get_card_view(player_card)
+	var opponent_view: Card = game.game_view.get_card_view(opponent_card)
 	var both_animating: bool = is_instance_valid(player_view) and is_instance_valid(opponent_view) \
 		and player_view.getAnimator()._current_animation_name == "draw_card" \
 		and opponent_view.getAnimator()._current_animation_name == "draw_card"
 	var deadline: int = Time.get_ticks_msec() + 5000
 	while results.is_empty() and Time.get_ticks_msec() < deadline:
 		await test_runner.get_tree().process_frame
-	ReplacementEffectRegistry.unregister_replacement_effect(replacement)
+	game.runtime.replacements.unregister_replacement_effect(replacement)
 	if not assert_test_false(results.is_empty(), "Redirected draw animations must finish"):
 		return false
 	if not assert_test_true(both_animating, "Draws to both hands should animate together"):
@@ -1012,7 +1494,7 @@ func test_mixed_event_types_have_separate_presentation_groups() -> bool:
 		return false
 	if not assert_test_true(timestamps[1] - timestamps[0] < 100, "Damage outcomes should start together"):
 		return false
-	return assert_test_true(timestamps[2] - timestamps[1] >= 1000, "Healing presentation should follow the damage group")
+	return assert_test_true(timestamps[2] - timestamps[1] < 100, "Healing feedback must start without waiting for damage text to finish")
 
 func test_animation_completion():
 	"""Test that card animations complete properly and take measurable time"""
@@ -1028,14 +1510,14 @@ func test_animation_completion():
 		await test_runner.get_tree().process_frame
 	if not assert_test_false(completed.is_empty(), "Card play should complete"):
 		return false
-	if not assert_test_true(card.get_card_object().card_representation.position.is_zero_approx(), "Completed play must finish at the destination"):
+	if not assert_test_true(game.game_view.get_card_view(card).card_representation.position.is_zero_approx(), "Completed play must finish at the destination"):
 		return false
 	assertCardExists("Goblin pair", "play")
 	return true
 
 func test_lower_priority_animation_does_not_create_tween() -> bool:
 	var card: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var animator: CardAnimator = card.get_card_object().getAnimator()
+	var animator: CardAnimator = game.game_view.get_card_view(card).getAnimator()
 	var active: CardAnimator.Playback = animator.move_to_position(Vector3.ZERO, 1.0)
 	var count_before: int = test_runner.get_tree().get_processed_tweens().size()
 	var rejected: CardAnimator.Playback = animator.lift_and_scale()
@@ -1054,7 +1536,7 @@ func _wait_for_playback(playback: CardAnimator.Playback, results: Array[bool]) -
 
 func test_replaced_animation_resumes_cancelled_waiters() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var animator: CardAnimator = card_data.get_card_object().getAnimator()
+	var animator: CardAnimator = game.game_view.get_card_view(card_data).getAnimator()
 	var original: CardAnimator.Playback = animator.move_to_position(Vector3(1, 0.1, 0), 1.0)
 	var results: Array[bool] = []
 	_wait_for_playback(original, results)
@@ -1076,7 +1558,7 @@ func test_replaced_animation_resumes_cancelled_waiters() -> bool:
 
 func test_card_removal_cancels_animation_waiters() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	var playback: CardAnimator.Playback = card.getAnimator().move_to_position(Vector3.ZERO, 5.0)
 	var results: Array[bool] = []
 	_wait_for_playback(playback, results)
@@ -1088,14 +1570,14 @@ func test_grid_reorganizes_remaining_card_after_move() -> bool:
 	var second: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_camp
 	await game.execute_move_card(first, GameZone.e.COMBAT_PLAYER_1)
-	var second_view: Card = second.get_card_object()
+	var second_view: Card = game.game_view.get_card_view(second)
 	if not assert_test_equal(second_view.get_parent(), grid, "Remaining card should stay in camp"):
 		return false
 	return assert_test_equal(second_view.position, Vector3(0, 0.1, 0), "Remaining card should move to the first slot")
 
 func test_grid_layout_calculation_has_no_animation_side_effects() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	var grid: GridContainer3D = card.get_parent()
 	var position_before: Vector3 = card.position
 	var tween_count: int = test_runner.get_tree().get_processed_tweens().size()
@@ -1111,8 +1593,10 @@ func test_battlefield_cards_use_doubled_spacing() -> bool:
 		GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP,
 		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_OPPONENT_1
 	]:
-		var first: Card = createCardFromName("Goblin", zone).get_card_object()
-		var second: Card = createCardFromName("Goblin", zone).get_card_object()
+		var first_data: CardData = createCardFromName("Goblin", zone)
+		var second_data: CardData = createCardFromName("Goblin", zone)
+		var first: Card = game.game_view.get_card_view(first_data)
+		var second: Card = game.game_view.get_card_view(second_data)
 		var grid: GridContainer3D = first.get_parent()
 		var positions: Dictionary[Card, Vector3] = grid.get_card_positions()
 		if not assert_test_true(is_equal_approx(positions[first].distance_to(positions[second]), 0.6), "Adjacent battlefield cards must be spaced 0.6 units apart on both sides, in camp and combat"):
@@ -1123,8 +1607,8 @@ func test_location_layout_moves_other_cards_without_interrupting_busy_card() -> 
 	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var busy: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var other: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var busy_view: Card = busy.get_card_object()
-	var other_view: Card = other.get_card_object()
+	var busy_view: Card = game.game_view.get_card_view(busy)
+	var other_view: Card = game.game_view.get_card_view(other)
 	var animator: CardAnimator = busy_view.getAnimator()
 	var active: CardAnimator.Playback = animator.move_to_position(busy_view.position, 5.0)
 	active.tween.pause()
@@ -1151,7 +1635,7 @@ func test_returning_from_compact_camp_restores_normal_hand_scale() -> bool:
 	zone.set_compact(true, 0)
 	await zone._resize_tween.finished
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var card: Card = card_data.get_card_object()
+	var card: Card = game.game_view.get_card_view(card_data)
 	await game.execute_move_card(card_data, GameZone.e.HAND_PLAYER)
 	if not assert_test_equal(card.get_parent(), game.game_view.player_hand, "Returned card should be parented to the hand"):
 		return false
@@ -1163,7 +1647,7 @@ func test_hand_layout_moves_other_cards_while_one_is_drawing() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var busy: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var other: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
-	var card: Card = busy.get_card_object()
+	var card: Card = game.game_view.get_card_view(busy)
 	var active: CardAnimator.Playback = card.getAnimator().draw_card(card.global_position, Vector3(0, 2, 1), card.global_position)
 	active.tween.pause()
 	var original: Vector3 = card.position
@@ -1172,7 +1656,7 @@ func test_hand_layout_moves_other_cards_while_one_is_drawing() -> bool:
 		return false
 	if not assert_test_equal(card.position, original, "Drawing card should keep its current slot until drawing finishes"):
 		return false
-	if not assert_test_true(is_equal_approx(other.get_card_object().position.x, 0.3), "Other hand cards should rearrange immediately"):
+	if not assert_test_true(is_equal_approx(game.game_view.get_card_view(other).position.x, 0.3), "Other hand cards should rearrange immediately"):
 		return false
 	card.getAnimator().cancel_animation()
 	var deadline: int = Time.get_ticks_msec() + 2000
@@ -1182,7 +1666,7 @@ func test_hand_layout_moves_other_cards_while_one_is_drawing() -> bool:
 
 func test_channeling_cleans_up_card_view() -> bool:
 	var card: CardData = createTestCard("Test Channel Card", 0, 2)
-	var card_view: Card = card.get_card_object()
+	var card_view: Card = game.game_view.get_card_view(card)
 	game.activeHand = game.game_view.player_hand
 	await game.tryMoveCard(card, game.game_view.channel_area)
 	await test_runner.get_tree().process_frame
@@ -1237,7 +1721,7 @@ func test_goblin_boss_extra_deck_casting():
 		return false
 	
 	# Prepare selection data with the two goblins to sacrifice
-	var selections = SelectionManager.CardPlaySelections.new()
+	var selections = MatchSelections.CardPlaySelections.new()
 	selections.add_sacrifice_target(goblins_in_play[0])
 	selections.add_sacrifice_target(goblins_in_play[1])
 	
@@ -1257,7 +1741,8 @@ func test_combat_zone_button_click():
 	setPlayerGold(99)
 	
 	var combat_zone: CombatZone = game.game_view.combat_zones[0]
-	var combat_data: CombatLocationData = game.game_data.get_combat_zone_data(combat_zone)
+	var combat_index: int = game.game_view.combat_zones.find(combat_zone)
+	var combat_data: CombatLocationData = game.game_data.get_combat_location(combat_index)
 	var player_card: CardData = createCardFromName("goblin pair", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var opponent_card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	if not assert_test_not_null(player_card, "Player creature should be created"):
@@ -1267,18 +1752,18 @@ func test_combat_zone_button_click():
 	
 	if not assert_test_false(combat_data.isCombatStarted, "Combat should initially be unstarted"):
 		return false
-	if not assert_test_false(game.game_data.is_combat_resolved(combat_zone), "Combat should initially be unresolved"):
+	if not assert_test_false(combat_data.isCombatResolved.value, "Combat should initially be unresolved"):
 		return false
 
 	await game._on_left_click(combat_zone.resolve_fight_button)
 	if not assert_test_true(combat_data.isCombatStarted, "First click should start combat"):
 		return false
-	if not assert_test_false(game.game_data.is_combat_resolved(combat_zone), "First click should not resolve combat"):
+	if not assert_test_false(combat_data.isCombatResolved.value, "First click should not resolve combat"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(opponent_card), GameZone.e.COMBAT_OPPONENT_1,
 			"First click should move the opponent creature from camp into combat"):
 		return false
-	if not assert_test_equal(opponent_card.get_card_object().get_parent(), combat_zone.opponent_side,
+	if not assert_test_equal(game.game_view.get_card_view(opponent_card).get_parent(), combat_zone.opponent_side,
 			"Opponent creature should be displayed in the combat grid"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
@@ -1289,15 +1774,15 @@ func test_combat_zone_button_click():
 	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.COMBAT_PLAYER_1,
 			"Player should be able to move the creature into combat"):
 		return false
-	if not assert_test_equal(player_card.get_card_object().get_parent(), combat_zone.ally_side,
+	if not assert_test_equal(game.game_view.get_card_view(player_card).get_parent(), combat_zone.ally_side,
 			"Player creature should be displayed in the combat grid"):
 		return false
 
 	game._on_left_click(combat_zone.resolve_fight_button)
 	var deadline: int = Time.get_ticks_msec() + 10000
-	while not game.game_data.is_combat_resolved(combat_zone) and Time.get_ticks_msec() < deadline:
+	while not combat_data.isCombatResolved.value and Time.get_ticks_msec() < deadline:
 		await test_runner.get_tree().process_frame
-	if not assert_test_true(game.game_data.is_combat_resolved(combat_zone), "Second click should resolve combat"):
+	if not assert_test_true(combat_data.isCombatResolved.value, "Second click should resolve combat"):
 		return false
 	if not assert_test_false(combat_data.isCombatStarted, "Combat should no longer be started after resolution"):
 		return false
@@ -1558,7 +2043,7 @@ func test_cancel_cast_mid_selection() -> bool:
 	if not await waitForSelectionStart(30):
 		return false
 
-	var target_card_obj = target_creature.get_card_object()
+	var target_card_obj: Card = game.game_view.get_card_view(target_creature)
 	if not assert_test_not_null(target_card_obj, "Goblin should have a Card view object"):
 		return false
 	game.selection_manager.handle_card_click(target_card_obj)
@@ -1665,7 +2150,7 @@ func test_death_from_the_grave_targeting() -> bool:
 							game.selection_manager._on_visualizer_card_clicked(child.cardData)
 							break
 				else:
-					var gc_card = gc.get_card_object()
+					var gc_card: Card = game.game_view.get_card_view(gc)
 					if gc_card and is_instance_valid(gc_card):
 						game.selection_manager.handle_card_click(gc_card)
 
@@ -1679,7 +2164,7 @@ func test_death_from_the_grave_targeting() -> bool:
 				state["second_confirm_immediate"] = not game.game_view.main_action_button.disabled
 
 				# Click the opponent creature directly (in-play, 3D world highlight path)
-				var opp_card = opp.get_card_object()
+				var opp_card: Card = game.game_view.get_card_view(opp)
 				if opp_card and is_instance_valid(opp_card):
 					game.selection_manager.handle_card_click(opp_card)
 

@@ -50,10 +50,10 @@ func owns(session: Session) -> bool:
 func current() -> Session:
 	return _sessions.back() if not _sessions.is_empty() else null
 
-func casting_card() -> Card:
+func casting_card_data() -> CardData:
 	for session: Session in _sessions:
 		if session.kind == Kind.CAST and is_instance_valid(session.source):
-			return session.source.get_card_object()
+			return session.source
 	return null
 
 func run(kind: Kind, operation: Callable, source: CardData = null, parent: Session = null) -> Variant:

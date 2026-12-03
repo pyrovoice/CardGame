@@ -3,7 +3,7 @@ class_name DrawCardEffect
 
 ## Effect that draws cards
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	# defined and amount are already parsed by _parse_parameters()
 	if defined != "You":
 		print("⚡ Draw card triggered by: ", source_card_data.cardName if source_card_data else "Game")

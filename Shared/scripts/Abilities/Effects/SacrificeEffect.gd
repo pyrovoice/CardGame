@@ -4,7 +4,7 @@ class_name SacrificeEffect
 ## Effect that sacrifices cards (moves them to their owner's graveyard)
 ## Can target specific cards or filter cards in play
 
-func _sacrifice_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: Game):
+func _sacrifice_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: MatchRuntime):
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["Targets"] = [card]
 	event_params["OriginZone"] = game_context.game_data.get_card_zone(card)
@@ -16,7 +16,7 @@ func _sacrifice_card_event(card: CardData, parameters: Dictionary, source: CardD
 		return null
 	return GameEventScript.new(EffectType.Type.MOVE_CARD, event_params, source)
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	print("💀 [SACRIFICE] Executing sacrifice effect")
 	
 	var cards: Array[CardData] = []

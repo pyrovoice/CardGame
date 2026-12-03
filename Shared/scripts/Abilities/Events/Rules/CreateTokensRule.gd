@@ -3,7 +3,7 @@ extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 static func numeric_parameters(_type: EffectType.Type) -> Dictionary:
 	return {"tokens_to_create": 1}
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var token_name: String = event.parameters.get("TokenScript", "")
 	var template: CardData = CardLoaderAL.getCardByName(token_name)
 	if not template:
@@ -24,9 +24,7 @@ func apply(game_context: Game) -> Array[CardData]:
 			continue
 		token.isToken = true
 		if GameZone.is_in_play(destination):
-			var token_view: Card = token.get_card_object()
-			if token_view:
-				token_view.setFlip(true)
+			game_context.presentation.reveal_card(token)
 		created.append(token)
 	applied_data = {"amount": created.size(), "cards": created.duplicate(), "destination_zone": destination}
 	return created

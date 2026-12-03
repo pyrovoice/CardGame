@@ -27,6 +27,28 @@ var _base_mesh_size: Vector2
 var _base_collision_size: Vector3
 var _base_grid_transforms: Dictionary[Node3D, Transform3D] = {}
 var _resize_tween: Tween = null
+var location_data: CombatLocationData
+
+func bind_location(data: CombatLocationData) -> void:
+	if location_data:
+		_unbind_location()
+	location_data = data
+	location_fill_player.setup_capture_bar(data.player_capture_current, data.player_capture_threshold)
+	location_fill_opponent.setup_capture_bar(data.opponent_capture_current, data.opponent_capture_threshold)
+	data.isCombatResolved.value_changed.connect(update_resolve_fight_display)
+	update_resolve_fight_display(data.isCombatResolved.value)
+
+func _unbind_location() -> void:
+	location_data.player_capture_current.value_changed.disconnect(location_fill_player.setCurrentValue)
+	location_data.player_capture_threshold.value_changed.disconnect(location_fill_player.setMaximum)
+	location_data.opponent_capture_current.value_changed.disconnect(location_fill_opponent.setCurrentValue)
+	location_data.opponent_capture_threshold.value_changed.disconnect(location_fill_opponent.setMaximum)
+	location_data.isCombatResolved.value_changed.disconnect(update_resolve_fight_display)
+	location_data = null
+
+func _exit_tree() -> void:
+	if location_data:
+		_unbind_location()
 
 func get_lieutenant_hand() -> CardHand:
 	"""The hand belonging to the Lieutenant assigned to this location"""

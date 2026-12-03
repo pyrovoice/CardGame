@@ -4,7 +4,7 @@ class_name SwitchPositionsEffect
 ## Effect that switches positions between two cards in combat
 ## Used by the Elusive keyword
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	if not source_card_data:
 		push_error("SwitchPositionsEffect: an original source is required")
 		return []

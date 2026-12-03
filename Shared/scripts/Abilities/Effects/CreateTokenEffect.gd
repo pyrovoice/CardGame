@@ -4,7 +4,7 @@ class_name CreateTokenEffect
 ## Effect that creates token creatures
 ## Token count, destination, and script are parsed automatically by Effect._parse_parameters()
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	# token_script, num_cards, and dest_zone are already parsed by _parse_parameters()
 	if token_script.is_empty():
 		print("❌ No TokenScript specified for token creation")

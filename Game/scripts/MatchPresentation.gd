@@ -1,0 +1,54 @@
+@abstract
+extends RefCounted
+class_name MatchPresentation
+
+## Gameplay-facing presentation boundary. Implementations must settle prompts
+## on session cancellation and release their UI before returning a response.
+@abstract func choose_card(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int
+@abstract func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant
+@abstract func queue_resolved_event(record: Dictionary) -> void
+@abstract func flush_resolved_events() -> void
+
+## Noninteractive presentation operations deliberately do nothing in scene-free
+## implementations. Choices above always require an explicit policy.
+func create_card(_card: CardData, _zone: GameZone.e) -> void:
+	pass
+
+func destroy_card(_card: CardData) -> void:
+	pass
+
+func move_card(_card: CardData, _origin: GameZone.e, _destination: GameZone.e, _index: int) -> void:
+	pass
+
+func prepare_drawn_card(_card: CardData, _origin: GameZone.e, _destination: GameZone.e) -> void:
+	pass
+
+func channel_card(_card: CardData) -> void:
+	pass
+
+func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _origin: GameZone.e) -> bool:
+	return true
+
+func refresh_highlights() -> void:
+	pass
+
+func begin_combat() -> void:
+	pass
+
+func finish_combat() -> void:
+	pass
+
+func record_combat_hit(_attacker: CardData, _target: CardData) -> void:
+	pass
+
+func exchange_positions(_first: CardData, _second: CardData, _first_index: int, _second_index: int) -> void:
+	pass
+
+func location_damage(_index: int, _damage: int, _by_player: bool) -> void:
+	pass
+
+func reveal_card(_card: CardData) -> void:
+	pass
+
+func automates_ability_choices() -> bool:
+	return false

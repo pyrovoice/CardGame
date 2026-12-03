@@ -3,7 +3,7 @@ class_name MoveCardEffect
 
 ## Effect that moves a card from one zone to another (e.g., graveyard stealing, library search)
 
-func _move_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: Game, from_zone: GameZone.e = GameZone.e.UNKNOWN):
+func _move_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: MatchRuntime, from_zone: GameZone.e = GameZone.e.UNKNOWN):
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["Targets"] = [card]
 	event_params["DestinationZone"] = dest_zone
@@ -15,7 +15,7 @@ func _move_card_event(card: CardData, parameters: Dictionary, source: CardData, 
 	event_params["from_zone"] = event_params["OriginZone"]
 	return GameEventScript.new(EffectType.Type.MOVE_CARD, event_params, source)
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	print("🔍 [MOVE DEBUG] MoveCardEffect.create_events called")
 	print("  Parameters: ", parameters)
 	print("  Source card: ", source_card_data.cardName if source_card_data else "Game")
@@ -95,7 +95,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	
 	return moved
 
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
+func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
 	"""Returns false when no valid cards exist in the origin zone (or condition fails)."""
 	print("🔍 [MOVE CAN_EXECUTE] Called with parameters: ", parameters.keys())
 	print("  Has Targets in parameters: ", parameters.has("Targets"))

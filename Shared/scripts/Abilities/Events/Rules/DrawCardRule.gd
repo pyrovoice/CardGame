@@ -8,7 +8,7 @@ func _init(p_event: GameEventScript) -> void:
 	if not event.parameters.has("DrawStage"):
 		event.parameters["DrawStage"] = "Instruction"
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var count: int = resolve_numeric(event.parameters.get("Amount", 1))
 	if count < 0:
 		push_error("DrawCardEvent: draw amount cannot be negative")

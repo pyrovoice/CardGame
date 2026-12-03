@@ -11,7 +11,7 @@ class_name ArchetypeEffectLibrary
 ##
 ## The archetype ID is the lowercase name from the deck JSON ("name" field lowercased).
 
-static func create_and_register(archetype_id: String, game: Game) -> void:
+static func create_and_register(archetype_id: String, game: MatchRuntime) -> void:
 	if archetype_id.is_empty():
 		return
 
@@ -23,7 +23,7 @@ static func create_and_register(archetype_id: String, game: Game) -> void:
 # Internal dispatch
 # ---------------------------------------------------------------------------
 
-static func _build(archetype_id: String, game: Game) -> Array[TriggeredAbility]:
+static func _build(archetype_id: String, game: MatchRuntime) -> Array[TriggeredAbility]:
 	match archetype_id:
 		"punglynd":
 			return _create_punglynd_abilities(game)
@@ -36,7 +36,7 @@ static func _build(archetype_id: String, game: Game) -> Array[TriggeredAbility]:
 # After the opponent's main phase, add Corrupted to a random opposing creature.
 # ---------------------------------------------------------------------------
 
-static func _create_punglynd_abilities(game: Game) -> Array[TriggeredAbility]:
+static func _create_punglynd_abilities(game: MatchRuntime) -> Array[TriggeredAbility]:
 	# Phantom source card that acts as the ability's owner for the whole game.
 	var source := CardData.new()
 	source.cardName = "Punglynd Archetype Power"

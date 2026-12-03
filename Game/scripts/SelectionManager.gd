@@ -6,52 +6,8 @@ signal selection_cancelled()
 signal selection_started()  # Emitted when selection UI is shown and ready
 signal selection_updated(description: String, can_validate: bool)  # Emitted each time selection state changes
 
-class SpellTargetSelection:
-	var status: OperationResult.Status
-	# One slot per targeting effect; null preserves a skipped optional effect.
-	var targets: Array[CardData] = []
-	var success: bool:
-		get:
-			return status == OperationResult.Status.COMPLETED
-
-	func _init(p_status: OperationResult.Status, p_targets: Array[CardData] = []) -> void:
-		status = p_status
-		targets = p_targets.duplicate()
-
-# Comprehensive selection data structure for pre-specifying all card play choices
-class CardPlaySelections:
-	var additional_cost_selections: Array[CardData] = []  # Cards to sacrifice/pay additional costs (deprecated - use specific arrays)
-	var replace_target: CardData = null  # Target for Replace mechanism (if using Replace casting)
-	var sacrifice_targets: Array[CardData] = []  # Cards to sacrifice for SacrificePermanent costs
-	var spell_targets: Array[CardData] = []  # Targeting-effect slots; null skips an optional effect.
-	var ability_targets: Array[CardData] = []
-	var cancelled: bool = false
-	
-	func _init():
-		pass
-	
-	func set_replace_target(target: CardData):
-		"""Set the card to replace (automatically enables Replace casting)"""
-		replace_target = target
-	
-	func add_sacrifice_target(card_data: CardData):
-		"""Add a card to sacrifice for additional costs"""
-		sacrifice_targets.append(card_data)
-	
-	func add_additional_cost_selection(card_data: CardData):
-		"""Add a card for additional cost payment (deprecated - use add_sacrifice_target instead)"""
-		add_sacrifice_target(card_data)
-	
-	func add_spell_target(card_data: CardData):
-		"""Add a spell target"""
-		spell_targets.append(card_data)
-	
-	func has_selections() -> bool:
-		"""Check if any selections have been made"""
-		return (additional_cost_selections.size() > 0 or 
-				replace_target != null or 
-				sacrifice_targets.size() > 0 or
-				spell_targets.size() > 0)
+const SpellTargetSelection = MatchSelections.SpellTargetSelection
+const CardPlaySelections = MatchSelections.CardPlaySelections
 
 var current_selection: RefCounted = null  # PlayerSelection
 var game_reference: Node = null
@@ -111,7 +67,7 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 		if hm:
 			hm.clear_all()
 			for card_data in request.pool:
-				var card_node = card_data.get_card_object()
+				var card_node: Card = game_ref.game_view.get_card_view(card_data)
 				if card_node:
 					hm.set_card_highlight(card_node, HighlightManager.CardHighlightState.CASTABLE)
 	

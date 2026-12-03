@@ -4,7 +4,8 @@ class_name CardModifier
 ## Utility class for modifying cards (keywords, types, power, etc.)
 ## This centralizes all card modification logic
 
-static func modify_card(target_card_data: CardData, modification_type: String, modification_data: Dictionary, duration: String, game_context: Game = null):
+static func modify_card(target_card_data: CardData, modification_type: String, modification_data: Dictionary, duration: String, host: Object = null):
+	var game_context: MatchRuntime = MatchContext.from_host(host) if host else null
 	"""
 	Unified method to apply any modification to a card (keyword, type, power boost, etc.)
 	
@@ -39,15 +40,10 @@ static func modify_card(target_card_data: CardData, modification_type: String, m
 			print("❌ Unknown modification type: ", modification_type)
 			return
 	
-	# Update the card's visual display after any modification
-	var target_card = target_card_data.get_card_object()
-	if target_card and is_instance_valid(target_card) and target_card.has_method("updateDisplay"):
-		target_card.updateDisplay()
-	
 	# Emit dirty signal to update UI
 	target_card_data.emit_signal("dirty_data")
 
-static func _apply_keyword_modification(target_card_data: CardData, keyword: String, duration: String, game_context: Game = null):
+static func _apply_keyword_modification(target_card_data: CardData, keyword: String, duration: String, game_context: MatchRuntime = null):
 	"""Internal: Apply keyword modification to a card"""
 	if keyword.is_empty():
 		print("❌ No keyword specified for modification")

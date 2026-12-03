@@ -3,7 +3,7 @@ class_name DealDamageEffect
 
 ## Effect that deals damage to a target
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	# num_damage, valid_targets, and targets are already parsed by _parse_parameters()
 	# Pre-resolved targets from AbilityManager, or fall back to Affected$ Card.Remembered
 	var preselected_targets: Array = targets

@@ -1,30 +1,16 @@
 extends RefCounted
 class_name SelectionRequest
 
-## Fluent builder + global singleton for the currently-active player-selection request.
-##
-## Only one selection runs at a time, so a single shared instance is safe.
+## Match-local selection payload passed explicitly to MatchRuntime.select_cards().
 ##
 ## Usage pattern for direct callers:
-##   SelectionRequest.reset().with_pool(cards).with_count(1).with_context("my_spell")
-##   var result = await game_context.start_card_selection()   ← reads SelectionRequest.current
-##
-## Effect.declare_selections() builds and returns SelectionRequest objects normally;
-## Effect.resolve() assigns each one to SelectionRequest.current before calling start_card_selection().
+##   var request = SelectionRequest.new().with_pool(cards).with_count(1).with_context("my_spell")
+##   var result = await game_context.select_cards(request)
 ##
 ## Injected result (when fulfilled by Effect.resolve()):
 ##   null   → player pressed Cancel / skipped
 ##   []     → player confirmed with no card selected  (binary "yes")
 ##   [...]  → player selected specific cards
-
-# ── Global singleton ──────────────────────────────────────────────────────────
-## The currently-active request.  Set by reset() or by Effect.resolve() before each call.
-static var current: SelectionRequest = null
-
-## Clear all fields, assign self as current, and return self for chaining.
-static func reset() -> SelectionRequest:
-	current = SelectionRequest.new()
-	return current
 
 # ── Selection pool ────────────────────────────────────────────────────────────
 var pool: Array[CardData] = []       ## Cards the player may pick from (empty = binary confirm/cancel)

@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var card: CardData = event.parameters.get("TargetCard")
 	if not card:
 		push_error("RemoveCardEvent: target card is required")
@@ -11,8 +11,5 @@ func apply(game_context: Game) -> Array[CardData]:
 		return []
 	game_context.unregister_card_abilities(card)
 	game_context.game_data.remove_card_from_zone(card)
-	var card_node: Card = card.get_card_object()
-	if card_node and is_instance_valid(card_node):
-		card_node.queue_free()
-	card.card_object = null
+	game_context.presentation.destroy_card(card)
 	return [card]

@@ -17,7 +17,7 @@ func get_keyword_name() -> String:
 ## Called when this keyword is dynamically granted to a card during gameplay
 ## (via CardModifier.modify_card with a Game context).
 ## Override to implement on-apply side-effects (power boost, control switch, etc.).
-func on_apply(card: CardData, game: Game) -> void:
+func on_apply(card: CardData, game: MatchRuntime) -> void:
 	pass
 
 ## Called at card-load time for cards whose base definition includes this keyword.

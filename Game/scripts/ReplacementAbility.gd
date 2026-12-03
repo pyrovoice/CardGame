@@ -15,10 +15,11 @@ func _init(p_owner: CardData, p_effect: EffectType.Type, p_replacement_effect: R
 	if replacement_effect:
 		replacement_effect.owning_ability = weakref(self)
 
-func apply_to_game(game: Node):
+func apply_to_game(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Register this replacement effect and the refresh-on-turn-start listener"""
 	if replacement_effect:
-		ReplacementEffectRegistry.register_replacement_effect(replacement_effect)
+		game.replacements.register_replacement_effect(replacement_effect)
 		print("  🔧 [REPLACEMENT] Registered ", EffectType.type_to_string(effect_type), " from ", get_owner().cardName)
 	if refreshes_on_turn_start and not game.is_connected("between_turns", _on_refresh_signal):
 		game.connect("between_turns", _on_refresh_signal)
@@ -26,10 +27,11 @@ func apply_to_game(game: Node):
 func _on_refresh_signal() -> void:
 	refresh()
 
-func remove_from_game(game: Node):
+func remove_from_game(host: Object):
+	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Unregister this replacement effect and the refresh-on-turn-start listener"""
 	if replacement_effect:
-		ReplacementEffectRegistry.unregister_replacement_effect(replacement_effect)
+		game.replacements.unregister_replacement_effect(replacement_effect)
 		print("  🔧 [REPLACEMENT] Unregistered from ", get_owner().cardName if get_owner() else "unknown")
 	if game.is_connected("between_turns", _on_refresh_signal):
 		game.disconnect("between_turns", _on_refresh_signal)

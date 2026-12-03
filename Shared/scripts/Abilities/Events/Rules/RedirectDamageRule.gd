@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var targets: Array = event.parameters.get("Targets", [])
 	if targets.size() != 1 or not targets[0] is CardData or not event.source:
 		push_error("RedirectDamageEvent: a source and one target are required")
@@ -15,5 +15,5 @@ func apply(game_context: Game) -> Array[CardData]:
 		application_succeeded = false
 		return []
 	var replacement: ReplacementEffect = preload("res://Shared/scripts/Abilities/ReplacementEffects/RedirectDamageReplacement.gd").new(event.source, target, game_context)
-	ReplacementEffectRegistry.register_replacement_effect(replacement)
+	game_context.replacements.register_replacement_effect(replacement)
 	return [target]

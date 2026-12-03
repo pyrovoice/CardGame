@@ -1,6 +1,6 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
-func can_begin(game_context: Game) -> bool:
+func can_begin(game_context: MatchRuntime) -> bool:
 	var targets: Array = event.parameters.get("Targets", [])
 	if targets.size() != 1 or not targets[0] is CardData:
 		push_error("RecycleCardEvent: expected exactly one valid target")
@@ -12,7 +12,7 @@ func can_begin(game_context: Game) -> bool:
 		return false
 	return true
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	if not can_begin(game_context):
 		application_succeeded = false
 		return []
@@ -23,6 +23,6 @@ func apply(game_context: Game) -> Array[CardData]:
 		application_succeeded = false
 		return []
 	game_context.unregister_card_abilities(card)
-	game_context.game_view.destroy_card_view(card)
+	game_context.presentation.destroy_card(card)
 	applied_data = {"origin_zone": origin, "target": card}
 	return [card]

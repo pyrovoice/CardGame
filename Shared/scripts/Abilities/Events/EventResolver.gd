@@ -62,7 +62,8 @@ func register_rule(type: EffectType.Type, rule_script: Script) -> bool:
 	_rules[type] = rule_script
 	return true
 
-func resolve(event: GameEventScript, game_context: Game, applied_replacements: Array = []) -> Array[CardData]:
+func resolve(event: GameEventScript, host: Object, applied_replacements: Array = []) -> Array[CardData]:
+	var game_context: MatchRuntime = MatchContext.from_host(host)
 	if event.resolution_started:
 		push_error("EventResolver: an event can only be resolved once")
 		return []
@@ -106,7 +107,7 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 			game_context.event_batch_depth -= 1
 			return []
 		var matching: ReplacementEffect = null
-		for replacement: ReplacementEffect in ReplacementEffectRegistry._replacement_effects.duplicate():
+		for replacement: ReplacementEffect in game_context.replacements._replacement_effects.duplicate():
 			if replacement not in lineage and replacement.applies_to(event.event_type, event.parameters, game_context):
 				matching = replacement
 				break
@@ -144,7 +145,8 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 			"success": rule.application_succeeded, "data": rule.applied_data.duplicate()
 		}
 		record["status"] = OperationResult.Status.COMPLETED if rule.application_succeeded else rule.failure_status
-		game_context.game_view.queue_resolved_event(record)
+		if not context.is_cancelled():
+			game_context.presentation.queue_resolved_event(record)
 		var records: Array = rule.additional_records.duplicate()
 		records.append(record)
 		event.result = OperationResult.new(OperationResult.Status.COMPLETED if rule.application_succeeded else rule.failure_status, records, cards)
@@ -158,7 +160,7 @@ func resolve(event: GameEventScript, game_context: Game, applied_replacements: A
 		event.result.status = OperationResult.Status.CANCELLED
 	return cards
 
-func resolve_replacement_chain(event: GameEventScript, data: Dictionary, replaced_card: CardData, lineage: Array, game_context: Game) -> OperationResult:
+func resolve_replacement_chain(event: GameEventScript, data: Dictionary, replaced_card: CardData, lineage: Array, game_context: MatchRuntime) -> OperationResult:
 	var type: EffectType.Type = EffectType.string_to_type(data.get("effect_type", ""))
 	var effect: Effect = EffectFactory.create_effect(type)
 	if not effect:

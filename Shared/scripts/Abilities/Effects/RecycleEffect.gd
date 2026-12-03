@@ -12,7 +12,7 @@ class_name RecycleEffect
 ##   subAbility_effect_type (String)    — follow-up effect type (embedded by CardLoader)
 ##   subAbility_parameters (Dictionary) — follow-up effect parameters
 
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
+func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
 	# Base class handles pre-selected targets, conditions, parsing, and ValidTargets checks
 	if not super.can_execute(parameters, source_card_data, game_context):
 		return false
@@ -29,7 +29,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	print("🔍 [RECYCLE CAN_EXECUTE] Mandatory recycle: graveyard_size=", graveyard_size, ", num_cards=", num_cards, ", result=", result)
 	return result
 
-func declare_selections(parameters: Dictionary, _source_card_data: CardData, _game_context: Game) -> Array:
+func declare_selections(parameters: Dictionary, _source_card_data: CardData, _game_context: MatchRuntime) -> Array:
 	# mandatory and num_cards are already parsed by _parse_parameters()
 	if mandatory:
 		return []  # can_execute() already guards the precondition; no player choice needed
@@ -41,7 +41,7 @@ func declare_selections(parameters: Dictionary, _source_card_data: CardData, _ga
 			.with_result_key("RecycleChoice")
 	]
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	# mandatory and num_cards are already parsed by _parse_parameters()
 	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
 

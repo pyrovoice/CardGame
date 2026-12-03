@@ -3,12 +3,12 @@ extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 static func numeric_parameters(_type: EffectType.Type) -> Dictionary:
 	return {"Amount": 1}
 
-func prepare_event(_game_context: Game) -> GameEventScript:
+func prepare_event(_game_context: MatchRuntime) -> GameEventScript:
 	if event.source:
 		event.parameters["Targets"] = [event.source]
 	return null
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var card: CardData = event.source
 	if not card:
 		push_error("CountdownRule: source card is required")

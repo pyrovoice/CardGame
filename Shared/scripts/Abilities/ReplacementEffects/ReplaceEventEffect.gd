@@ -6,7 +6,7 @@ class_name ReplaceEventEffect
 ## Example: "If I would die, I split into Upper half and Lower half instead"
 ## Works for any Event$ type (Death, DealDamage, etc.) — not specific to death.
 
-func apply_modification(effect_context: Dictionary, _game_context: Game) -> Dictionary:
+func apply_modification(effect_context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
 	"""Cancel the original event and mark it as replaced; the caller executes the SVar chain."""
 	var modified_context = effect_context.duplicate()
 	

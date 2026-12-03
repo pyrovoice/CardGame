@@ -1,11 +1,13 @@
 extends RefCounted
 class_name OpponentAI
 
-# Reference to the main game instance
-var game: Game
+var _game_ref: WeakRef
+var game: MatchRuntime:
+	get:
+		return _game_ref.get_ref() as MatchRuntime
 
-func _init(game_instance: Game):
-	game = game_instance
+func _init(game_instance: MatchRuntime):
+	_game_ref = weakref(game_instance)
 
 func execute_main_phase():
 	"""Opponent's main phase: each Lieutenant independently spends its own budget casting cards from its own hand"""
@@ -41,16 +43,14 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 		var card_to_cast = castable_cards[randi() % castable_cards.size()]
 		
 		var dest_zone: GameZone.e = GameZone.e.UNKNOWN
-		if card_to_cast.cardData.hasType(CardData.CardType.CREATURE):
-			var target_location = _get_lieutenant_combat_zone(lieutenant)
-			if target_location == null:
-				print("🚫 No available target location for ", card_to_cast.cardData.cardName)
+		if card_to_cast.hasType(CardData.CardType.CREATURE):
+			dest_zone = _get_lieutenant_combat_zone(lieutenant)
+			if dest_zone == GameZone.e.UNKNOWN:
+				print("🚫 No available target location for ", card_to_cast.cardName)
 				hand_cards.erase(card_to_cast)
 				continue
-			var zone_index = game.game_view.get_combat_zones().find(target_location)
-			dest_zone = (GameZone.e.COMBAT_OPPONENT_1 + zone_index) as GameZone.e
 		
-		await game.tryPlayCard(card_to_cast.cardData, dest_zone)
+		await game.tryPlayCard(card_to_cast, dest_zone)
 		if game.is_gameplay_cancelled():
 			return
 		
@@ -60,41 +60,28 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 	
 	print("=== ", lieutenant.role, " cast ", cards_cast, " cards ===")
 
-func _get_lieutenant_hand_cards(lieutenant: LieutenantData) -> Array:
+func _get_lieutenant_hand_cards(lieutenant: LieutenantData) -> Array[CardData]:
 	"""Get all cards in this Lieutenant's own hand"""
-	var hand_cards: Array = []
-	var hand = game.game_view.get_zone_container(lieutenant.hand_zone)
-	if not hand:
-		return hand_cards
-	for card_node in hand.get_children():
-		if card_node is Card and card_node.cardData:
-			hand_cards.append(card_node)
-	return hand_cards
+	return game.game_data.get_cards_in_zone(lieutenant.hand_zone).duplicate()
 
-func _get_castable_cards(hand_cards: Array) -> Array[Card]:
+func _get_castable_cards(hand_cards: Array[CardData]) -> Array[CardData]:
 	"""Get all cards from a Lieutenant's hand that can be cast within its remaining gold pool"""
-	var castable: Array[Card] = []
+	var castable: Array[CardData] = []
 	
-	for card_node in hand_cards:
-		if card_node is Card:
-			var card: Card = card_node as Card
-			if card.cardData and game.game_data.has_gold(card.cardData.goldCost, card.cardData):
-				# TODO: Add more complex castability checks (additional costs, etc.)
-				castable.append(card)
+	for card: CardData in hand_cards:
+		if game.game_data.has_gold(card.goldCost, card):
+			# TODO: Add more complex castability checks (additional costs, etc.)
+			castable.append(card)
 	
 	return castable
 
-func _get_lieutenant_combat_zone(lieutenant: LieutenantData) -> CombatZone:
+func _get_lieutenant_combat_zone(lieutenant: LieutenantData) -> GameZone.e:
 	"""Map a Lieutenant's role to its assigned combat zone: aggro=left, control=middle, combo=right"""
-	var combat_zones = game.game_view.get_combat_zones()
 	var index: int
 	match lieutenant.role:
 		"aggro": index = 0
 		"control": index = 1
 		"combo": index = 2
-		_: return null
+		_: return GameZone.e.UNKNOWN
 	
-	if combat_zones.is_empty() or index >= combat_zones.size():
-		return null
-	
-	return combat_zones[index]
+	return GameZone.combat_zone_for(index, false)

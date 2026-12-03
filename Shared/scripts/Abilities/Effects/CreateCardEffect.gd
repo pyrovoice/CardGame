@@ -3,7 +3,7 @@ class_name CreateCardEffect
 
 ## Effect that creates a card from an archetype pool and adds it to hand
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	# pool, include_legendary, num_cards, and modif are already parsed by _parse_parameters()
 	if pool.is_empty():
 		print("❌ No Pool specified for card creation")

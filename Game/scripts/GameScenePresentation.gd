@@ -1,0 +1,111 @@
+extends MatchPresentation
+class_name GameScenePresentation
+
+var _game_ref: WeakRef
+var _game: Game:
+	get:
+		return _game_ref.get_ref() as Game
+
+func _init(game: Game) -> void:
+	_game_ref = weakref(game)
+
+func choose_card(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int:
+	return await _game.prompts.present_choice(session, items, dismissible)
+
+func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+	return await _game.prompts.present_selection(session, request)
+
+func queue_resolved_event(record: Dictionary) -> void:
+	var record_data: Dictionary = record.get("data", {}).duplicate()
+	var visual: Dictionary = record_data.get("presentation", {}).duplicate()
+	if visual.has("card"):
+		var card: CardData = visual["card"]
+		var view: Card = _game.game_view.get_card_view(card)
+		if is_instance_valid(view):
+			visual["position"] = view.global_position
+			record_data["presentation"] = visual
+		else:
+			record_data.erase("presentation")
+		record = record.duplicate()
+		record["data"] = record_data
+	_game.game_view.queue_resolved_event(record)
+
+func flush_resolved_events() -> void:
+	await _game.game_view.flush_resolved_events()
+
+func create_card(card: CardData, zone: GameZone.e) -> void:
+	_game.game_view.create_card_view(card, zone)
+
+func destroy_card(card: CardData) -> void:
+	_game.game_view.destroy_card_view(card)
+
+func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
+	if (origin == GameZone.e.DECK_PLAYER and destination == GameZone.e.HAND_PLAYER) or \
+			(origin == GameZone.e.DECK_COMMANDER and destination == GameZone.e.HAND_COMMANDER):
+		await _game.game_view.animate_deck_to_hand(card, destination)
+	elif GameZone.is_combat_zone(destination) and not GameZone.is_combat_zone(origin):
+		await _game.game_view.animate_card_to_combat(card, destination, index)
+	elif GameZone.is_battlefield_zone(destination):
+		await _game.game_view.animate_card_to_battlefield(card, destination)
+	elif destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+		await _game.game_view.animate_card_to_graveyard(card, destination)
+	else:
+		await _game.game_view.move_card_to_zone(card, destination)
+
+func prepare_drawn_card(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+	_game.game_view.prepare_drawn_card(card, origin, destination)
+
+func channel_card(card: CardData) -> void:
+	_game.game_view.channel_card_view(card)
+
+func prepare_cast(session: InteractionCoordinator.Session, data: CardData, origin: GameZone.e) -> bool:
+	var card: Card = _game.game_view.get_card_view(data)
+	if _game.game_view.headless:
+		return true
+	if not card:
+		push_error("Casting presentation requires a card view")
+		return false
+	var hand: Node = _game.game_view.get_zone_container(origin)
+	session.add_cleanup(_game.game_view.cleanup_cast_presentation.bind(card, hand, origin))
+	if not await _game.game_view.animate_casting_preparation(card, data.is_facedown) or not session.is_open:
+		return false
+	if not data.playerControlled:
+		await _game.get_tree().create_timer(0.5).timeout
+	return session.is_open
+
+func refresh_highlights() -> void:
+	_game._refresh_interaction_highlights()
+
+func begin_combat() -> void:
+	_game.game_view.begin_combat()
+
+func finish_combat() -> void:
+	await _game.game_view.on_combat_finished()
+
+func record_combat_hit(attacker: CardData, target: CardData) -> void:
+	_game.game_view.record_combat_hit(attacker, target)
+
+func exchange_positions(first: CardData, second: CardData, first_index: int, second_index: int) -> void:
+	var first_view: Card = _game.game_view.get_card_view(first)
+	var second_view: Card = _game.game_view.get_card_view(second)
+	if is_instance_valid(first_view) and is_instance_valid(second_view):
+		var parent: Node = first_view.get_parent()
+		if parent is GridContainer3D and second_view.get_parent() == parent:
+			parent.move_child(first_view, second_index)
+			parent.move_child(second_view, first_index)
+
+func location_damage(index: int, damage: int, by_player: bool) -> void:
+	var view: CombatZone = _game.game_view.get_combat_zones()[index]
+	queue_resolved_event({
+		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
+		"data": {"presentation": {"position": view.global_position,
+			"text": "+" + str(damage) + " Capture", "color": Color.BLUE if by_player else Color.RED}}
+	})
+
+func reveal_card(card: CardData) -> void:
+	var view: Card = _game.game_view.get_card_view(card)
+	if is_instance_valid(view):
+		view.setFlip(true)
+
+func automates_ability_choices() -> bool:
+	return _game.game_view.headless

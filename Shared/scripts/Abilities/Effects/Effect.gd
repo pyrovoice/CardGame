@@ -78,7 +78,7 @@ var alternative_resolve_effect_type: String
 var alternative_resolve_parameters: Dictionary
 
 ## Construct events without applying them. The parent resolves them in order.
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	if event_type == EffectType.Type.NONE:
 		_event_creation_failed = true
 		push_error("Effect: specify an event type or implement create_events()")
@@ -86,10 +86,11 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 	return [GameEventScript.new(event_type, parameters, source_card_data)]
 
 ## Resolve the full effect lifecycle: parse, select, create events, resolve, remember, follow up.
-func resolve(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
+func resolve(parameters: Dictionary, source_card_data: CardData, host: Object) -> OperationResult:
+	var game_context: MatchRuntime = MatchContext.from_host(host)
 	return await game_context.resolve_effect(self, parameters, source_card_data)
 
-func _resolve(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> OperationResult:
+func _resolve(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> OperationResult:
 	return await InstructionSequence.run(self, parameters, source_card_data, game_context)
 
 ## Validate that required parameters are present
@@ -101,10 +102,10 @@ func validate_parameters(parameters: Dictionary) -> bool:
 
 ## Declare player-selections this effect needs resolved before create_events() is called.
 ## Override when the effect needs a player choice upfront.
-## run() fulfils each SelectionRequest via game_context.start_card_selection() and
+## run() fulfils each SelectionRequest via game_context.select_cards(request) and
 ## injects the result into parameters[request.result_key] before calling execute().
 ## Default: no selections needed.
-func declare_selections(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array:
+func declare_selections(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array:
 	return []
 
 ## Get a human-readable description of this effect
@@ -116,7 +117,7 @@ func get_description(parameters: Dictionary) -> String:
 ## Parse all parameters from the dictionary into instance variables.
 ## Called by resolve() before create_events(). Sets defaults for missing parameters.
 ## Child classes should NOT override this - all parsing is centralized here.
-func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> void:
+func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> void:
 	# Zone parameters
 	event_owner = GameEventScript.infer_owner(parameters, source_card_data)
 	if event_owner != GameEventScript.Owner.UNASSIGNED:
@@ -199,7 +200,7 @@ static func requires_target(parameters: Dictionary) -> bool:
 ## which causes AbilityManager to run the alternativeResolve fallback (if one is set).
 ## Override in subclasses for effects that have optional targets or conditions.
 ## @return: bool - True (default) means "go ahead and execute"
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> bool:
+func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
 	# Parse parameters to access instance variables for checking
 	_parse_parameters(parameters, source_card_data, game_context)
 	
@@ -225,7 +226,7 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 
 ## Resolve Card.Remembered or Card.InFrontOfMe to their affected cards.
 ## Otherwise returns an empty array — caller should fall through to its own targeting.
-static func resolve_affected(parameters: Dictionary, source_card_data: CardData = null, game_context: Game = null) -> Array[CardData]:
+static func resolve_affected(parameters: Dictionary, source_card_data: CardData = null, game_context: MatchRuntime = null) -> Array[CardData]:
 	if parameters.get("Affected", "") == "Card.Remembered":
 		return ResolutionContext.from_parameters(parameters).remembered_cards
 	if parameters.get("Affected", "") == "Card.InFrontOfMe" and source_card_data and game_context:
@@ -348,13 +349,13 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 
 ## Return all in-play cards matching ValidCard$, selected per Choice$/NumCard$.
 ## Choice$ Random (default) picks without UI; Choice$ Player triggers selection UI.
-func get_affected_cards(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func get_affected_cards(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
 	var all_in_play: Array[CardData] = game_context.game_data.get_cards_in_play()
 	return await filter_and_select_cards(all_in_play, parameters, "play", "Select Target", source_card_data, game_context)
 
 ## Sync check: true if any in-play card matches the ValidCard$ filter.
 ## Use this in can_execute overrides to avoid the async cost of get_affected_cards.
-func _has_valid_affected_cards(parameters: Dictionary, game_context: Game) -> bool:
+func _has_valid_affected_cards(parameters: Dictionary, game_context: MatchRuntime) -> bool:
 	var valid_card: String = parameters.get("ValidCard", "")
 	if valid_card.is_empty():
 		return true
@@ -371,9 +372,9 @@ func _has_valid_affected_cards(parameters: Dictionary, game_context: Game) -> bo
 ## @param valid_card_type: String - Type description for UI (e.g., "Creature")
 ## @param selection_context: String - Context for UI (e.g., "Move Card")
 ## @param source_card_data: CardData - The card that is the source of this effect
-## @param game_context: Game - The game context for accessing game state
+## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: Array[CardData] - Selected cards
-func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, selection_context: String, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
 	var selected_cards: Array[CardData] = []
 	
 	if choice_type == "Random":
@@ -382,14 +383,13 @@ func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int,
 		for i in range(num_to_select):
 			selected_cards.append(filtered_cards[i])
 	elif choice_type == "Player":
-		# Player selection - configure global request then trigger
-		SelectionRequest.reset()\
+		var request: SelectionRequest = SelectionRequest.new()\
 				.with_pool(filtered_cards)\
 				.with_count(num_to_select)\
 				.with_description(valid_card_type)\
 				.with_context(selection_context)\
 				.with_source_card(source_card_data)
-		var result = await game_context.start_card_selection()
+		var result: Variant = await game_context.select_cards(request)
 		_event_creation_declined = result == null
 		# null = cancelled; treat as empty (no cards selected)
 		selected_cards.assign(result if result != null else [])
@@ -407,9 +407,9 @@ func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int,
 ## @param origin_zone_str: String - Zone name for error messages
 ## @param selection_context: String - Context for UI (e.g., "Move Card")
 ## @param source_card_data: CardData - The card that is the source of this effect
-## @param game_context: Game - The game context for accessing game state
+## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: Array[CardData] - Filtered and selected cards (empty if none found or cancelled)
-func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dictionary, origin_zone_str: String, selection_context: String, source_card_data: CardData, game_context: Game) -> Array[CardData]:
+func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dictionary, origin_zone_str: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
 	var valid_card: String = parameters.get("ValidCard", "Card")
 	var choice_type: String = parameters.get("Choice", "Random")
 	var num_cards: int = parameters.get("NumCard", 1)

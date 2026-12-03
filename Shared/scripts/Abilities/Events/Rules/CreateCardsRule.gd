@@ -3,7 +3,7 @@ extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 static func numeric_parameters(_type: EffectType.Type) -> Dictionary:
 	return {"NumCard": 1}
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var pool: Array = event.parameters.get("CardPool", [])
 	var count: int = resolve_numeric(event.parameters.get("NumCard", 1))
 	if pool.is_empty():

@@ -17,25 +17,24 @@ func _init(source: CardData, type: String, cond: Dictionary, mods: Dictionary, e
 	modifications = mods
 	replacement_effect = effect
 
-func applies_to_ability(ability_effect_type: String, effect_parameters: Dictionary, game_context: Game) -> bool:
+func applies_to_ability(ability_effect_type: String, effect_parameters: Dictionary, game_context: MatchRuntime) -> bool:
 	"""
 	Check if this modifier applies to the given ability.
 	
 	@param ability_effect_type: String - The type of effect being modified
 	@param effect_parameters: Dictionary - The effect parameters
-	@param game_context: Game - The game context
+	@param game_context: MatchRuntime - The game context
 	@return: bool - True if this modifier should be applied
 	"""
 	
 	# Check if the source card is still valid
-	var source_card = source_card_data.get_card_object()
-	if not source_card or not is_instance_valid(source_card):
+	var source_zone: GameZone.e = game_context.data.get_card_zone(source_card_data)
+	if source_zone == GameZone.e.UNKNOWN:
 		return false
 	
 	# Check ActiveZones condition
 	var active_zones = conditions.get("ActiveZones", "Any")
 	if active_zones != "Any":
-		var source_zone = game_context.getCardZone(source_card)
 		if not _is_zone_valid(active_zones, source_zone):
 			return false
 	
@@ -59,7 +58,7 @@ func applies_to_ability(ability_effect_type: String, effect_parameters: Dictiona
 		_:
 			return true
 
-func apply_modifications(effect_parameters: Dictionary) -> Dictionary:
+func apply_modifications(effect_parameters: Dictionary, game_context: MatchRuntime) -> Dictionary:
 	"""
 	Apply this modifier's changes to the effect parameters.
 	
@@ -73,7 +72,7 @@ func apply_modifications(effect_parameters: Dictionary) -> Dictionary:
 		effect_context["static_ability_parameters"] = modifications
 		
 		# Apply the replacement effect
-		return replacement_effect.apply_modification(effect_context, source_card_data, null)
+		return replacement_effect.apply_modification(effect_context, game_context)
 	
 	# Fallback to old dictionary-based system for backward compatibility
 	var modified_params = effect_parameters.duplicate()

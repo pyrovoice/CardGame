@@ -7,9 +7,8 @@ class_name CorruptedKeyword
 ##   1. on_apply  — power boost (+1 per gold cost) + switch control to player
 ##   2. On death  — add a random Punglynd_Corrupted card to the player's hand
 ##
-## The "on combat received" effect is wired inline in game.gd's combat loop
-## (after receiveDamage) because the STRIKE signal only carries the attacker,
-## not what was struck.  See resolveCombatInZone in game.gd.
+## The "on combat received" effect is wired in CombatResolver after damage
+## events resolve because STRIKE only carries the attacker, not what was struck.
 
 func get_keyword_name() -> String:
 	return "Corrupted"
@@ -18,7 +17,7 @@ func get_keyword_name() -> String:
 # on_apply — called automatically by KeywordRegistry via CardModifier.
 # ---------------------------------------------------------------------------
 
-func on_apply(card: CardData, game: Game) -> void:
+func on_apply(card: CardData, game: MatchRuntime) -> void:
 	# Guard: run only once per card instance
 	if card.has_meta("corrupted_applied"):
 		return
@@ -45,7 +44,7 @@ func on_apply(card: CardData, game: Game) -> void:
 # Passing game to CardModifier means KeywordRegistry fires on_apply automatically.
 # ---------------------------------------------------------------------------
 
-static func on_combat_received(corrupted_card: CardData, attacker: CardData, game: Game) -> void:
+static func on_combat_received(corrupted_card: CardData, attacker: CardData, game: MatchRuntime) -> void:
 	if not attacker:
 		return
 	if randf() < 0.5:
@@ -57,7 +56,7 @@ static func on_combat_received(corrupted_card: CardData, attacker: CardData, gam
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-static func _register_death_trigger(card: CardData, game: Game) -> void:
+static func _register_death_trigger(card: CardData, game: MatchRuntime) -> void:
 	var ability := TriggeredAbility.new(
 		card,
 		TriggeredAbility.GameEventType.CARD_DIED,

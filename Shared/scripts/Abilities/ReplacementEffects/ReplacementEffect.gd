@@ -19,18 +19,18 @@ func _init(source: CardData, cond: Dictionary, mods: Dictionary):
 
 ## Apply the modification to the effect context
 ## @param effect_context: Dictionary - The effect context being modified
-## @param game_context: Game - The game context for accessing game state
+## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: Dictionary - The modified effect context
-func apply_modification(effect_context: Dictionary, game_context: Game) -> Dictionary:
+func apply_modification(effect_context: Dictionary, game_context: MatchRuntime) -> Dictionary:
 	push_error("ReplacementEffect.apply_modification() must be implemented by subclass")
 	return effect_context
 
 ## Check if this replacement effect applies to the given effect
 ## @param effect_type: EffectType.Type - The type of effect being checked (e.g., EffectType.Type.CREATE_TOKEN)
 ## @param effect_context: Dictionary - The effect context to check
-## @param game_context: Game - The game context for accessing game state
+## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: bool - True if this effect should apply
-func applies_to(effect_type: EffectType.Type, effect_context: Dictionary, game_context: Game) -> bool:
+func applies_to(effect_type: EffectType.Type, effect_context: Dictionary, game_context: MatchRuntime) -> bool:
 	# Check if the source card still exists in game data (headless-safe).
 	if not source_card_data:
 		return false
@@ -85,9 +85,9 @@ func mark_applied() -> void:
 
 ## Effect-specific condition checking - override in subclasses
 ## @param effect_context: Dictionary - The effect context to check
-## @param game_context: Game - The game context
+## @param game_context: MatchRuntime - The game context
 ## @return: bool - True if this effect should apply
-func applies_to_specific(effect_context: Dictionary, game_context: Game) -> bool:
+func applies_to_specific(effect_context: Dictionary, game_context: MatchRuntime) -> bool:
 	return true
 
 func _matches_valid_card(context: Dictionary) -> bool:

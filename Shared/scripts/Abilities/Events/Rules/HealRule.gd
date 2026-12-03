@@ -9,7 +9,7 @@ func _init(p_event: GameEventScript) -> void:
 	super(p_event)
 	requested_amount = resolve_numeric(event.parameters.get("Amount", 1))
 
-func apply(game_context: Game) -> Array[CardData]:
+func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var event_targets: Array = event.parameters.get("Targets", [])
 	if event_targets.size() != 1 or not event_targets[0] is CardData:
 		push_error("HealEvent: expected exactly one valid target")
@@ -25,9 +25,7 @@ func apply(game_context: Game) -> Array[CardData]:
 	var damage_before: int = target.getDamage()
 	target.heal(heal_amount)
 	applied_data = {"amount": damage_before - target.getDamage(), "target": target}
-	var target_node: Card = target.get_card_object()
-	if target_node and is_instance_valid(target_node):
-		applied_data["presentation"] = {"position": target_node.global_position, "text": "+" + str(heal_amount), "color": Color.GREEN}
+	applied_data["presentation"] = {"card": target, "text": "+" + str(heal_amount), "color": Color.GREEN}
 	if target.getDamage() < damage_before:
 		await game_context.emit_game_event(TriggeredAbility.GameEventType.CARD_HEALED, target, {
 			"source": event.source, "cause": event.parameters.get("Cause", "Effect"),

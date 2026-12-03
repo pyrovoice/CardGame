@@ -1,7 +1,7 @@
 extends Effect
 class_name WeakenEffect
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	var candidates: Array[CardData] = targets
 	if candidates.is_empty():
 		candidates = Effect.resolve_affected(parameters, source_card_data, game_context)
@@ -9,7 +9,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	var target_condition: String = parameters.get("TargetCondition", "")
 	var events: Array[GameEventScript] = []
 	for target_card: CardData in candidates:
-		if not target_condition.is_empty() and not AbilityManagerAL.evaluateCondition(target_condition, source_card_data, game_context, target_card):
+		if not target_condition.is_empty() and not game_context.abilities.evaluateCondition(target_condition, source_card_data, game_context, target_card):
 			continue
 		var reduction: int = power_bonus if parameters.has("PowerBonus") else target_card.power
 		if reduction <= 0:

@@ -1,0 +1,205 @@
+extends RefCounted
+class_name CombatResolver
+
+const RestGameEffectScript = preload("res://Shared/scripts/Abilities/Effects/RestGameEffect.gd")
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
+var _game_ref: WeakRef
+var _game: MatchRuntime:
+	get:
+		return _game_ref.get_ref() as MatchRuntime
+
+func _init(game: MatchRuntime) -> void:
+	_game_ref = weakref(game)
+
+func resolve_zone(zone: GameZone.e) -> void:
+	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
+	await _resolve_zone(zone)
+	_game.playerControlLock.removeLock(lock)
+
+func _resolve_zone(zone: GameZone.e) -> void:
+	if _game.is_gameplay_cancelled():
+		return
+	print("🔥 === Resolving Combat in Zone ===")
+	var player_zone: GameZone.e
+	var opponent_zone: GameZone.e
+	if zone >= GameZone.e.COMBAT_PLAYER_1 and zone <= GameZone.e.COMBAT_PLAYER_3:
+		player_zone = zone
+		opponent_zone = (zone + 3) as GameZone.e
+	else:
+		opponent_zone = zone
+		player_zone = (zone - 3) as GameZone.e
+	var player_cards: Array[CardData] = _game.game_data.get_cards_in_zone(player_zone).duplicate()
+	var opponent_cards: Array[CardData] = _game.game_data.get_cards_in_zone(opponent_zone).duplicate()
+	var location_index: int = GameZone.location_index_of(player_zone)
+	for card: CardData in player_cards:
+		card.hasAttackedThisTurn = true
+	for card: CardData in player_cards:
+		await _game.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card)
+		if _game.is_gameplay_cancelled():
+			return
+	for card: CardData in opponent_cards:
+		await _game.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card)
+		if _game.is_gameplay_cancelled():
+			return
+	var player_entries: Array[Dictionary] = _assign_columns(player_cards)
+	var opponent_entries: Array[Dictionary] = _assign_columns(opponent_cards)
+	var columns: int = maxi(_entries_end(player_entries), _entries_end(opponent_entries))
+	await _game.emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, player_zone)
+	if _game.is_gameplay_cancelled():
+		return
+	var resolved: Array[CardData] = []
+	_game.presentation.begin_combat()
+	_game.state_based_defer_depth += 1
+	for column: int in range(columns):
+		if _game.is_gameplay_cancelled():
+			break
+		var player_entry: Dictionary = _entry_at_column(player_entries, column)
+		if not player_entry.is_empty() and player_entry["card"] not in resolved:
+			resolved.append(player_entry["card"])
+			await _resolve_strike(player_entry["card"], _find_overlapping(player_entry, opponent_entries), true, location_index)
+			if _game.is_gameplay_cancelled():
+				break
+		var opponent_entry: Dictionary = _entry_at_column(opponent_entries, column)
+		if not opponent_entry.is_empty() and opponent_entry["card"] not in resolved:
+			resolved.append(opponent_entry["card"])
+			await _resolve_strike(opponent_entry["card"], _find_overlapping(opponent_entry, player_entries), false, location_index)
+	# Presentation completion also releases collection state on cancellation.
+	await _game.presentation.finish_combat()
+	_game.state_based_defer_depth -= 1
+	if _game.is_gameplay_cancelled():
+		return
+	_game.request_state_based_actions()
+	await _game.resolve_queue()
+	if _game.is_gameplay_cancelled():
+		return
+	await _rest_camped_creatures(GameZone.location_index_of(player_zone))
+	if _game.is_gameplay_cancelled():
+		return
+	for card: CardData in _game.game_data.get_cards_in_zone(player_zone).duplicate():
+		await _game.execute_move_card(card, GameZone.camp_zone_for_combat(player_zone))
+		if _game.is_gameplay_cancelled():
+			return
+	for card: CardData in _game.game_data.get_cards_in_zone(opponent_zone).duplicate():
+		await _game.execute_move_card(card, GameZone.camp_zone_for_combat(opponent_zone))
+		if _game.is_gameplay_cancelled():
+			return
+	_game.game_data.get_combat_location(GameZone.location_index_of(player_zone)).isCombatStarted = false
+
+func _rest_camped_creatures(index: int) -> void:
+	if index < 0:
+		return
+	var creatures: Array[CardData] = []
+	for player_side: bool in [true, false]:
+		for card: CardData in _game.game_data.get_cards_in_zone(GameZone.camp_zone_for(index, player_side)):
+			if card.hasType(CardData.CardType.CREATURE):
+				creatures.append(card)
+	if not creatures.is_empty():
+		var effect: Effect = RestGameEffectScript.new()
+		await effect.resolve({"Targets": creatures}, null, _game)
+
+static func _assign_columns(cards: Array[CardData]) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var cursor: int = 0
+	for card: CardData in cards:
+		var width: int = card.get_combat_size()
+		result.append({"card": card, "start": cursor, "end": cursor + width})
+		cursor += width
+	return result
+
+static func _entries_end(entries: Array[Dictionary]) -> int:
+	return entries[-1]["end"] if not entries.is_empty() else 0
+
+static func _entry_at_column(entries: Array[Dictionary], column: int) -> Dictionary:
+	for entry: Dictionary in entries:
+		if entry["start"] <= column and column < entry["end"]:
+			return entry
+	return {}
+
+static func _find_overlapping(entry: Dictionary, others: Array[Dictionary]) -> Array[CardData]:
+	var result: Array[CardData] = []
+	for other: Dictionary in others:
+		if entry["start"] < other["end"] and other["start"] < entry["end"]:
+			result.append(other["card"])
+	return result
+
+func get_creatures_in_front(card: CardData) -> Array[CardData]:
+	var zone: GameZone.e = _game.game_data.get_card_zone(card)
+	if not GameZone.is_combat_zone(zone):
+		return []
+	var index: int = GameZone.location_index_of(zone)
+	var player_side: bool = zone in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3]
+	var own: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(zone))
+	var opposite: GameZone.e = GameZone.combat_zone_for(index, not player_side)
+	var others: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(opposite))
+	for entry: Dictionary in own:
+		if entry["card"] == card:
+			return _find_overlapping(entry, others)
+	return []
+
+func _resolve_strike(attacker: CardData, targets: Array[CardData], player_side: bool, location_index: int) -> void:
+	await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)
+	if _game.is_gameplay_cancelled():
+		return
+	if targets.is_empty():
+		var defender: CardData = _find_defender(attacker, location_index)
+		if defender:
+			await resolve_defender_block(attacker, defender)
+		else:
+			await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+				"LocationIndex": location_index, "NumDamage": attacker.power,
+				"PlayerDamage": player_side, "Cause": "Combat"
+			}, attacker), _game)
+		return
+	var damage: int = attacker.power
+	_game.event_batch_depth += 1
+	for target: CardData in targets:
+		if _game.is_gameplay_cancelled():
+			break
+		_game.presentation.record_combat_hit(attacker, target)
+		var event := GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+			"Targets": [target], "NumDamage": damage, "Cause": "Combat"
+		}, attacker)
+		await _game.event_resolver.resolve(event, _game)
+		if _game.is_gameplay_cancelled():
+			break
+		for record: Dictionary in event.result.events:
+			if record.get("event_type") != EffectType.Type.DEAL_DAMAGE or record.get("source") != attacker:
+				continue
+			var data: Dictionary = record.get("data", {})
+			var damaged: CardData = data.get("target")
+			if damaged and data.get("amount", 0) > 0 and "Corrupted" in damaged.keywords:
+				CorruptedKeyword.on_combat_received(damaged, attacker, _game)
+	_game.event_batch_depth -= 1
+	if not _game.is_gameplay_cancelled():
+		await _game.resolve_queue()
+
+func _find_defender(attacker: CardData, location_index: int) -> CardData:
+	var context: Dictionary = {"attacking_card": attacker, "location_index": location_index}
+	for replacement: ReplacementEffect in _game.replacements._replacement_effects:
+		if replacement.applies_to(EffectType.Type.CREATURE_ATTACK, context, _game):
+			replacement.mark_applied()
+			var modified: Dictionary = replacement.apply_modification(context, _game)
+			if modified.get("event_was_replaced", false):
+				return modified.get("blocking_card")
+	return null
+
+func resolve_defender_block(attacker: CardData, defender: CardData) -> void:
+	await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, defender)
+	if _game.is_gameplay_cancelled():
+		return
+	_game.presentation.record_combat_hit(attacker, defender)
+	_game.presentation.record_combat_hit(defender, attacker)
+	var attacker_damage: int = attacker.power
+	var defender_damage: int = defender.power
+	_game.event_batch_depth += 1
+	await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+		"Targets": [attacker], "NumDamage": defender_damage, "Cause": "Combat"
+	}, defender), _game)
+	if not _game.is_gameplay_cancelled():
+		await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+			"Targets": [defender], "NumDamage": attacker_damage, "Cause": "Combat"
+		}, attacker), _game)
+	_game.event_batch_depth -= 1
+	if not _game.is_gameplay_cancelled():
+		await _game.resolve_queue()

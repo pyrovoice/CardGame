@@ -86,9 +86,9 @@ func _highlightExtraDeckDisplayCards() -> void:
 
 func _compute_castability_state(card_data: CardData) -> CardHighlightState:
 	"""Blue if affordable at its printed cost; yellow if only affordable via a location discount; dimmed otherwise."""
-	if CardPaymentManagerAL.canPayCardAtBaseCost(card_data):
+	if game.runtime.payment.canPayCardAtBaseCost(card_data):
 		return CardHighlightState.CASTABLE
-	if CardPaymentManagerAL.isCardCastable(card_data):
+	if game.runtime.payment.isCardCastable(card_data):
 		return CardHighlightState.SPECIAL_CAST
 	return CardHighlightState.DIMMED
 
@@ -131,9 +131,9 @@ func _update_drag_highlights() -> void:
 	var state: CardHighlightState
 	if drag_outside_hand:
 		state = CardHighlightState.DRAG_OUTSIDE
-	elif CardPaymentManagerAL.canPayCardAtBaseCost(card_data):
+	elif game.runtime.payment.canPayCardAtBaseCost(card_data):
 		state = CardHighlightState.CASTABLE
-	elif CardPaymentManagerAL.isCardCastable(card_data):
+	elif game.runtime.payment.isCardCastable(card_data):
 		state = CardHighlightState.SPECIAL_CAST
 	else:
 		state = CardHighlightState.NONE
@@ -144,12 +144,12 @@ func _update_drag_highlights() -> void:
 func _update_zone_highlights(card_data: CardData) -> void:
 	"""Highlight combat zones that would grant card_data's location-based discount right now."""
 	_clear_zone_highlights()
-	if not game or not CardPaymentManagerAL.hasCastDiscount(card_data):
+	if not game or not game.runtime.payment.hasCastDiscount(card_data):
 		return
 	for i in range(game.game_view.get_combat_zones().size()):
 		var combat_zone = game.game_view.get_combat_zones()[i]
 		var zone_enum = (GameZone.e.COMBAT_PLAYER_1 + i) as GameZone.e
-		if CardPaymentManagerAL.castDiscountAppliesAt(card_data, zone_enum):
+		if game.runtime.payment.castDiscountAppliesAt(card_data, zone_enum):
 			combat_zone.set_location_highlight(true)
 			_highlighted_zones.append(combat_zone)
 

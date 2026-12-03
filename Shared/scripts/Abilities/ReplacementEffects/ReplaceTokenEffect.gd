@@ -4,7 +4,7 @@ class_name ReplaceTokenEffect
 ## Replacement effect that modifies token creation
 ## Example: "If one or more Goblin tokens would be created, create that many plus one instead"
 
-func apply_modification(effect_context: Dictionary, _game_context: Game) -> Dictionary:
+func apply_modification(effect_context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
 	var modified_context = effect_context.duplicate()
 	
 	var modification_type = modifications.get("Type", "")

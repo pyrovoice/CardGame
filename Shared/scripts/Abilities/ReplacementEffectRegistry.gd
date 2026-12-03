@@ -1,24 +1,24 @@
 extends RefCounted
 class_name ReplacementEffectRegistry
 
-## Global registry for replacement effects
+## Match-owned registry for replacement effects
 ## Replacement effects are checked when effects are about to resolve
 
-static var _replacement_effects: Array[ReplacementEffect] = []
+var _replacement_effects: Array[ReplacementEffect] = []
 
-static func register_replacement_effect(effect: ReplacementEffect):
+func register_replacement_effect(effect: ReplacementEffect):
 	"""Register a new replacement effect"""
 	if not _replacement_effects.has(effect):
 		_replacement_effects.append(effect)
 		print("  📋 [REGISTRY] Registered replacement effect from ", effect.source_card_data.cardName)
 
-static func unregister_replacement_effect(effect: ReplacementEffect):
+func unregister_replacement_effect(effect: ReplacementEffect):
 	"""Unregister a replacement effect"""
 	if _replacement_effects.has(effect):
 		_replacement_effects.erase(effect)
 		print("  📋 [REGISTRY] Unregistered replacement effect from ", effect.source_card_data.cardName)
 
-static func unregister_all_for_card(card_data: CardData):
+func unregister_all_for_card(card_data: CardData):
 	"""Unregister all replacement effects from a specific card (e.g., when card leaves play)"""
 	var to_remove: Array[ReplacementEffect] = []
 	for effect in _replacement_effects:
@@ -28,13 +28,13 @@ static func unregister_all_for_card(card_data: CardData):
 	for effect in to_remove:
 		unregister_replacement_effect(effect)
 
-static func apply_replacement_effects(effect_type: EffectType.Type, effect_parameters: Dictionary, game_context: Game) -> Dictionary:
+func apply_replacement_effects(effect_type: EffectType.Type, effect_parameters: Dictionary, game_context: MatchRuntime) -> Dictionary:
 	"""
 	Apply all applicable replacement effects to an effect before it resolves.
 	
 	@param effect_type: EffectType.Type - The type of effect (e.g., EffectType.Type.CREATE_TOKEN)
 	@param effect_parameters: Dictionary - The original effect parameters
-	@param game_context: Game - The game context
+	@param game_context: MatchRuntime - The game context
 	@return: Dictionary - Modified effect parameters
 	"""
 	var modified_params = effect_parameters.duplicate()
@@ -55,7 +55,7 @@ static func apply_replacement_effects(effect_type: EffectType.Type, effect_param
 	
 	return modified_params
 
-static func _cleanup_invalid_effects(game_context: Game):
+func _cleanup_invalid_effects(game_context: MatchRuntime):
 	"""Remove replacement effects whose source cards are no longer active in game data"""
 	var to_remove: Array[ReplacementEffect] = []
 	
@@ -73,16 +73,16 @@ static func _cleanup_invalid_effects(game_context: Game):
 	for effect in to_remove:
 		unregister_replacement_effect(effect)
 
-static func clear_all():
+func clear_all():
 	"""Clear all registered replacement effects (e.g., at game end)"""
 	_replacement_effects.clear()
 	print("  📋 [REGISTRY] Cleared all replacement effects")
 
-static func get_effect_count() -> int:
+func get_effect_count() -> int:
 	"""Get the number of registered replacement effects"""
 	return _replacement_effects.size()
 
-static func debug_print_effects():
+func debug_print_effects():
 	"""Print all registered replacement effects for debugging"""
 	print("  📋 [REGISTRY] Active replacement effects: ", _replacement_effects.size())
 	for effect in _replacement_effects:

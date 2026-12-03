@@ -4,7 +4,7 @@ class_name DestroyEffect
 ## Moves the chosen cards to their owner's graveyard, allowing the normal death-replacement path.
 ## Affected$ Card.PlayerCreaturesAtSourceLocation is used by location-bound Countdown effects.
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	var affected_cards: Array[CardData] = []
 	if not targets.is_empty():
 		affected_cards.assign(targets)

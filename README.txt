@@ -28,6 +28,99 @@ Automated game tests:
   Inspect its output for errors; Godot may report errors while exiting with 0.
 
 Player interaction:
+- MatchRuntime is the scene-independent gameplay owner: it owns GameData,
+  gameplay signals, rule coordinators, payment/ability services, per-match
+  replacement registry and the shared InteractionCoordinator.
+  Game exposes compatibility properties backed by that same state/lifetime;
+  its event properties reference the actual runtime Signals, preserving
+  subscription order rather than relaying duplicate events.
+  MatchPresentation is the explicit port for prompts, card presentation,
+  combat animation and resolved-event presentation. GameScenePresentation
+  alone translates these operations and model references into scene UI.
+  Prompt results return only after session cleanup, including on scene exit.
+  SelectionRequest is an explicit payload, never a global current request.
+  Selection results retain the legacy null-for-no-selection contract; callers
+  retain a ResolutionContext/cancellation scope to distinguish shutdown from
+  ordinary decline. Shutdown cancels that scope; decline does not.
+  Runtime tests inject a presentation implementation without loading Game.
+  Runtime tests also cast/pay, select additional costs, resolve spells,
+  triggers/replacements, simultaneous combat/death, turns/AI and shutdown
+  without constructing Game or card views. Separate matches do not share
+  payment context or replacement registries.
+  GameData now creates the three scene-free CombatLocationData instances.
+  CombatZone binds/unbinds capture bars and completion controls to that state;
+  models no longer construct or retain their location views. Indexed location
+  queries work without a scene. Scene callers use CombatZone.location_data;
+  GameData does not accept or retain location views.
+  GameView owns weak card-model-to-view mappings, including temporary views;
+  CardData never stores or returns Card nodes. Independent visualizer/popup
+  nodes do not replace the match's registered card views.
+  Effects, rules, keywords and replacements accept MatchRuntime. MatchContext
+  normalizes legacy Game arguments at public compatibility entry points.
+  Damage to a location uses LocationIndex (zero-based), not a CombatZone node;
+  resulting damage records expose location_index. Floating-text descriptors
+  carry CardData; only the scene adapter resolves their spatial positions.
+- Game is the public facade and translates UI targets into commands.
+  PlayerCommandQueue owns admission/revalidation, FIFO scheduling, pending
+  state, execution permits, readiness subscriptions, cancellation and results.
+  Game.pending_player_commands exposes a snapshot, not the queue container.
+  MatchRuntime.player_actions owns model legality, gameplay readiness and
+  execution for play, advance, retreat, channel, activation, combat and end turn.
+  PlayerCommandQueue delegates these rules and execution directly to the runtime;
+  it only adds client-specific scheduling, duplicate detection, visible-hand
+  admission and presentation readiness. Scene-free clients use the same action
+  rules and provide their own command scheduling; effects do not enter this queue.
+  Advancing/retreating pays its tap and updates attack tracking in the runtime.
+- PromptCoordinator owns scene-specific choice/selection presentation setup and
+  cancellation routing. Its compatibility methods enter MatchRuntime sessions.
+  SelectionManager owns scene selection controls; MatchSelections owns pure
+  casting/target-slot results (legacy SelectionManager aliases remain).
+  GameView owns presentation and session-scoped buttons.
+  InteractionCoordinator remains the shared session lifetime/cancellation owner.
+- TurnCoordinator owns turn/phase ordering and its control lock. CombatController
+  is the single combat entry point, owning location start/resolution sequencing,
+  control locks, completion bookkeeping and position exchanges. Its internal
+  CombatResolver handles columns/overlap, strikes, Defender exchanges,
+  Corrupted combat hooks, camp resting and survivor return. Damage still uses
+  EventResolver, and Game preserves its combat and front-targeting entry points.
+  Raw encounter resolution remains distinct from location completion/events.
+- CardCastCoordinator owns cast preparation, Replace/additional-cost/target
+  selections, validation and payment sequencing. It uses MatchRuntime for
+  prompts and MatchPayment for cost rules; MatchRuntime owns shared spell and
+  permanent resolution. Payment always uses runtime.payment; there is no
+  globally selected payment match. AbilityManager remains a legacy autoload
+  facade with explicit match arguments.
+- ResolutionCoordinator owns effect nesting, event/state-check deferral, the
+  trigger stack, deferred countdown sacrifices and resolution sequencing.
+  ResolvableQueue remains newest-first; EventResolver owns event/replacement
+  rules. MatchRuntime owns concrete state-based gameplay rules; Game preserves
+  its resolution facade and shared Signal handles.
+- CardMovementCoordinator owns movement event construction, zone-transition
+  lifecycle and leave-play ability cleanup. GameData owns zone mutation,
+  EventResolver owns replacement processing and MatchPresentation owns animation.
+  Game preserves its movement and ability-cleanup entry points.
+- DeckCoordinator owns initial population, replenishment, consumables, deck
+  lookup and end-turn refill bookkeeping. Only player refills raise danger;
+  Lieutenant refills update their counters. Refills do not add consumables.
+  Cards use MatchRuntime's shared creation path for model/presentation/ability
+  setup. OpponentAI reads Lieutenant hands from GameData, never scene children.
+- MatchRuntime owns MatchOutcomeRules: indexed capture progress/rewards,
+  thresholds, Lieutenant conquest bookkeeping and terminal-state detection
+  run without a scene. A pre-reward capture notification lets the scene retain
+  its presentation order. BattleOutcomeCoordinator adapts legacy view-based
+  calls, capture presentation and one-time adventure result reporting; its
+  runtime presentation subscription is disconnected on scene exit.
+  Game retains scene switching; state checks still test defeat/victory before
+  processing captures, with opponent capture priority when both sides qualify.
+- CardFilter is the stateless trigger/payment filter matcher, operating on an
+  explicit pool and optional source. Game's existing facade still defaults an
+  empty pool to cards in play. GameUtility's structured criteria dialect is
+  unchanged; the two filtering contracts are not implicitly interchangeable.
+- OrphanedAbilityRegistry owns delayed/persistent ability registration,
+  disconnection and end-turn expiry. Cleanup still follows the cleanup signal,
+  so already queued abilities resolve even after unregistration. Game preserves
+  its ability facade. Runtime shutdown disconnects card/orphaned subscriptions
+  and clears only that match's replacements, including when leaving the scene.
 - Idle controlled cards can be hovered and dragged while other cards animate.
   Mandatory selections and animations owning the same card retain priority.
 - Dropped cards show a Queued marker until rules, interactions, combat and
@@ -56,6 +149,12 @@ Player interaction:
   active prompts and cancels resolution rather than running decline fallbacks.
 - Turn and combat sequences stop cooperatively after awaited work on shutdown.
   Already applied work is not rolled back; locks and batch depths still unwind.
+  Combat presentation collection is released even when cancellation occurs in
+  a strike prompt. Runtime cleanup is idempotent and also runs when interactions
+  were stopped separately before runtime shutdown.
+- All floating text (damage, healing, capture and other feedback) is cosmetic:
+  it never delays rules, prompts, combat completion or the next player command.
+  Card movement and strike animations retain their gameplay ordering.
 
 Design philosophy and goals:
 In-Game:

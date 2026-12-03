@@ -8,7 +8,7 @@ class_name ReduceCostEffect
 ##   Defined (String) — target selector. Supported: "LastDrafted"
 ##   Amount (int, default 1) — how much to reduce the cost
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: Game) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
 	# amount and defined are already parsed by _parse_parameters()
 	var target: CardData = _resolve_target(defined, game_context)
 	if not target:
@@ -21,7 +21,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	var event = GameEventScript.new(EffectType.Type.REDUCE_COST, event_params, source_card_data)
 	return [event]
 
-func _resolve_target(defined: String, game_context: Game) -> CardData:
+func _resolve_target(defined: String, game_context: MatchRuntime) -> CardData:
 	match defined:
 		"LastDrafted":
 			return game_context.last_drafted_card
