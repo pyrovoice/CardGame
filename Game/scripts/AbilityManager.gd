@@ -66,29 +66,33 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 					return false
 				pre_selections.sacrifice_targets.assign(selected)
 
-	if activated_ability.effect_type == EffectType.Type.REDIRECT_DAMAGE:
+	var selects_creature: bool = activated_ability.effect_type in [
+		EffectType.Type.REDIRECT_DAMAGE, EffectType.Type.PUMP
+	]
+	if selects_creature:
 		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)):
-			print("Cannot activate damage redirection outside play")
+			print("Cannot activate targeted ability outside play")
 			return false
 		var valid_targets: Array[CardData] = game_context._matches_card_filter(
-			activated_ability.targeting_requirements.get("ValidTargets", "Creature"))
+			activated_ability.targeting_requirements.get("ValidTargets", "Creature"), [], source_card_data)
 		if valid_targets.is_empty():
-			print("Cannot activate damage redirection without a valid target")
+			print("Cannot activate targeted ability without a valid target")
 			return false
 		if pre_selections.ability_targets.is_empty():
 			if game_context.game_view.headless:
 				pre_selections.ability_targets.append(valid_targets[0])
 			else:
-				SelectionRequest.reset().with_pool(valid_targets).with_count(1).with_description("creature").with_context("redirect_damage")
+				var selection_context: String = "pump" if activated_ability.effect_type == EffectType.Type.PUMP else "redirect_damage"
+				SelectionRequest.reset().with_pool(valid_targets).with_count(1).with_description("creature").with_context(selection_context)
 				var selected_targets = await game_context.start_card_selection()
 				if not session.is_open or selected_targets == null or selected_targets.size() != 1:
 					return false
 				pre_selections.ability_targets.assign(selected_targets)
 		if pre_selections.ability_targets.size() != 1 or pre_selections.ability_targets[0] not in valid_targets:
-			print("Cannot activate damage redirection with an invalid target")
+			print("Cannot activate targeted ability with an invalid target")
 			return false
 		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)) or not GameZone.is_in_play(game_context.game_data.get_card_zone(pre_selections.ability_targets[0])):
-			print("Cannot activate damage redirection after a selected card leaves play")
+			print("Cannot activate targeted ability after a selected card leaves play")
 			return false
 	
 	var card_name_for_debug = source_card_data.cardName  # Store card name before potential destruction
@@ -131,7 +135,10 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		"SacrificedCards": payment_info.cards_to_sacrifice,
 		"_AlternativeCostPaid": selected_cost_option > 0,
 	}
-	if activated_ability.effect_type == EffectType.Type.REDIRECT_DAMAGE:
+	if selects_creature:
+		if not GameZone.is_in_play(game_context.game_data.get_card_zone(pre_selections.ability_targets[0])):
+			print("Activated ability target left play during payment")
+			return false
 		effect_context["Targets"] = pre_selections.ability_targets.duplicate()
 	await executeAbilityEffect(source_card_data, activated_ability, game_context, effect_context)
 	if not session.is_open:

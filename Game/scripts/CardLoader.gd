@@ -792,6 +792,8 @@ func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, 
 			effect_parameters["NumCards"] = part.substr(10)
 		elif part.begins_with("Amount$"):
 			effect_parameters["Amount"] = part.substr(8)
+		elif part.begins_with("PowerBonus$"):
+			effect_parameters["PowerBonus"] = part.substr(12)
 		elif part.begins_with("Description$"):
 			description = part.substr(13)
 		elif part.begins_with("Activator$"):

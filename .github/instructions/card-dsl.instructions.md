@@ -114,7 +114,8 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 
 - `ValidCards$` - targeting filter for the ability's effect (stored in `targeting_requirements`, not `effect_parameters`).
 - `Activator$ Any` - allow the current player to activate an opponent-controlled card through the current player interface. It does not add opponent-AI activation behavior.
-- Fields such as `KW$`, `Duration$`, `Amount$`, `NumCards$`, and `NumTarget$` are parsed into `effect_parameters` by `CardLoader.gd`.
+- Fields such as `KW$`, `Duration$`, `Amount$`, `PowerBonus$`, `NumCards$`, and `NumTarget$` are parsed into `effect_parameters` by `CardLoader.gd`.
+- Activated `Pump` abilities select one creature before paying costs. Use `ValidTargets$ Creature | PowerBonus$ 1 | Duration$ EndOfTurn`; `Cost$ Sac<1:Self>` sacrifices the source without losing the selected target.
 - An alternative branch can override any matching effect parameter with `Alternative<Name>$`, e.g. `Amount$ 1 | AlternativeAmount$ 2`.
 
 ## Additional Costs (`AC:`) and Casting Conditions (`CC:`)
