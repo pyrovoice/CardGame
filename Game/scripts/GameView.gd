@@ -1,3 +1,4 @@
+@tool
 extends Node3D
 class_name GameView
 
@@ -20,15 +21,13 @@ class_name GameView
 # Zone container references
 @onready var player_hand: CardHand = $PlayerHand
 @onready var extra_hand: CardHand = $ExtraHand
-@onready var opponent_hand: CardHand = $OpponentHand
-@onready var player_base: PlayerBase = $playerBase
+@onready var commander_hand: CardHand = $CommanderHand
 @onready var deck: Deck = $Deck
 @onready var deck_opponent: Deck = $DeckOpponent
 @onready var extra_deck: CardContainer = $extraDeck
 @onready var graveyard: Graveyard = $graveyard
 @onready var graveyard_opponent: Graveyard = $graveyardOpponent
 var combat_zones: Array[CombatZone] = []
-@onready var opponentbase: PlayerBase = $opponentbase
 @onready var recycle_area: Area3D = $recycleArea
 @onready var card_choice_picker: CardChoicePicker = $UI/CardChoicePicker
 
@@ -54,18 +53,11 @@ const CARD_SCENE = preload("res://Game/scenes/Card.tscn")
 var current_viewing_container: CardContainer = null
 
 # --- Battlefield focus ---
-const _WIDE_POSITIONS: Array = [
-	Vector3(-6.8445325, -0.001, 0.0),
-	Vector3(-0.112, -0.001, 0.0),
-	Vector3(6.4710474, -0.001, 0.0),
-]
-const _FOCUSED_POSITION := Vector3(-0.112, -0.001, 0.0)
+# Positions are derived at runtime from the middle zone's authored position (see setup()),
+# so wide/focused layouts always match wherever the zones actually start, instead of a
+# hardcoded value that can drift out of sync with the scene.
+var _reference_zone_position: Vector3 = Vector3.ZERO
 const _FOCUSED_SCALE := Vector3(1.0, 1.0, 1.0)
-const _MINI_POSITIONS: Array = [
-	Vector3(-9.0, -0.001, 0.0),
-	Vector3(9.0, -0.001, 0.0),
-]
-const _MINI_SCALE := Vector3(0.65, 0.65, 0.65)
 const _FOCUS_TWEEN_DURATION := 0.35
 const _FOCUS_SPACING := 6.5
 
@@ -81,6 +73,10 @@ func setup(is_headless: bool = false) -> void:
 		get_node("combatZone2"),
 		get_node("combatZone3")
 	]
+	# Capture the middle zone's authored position as the shared y/z reference for
+	# both the wide and focused layouts, so switching states never moves zones
+	# away from where they start in the scene.
+	_reference_zone_position = combat_zones[1].position
 
 ## Create a Card view node for the given CardData
 func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN) -> Card:
@@ -104,22 +100,28 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 
 	if zone != GameZone.e.UNKNOWN:
 		var zone_container = get_zone_container(zone)
-		if zone_container:
+		if zone_container is CombatZone:
+			# Combat/Camp zones must route through the CombatZone helpers so the card lands in the
+			# correct GridContainer3D slot instead of the zone's origin.
+			if GameZone.is_camp_zone(zone):
+				zone_container.place_in_camp(card)
+			else:
+				zone_container.set_card(card)
+		elif zone_container:
 			zone_container.add_child(card)
 			
 			# Arrange hand when adding cards to hand zones (for non-draw effects like CreateCard)
-			if zone == GameZone.e.HAND_PLAYER or zone == GameZone.e.HAND_OPPONENT:
+			if zone_container is CardHand:
 				# Cards in player hand should be face-up
 				if zone == GameZone.e.HAND_PLAYER and card_data:
 					card_data.is_facedown = false
 					card.updateDisplay()
-				if zone_container is CardHand:
-					zone_container.arrange_cards_fan(([card] as Array[Card]))
+				zone_container.arrange_cards_fan(([card] as Array[Card]))
 		else:
 			game.add_child(card)
 		
 		# Set card size based on zone: cards in hand are big, everywhere else is small
-		if zone != GameZone.e.HAND_PLAYER and zone != GameZone.e.HAND_OPPONENT:
+		if not (zone_container is CardHand):
 			card.getAnimator().make_small()
 	
 	# Connect to highlight manager AFTER card is in tree so @onready variables are initialized
@@ -131,6 +133,10 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 func _is_container_zone(zone: GameZone.e) -> bool:
 	return zone == GameZone.e.DECK_PLAYER or \
 		zone == GameZone.e.DECK_OPPONENT or \
+		zone == GameZone.e.DECK_AGGRO or \
+		zone == GameZone.e.DECK_CONTROL or \
+		zone == GameZone.e.DECK_COMBO or \
+		zone == GameZone.e.DECK_COMMANDER or \
 		zone == GameZone.e.GRAVEYARD_PLAYER or \
 		zone == GameZone.e.GRAVEYARD_OPPONENT or \
 		zone == GameZone.e.EXTRA_DECK_PLAYER
@@ -175,8 +181,8 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 
 	var final_local_target = local_target_offset
 	if final_local_target == Vector3.INF:
-		if target_zone == GameZone.e.BATTLEFIELD_PLAYER or target_zone == GameZone.e.BATTLEFIELD_OPPONENT:
-			var base = player_base if target_zone == GameZone.e.BATTLEFIELD_PLAYER else opponentbase
+		if GameZone.is_camp_zone(target_zone):
+			var combat_zone = get_zone_container(target_zone) as CombatZone
 
 			if turn_face_up:
 				card.setFlip(true)
@@ -184,7 +190,7 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 				card.getAnimator().make_small()
 
 			var visual_start = card.card_representation.global_position
-			base.set_card(card)
+			combat_zone.place_in_camp(card)
 			card.card_representation.global_position = visual_start
 
 			var tween = card.getAnimator().go_to_rest(duration)
@@ -213,31 +219,48 @@ func get_zone_container(zone: GameZone.e) -> Node:
 	match zone:
 		GameZone.e.HAND_PLAYER:
 			return player_hand
-		GameZone.e.HAND_OPPONENT:
-			return opponent_hand
-		GameZone.e.BATTLEFIELD_PLAYER:
-			return player_base
-		GameZone.e.BATTLEFIELD_OPPONENT:
-			return opponentbase
+		GameZone.e.HAND_COMMANDER:
+			return commander_hand
+		GameZone.e.HAND_AGGRO:
+			return combat_zones[0].get_lieutenant_hand() if combat_zones.size() > 0 else null
+		GameZone.e.HAND_CONTROL:
+			return combat_zones[1].get_lieutenant_hand() if combat_zones.size() > 1 else null
+		GameZone.e.HAND_COMBO:
+			return combat_zones[2].get_lieutenant_hand() if combat_zones.size() > 2 else null
 		GameZone.e.GRAVEYARD_PLAYER:
 			return graveyard
 		GameZone.e.GRAVEYARD_OPPONENT:
 			return graveyard_opponent
 		GameZone.e.DECK_PLAYER:
 			return deck
-		GameZone.e.DECK_OPPONENT:
+		GameZone.e.DECK_OPPONENT, GameZone.e.DECK_COMMANDER:
 			return deck_opponent
+		GameZone.e.DECK_AGGRO:
+			return combat_zones[0].get_lieutenant_deck() if combat_zones.size() > 0 else null
+		GameZone.e.DECK_CONTROL:
+			return combat_zones[1].get_lieutenant_deck() if combat_zones.size() > 1 else null
+		GameZone.e.DECK_COMBO:
+			return combat_zones[2].get_lieutenant_deck() if combat_zones.size() > 2 else null
 		GameZone.e.EXTRA_DECK_PLAYER:
 			return extra_deck
-		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_OPPONENT_1:
+		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_OPPONENT_1, GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP:
 			return combat_zones[0] if combat_zones.size() > 0 else null
-		GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_OPPONENT_2:
+		GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_OPPONENT_2, GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_2_OPPONENT_CAMP:
 			return combat_zones[1] if combat_zones.size() > 1 else null
-		GameZone.e.COMBAT_PLAYER_3, GameZone.e.COMBAT_OPPONENT_3:
+		GameZone.e.COMBAT_PLAYER_3, GameZone.e.COMBAT_OPPONENT_3, GameZone.e.LOCATION_3_PLAYER_CAMP, GameZone.e.LOCATION_3_OPPONENT_CAMP:
 			return combat_zones[2] if combat_zones.size() > 2 else null
 		_:
 			push_error("GameView.get_zone_container: Unknown zone: " + str(zone))
 			return null
+
+func _deck_zone_for_hand(hand_zone: GameZone.e) -> GameZone.e:
+	"""Map a hand zone to the deck zone cards are drawn from into it"""
+	match hand_zone:
+		GameZone.e.HAND_PLAYER: return GameZone.e.DECK_PLAYER
+		GameZone.e.HAND_AGGRO: return GameZone.e.DECK_AGGRO
+		GameZone.e.HAND_CONTROL: return GameZone.e.DECK_CONTROL
+		GameZone.e.HAND_COMBO: return GameZone.e.DECK_COMBO
+		_: return GameZone.e.DECK_OPPONENT
 
 ## Animate card draw from deck to hand
 func animate_draw_card(card_data: CardData, deck_position: Vector3, hand_position: Vector3, delay: float = 0.0, should_flip: bool = true) -> void:
@@ -281,7 +304,7 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 		return
 	
 	# Get deck position for animation origin
-	var deck_container = deck if dest_zone == GameZone.e.HAND_PLAYER else deck_opponent
+	var deck_container = get_zone_container(_deck_zone_for_hand(dest_zone)) as Deck
 	var origin_pos = deck_container.global_position
 	
 	# Set card properties
@@ -486,15 +509,19 @@ func set_zone_names() -> void:
 	extra_deck.zone_name = GameZone.e.EXTRA_DECK_PLAYER
 	graveyard.zone_name = GameZone.e.GRAVEYARD_PLAYER
 	graveyard_opponent.zone_name = GameZone.e.GRAVEYARD_OPPONENT
-
-## Get next empty location on battlefield
-func get_next_battlefield_location(is_player: bool = true) -> Vector3:
-	return player_base.getNextEmptyLocation() if is_player else opponentbase.getNextEmptyLocation()
+	if combat_zones.size() > 0:
+		combat_zones[0].get_lieutenant_deck().zone_name = GameZone.e.DECK_AGGRO
+	if combat_zones.size() > 1:
+		combat_zones[1].get_lieutenant_deck().zone_name = GameZone.e.DECK_CONTROL
+	if combat_zones.size() > 2:
+		combat_zones[2].get_lieutenant_deck().zone_name = GameZone.e.DECK_COMBO
 
 ## Update deck visual size
 func update_deck_visuals() -> void:
 	deck.update_size()
 	deck_opponent.update_size()
+	for combat_zone in combat_zones:
+		combat_zone.get_lieutenant_deck().update_size()
 
 ## Get graveyard for player or opponent
 func get_graveyard(is_player: bool) -> Graveyard:
@@ -588,17 +615,22 @@ func animate_combat_strike(attacker: Card, defender: Card) -> void:
 	if headless:
 		return
 	
-	attacker.getAnimator().animate_combat_strike(defender)
-	defender.getAnimator().animate_combat_strike(attacker)
+	var attacker_tween = attacker.getAnimator().animate_combat_strike(defender)
+	var defender_tween = defender.getAnimator().animate_combat_strike(attacker)
+	
+	if attacker_tween:
+		await attacker_tween.finished
+	if defender_tween:
+		await defender_tween.finished
 
 ## Create and animate card views for drawing cards from deck
 ## Returns array of created Card views (empty in headless mode)
-func create_and_animate_drawn_cards(cards_to_draw: Array[CardData], is_player: bool) -> Array[Card]:
+func create_and_animate_drawn_cards(cards_to_draw: Array[CardData], is_player: bool, target_hand: CardHand = null, source_deck: Deck = null) -> Array[Card]:
 	if headless:
 		return []
 	
-	var hand = player_hand if is_player else opponent_hand
-	var _deck = deck if is_player else deck_opponent
+	var hand = target_hand if target_hand else (player_hand if is_player else commander_hand)
+	var _deck = source_deck if source_deck else (deck if is_player else deck_opponent)
 	var deck_position = _deck.global_position
 	var card_views: Array[Card] = []
 	
@@ -664,6 +696,7 @@ func get_combat_zones() -> Array[CombatZone]:
 func set_battlefield_focus(index: int) -> void:
 	"""Move combat zones to focused or wide layout.
 	index: 0-2 = focus that zone; -1 = wide view showing all three.
+	All positions share the middle zone's y/z (see _reference_zone_position) and only differ by x-offset.
 	"""
 	if combat_zones.is_empty():
 		return
@@ -671,19 +704,21 @@ func set_battlefield_focus(index: int) -> void:
 	var tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 
 	if index == -1:
-		# Wide view: restore all zones to original layout
+		# Wide view: shrink all zones to a third of their width and tile them edge-to-edge
+		# so location 1/2/3 each occupy the left/middle/right third of the screen.
+		var wide_spacing := combat_zones[1].get_compact_width()
 		for i in range(combat_zones.size()):
-			tween.tween_property(combat_zones[i], "position", _WIDE_POSITIONS[i], _FOCUS_TWEEN_DURATION)
-	else:
-		# Focused zone goes to center; others offset by their distance from focused index
-		for i in range(combat_zones.size()):
-			var offset := (i - index) * _FOCUS_SPACING
-			var target := _FOCUSED_POSITION + Vector3(offset, 0.0, 0.0)
+			combat_zones[i].set_compact(true, _FOCUS_TWEEN_DURATION)
+			var offset := (i - 1) * wide_spacing
+			var target := _reference_zone_position + Vector3(offset, 0.0, 0.0)
 			tween.tween_property(combat_zones[i], "position", target, _FOCUS_TWEEN_DURATION)
-
-## Get player base
-func get_player_base() -> PlayerBase:
-	return player_base
+	else:
+		# Focused zone goes to the reference position at full size; others offset by their distance from focused index
+		for i in range(combat_zones.size()):
+			combat_zones[i].set_compact(false, _FOCUS_TWEEN_DURATION)
+			var offset := (i - index) * _FOCUS_SPACING
+			var target := _reference_zone_position + Vector3(offset, 0.0, 0.0)
+			tween.tween_property(combat_zones[i], "position", target, _FOCUS_TWEEN_DURATION)
 
 ## Get alternative cast choice control
 func get_alternative_cast_choice() -> Control:

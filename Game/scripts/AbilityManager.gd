@@ -27,7 +27,7 @@ func activateAbility(source_card_data: CardData, activated_ability: ActivatedAbi
 	
 	# Execute payment: spend gold
 	if payment_info.gold_to_pay > 0:
-		if not game_context.game_data.spend_gold(payment_info.gold_to_pay, source_card_data.playerControlled):
+		if not game_context.game_data.spend_gold(payment_info.gold_to_pay, source_card_data):
 			print("❌ Failed to spend gold for activation")
 			return false
 	
@@ -126,19 +126,23 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Gam
 	# Check if the primary effect can execute (valid targets exist, conditions met).
 	# If it cannot and an alternativeResolve is set, run that instead.
 	var effect_for_check = EffectFactory.create_effect(effect_type_enum)
-	if effect_for_check and not effect_for_check.can_execute(resolved_parameters, source_card_data, game_context):
+	var can_exec = effect_for_check.can_execute(resolved_parameters, source_card_data, game_context) if effect_for_check else true
+	print("🔍 [ABILITY MGR] can_execute for ", EffectType.type_to_string(effect_type_enum), " = ", can_exec)
+	if effect_for_check and not can_exec:
 		var alt_type_str: String = resolved_parameters.get("alternativeResolve_effect_type", "")
 		if not alt_type_str.is_empty():
 			var alt_type = EffectType.string_to_type(alt_type_str)
 			var alt_params: Dictionary = resolved_parameters.get("alternativeResolve_parameters", {}).duplicate()
 			print("🔄 [ALTERNATIVE RESOLVE] '", EffectType.type_to_string(effect_type_enum), "' cannot execute, running '", alt_type_str, "'")
 			await EffectFactory.execute_effect(alt_type, alt_params, source_card_data, game_context)
+		else:
+			print("🚫 [ABILITY MGR] Effect cannot execute and no alternativeResolve - skipping")
 		return
 
 	# Apply replacement effects from the registry
 	# This happens before the effect executes
 	resolved_parameters = ReplacementEffectRegistry.apply_replacement_effects(
-		effect_type_str, 
+		effect_type_enum, 
 		resolved_parameters, 
 		game_context
 	)
@@ -191,7 +195,7 @@ func shouldReplacementEffectApply(replacement_ability: ReplacementAbility, effec
 			if not GameZone.is_in_play(replacement_source_zone):
 				return false
 		elif active_zones == "Hand":
-			if replacement_source_zone not in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_OPPONENT]:
+			if not GameZone.is_hand_zone(replacement_source_zone):
 				return false
 		# Add other zones as needed
 	
@@ -222,7 +226,7 @@ func _isZoneConditionMet(zone_condition: String, actual_zone: GameZone.e) -> boo
 		"Battlefield":
 			return GameZone.is_in_play(actual_zone)
 		"Hand":
-			return actual_zone in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_OPPONENT]
+			return GameZone.is_hand_zone(actual_zone)
 		"Graveyard":
 			return actual_zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]
 		"Deck":
@@ -290,7 +294,7 @@ static func place_token_at_location(token_card: Card, location: Node3D):
 	token_card.call_deferred("_set_token_rotation")
 	
 	if location.has_method("getNextEmptyLocation"):
-		# This is a PlayerBase
+		# Place in a container that provides empty positions.
 		var target_pos = location.getNextEmptyLocation()
 		if target_pos != Vector3.INF:
 			# Use position relative to parent
@@ -369,8 +373,26 @@ func isValidCardCondition(condition: String, triggerSource_data: CardData, abili
 	
 	return false
 
-func evaluateCondition(condition: String, triggeringCard_data: CardData) -> bool:
+func evaluateCondition(condition: String, triggeringCard_data: CardData, game: Game = null, compare_card_data: CardData = null) -> bool:
 	"""Evaluate trigger conditions like Self.Attacked+ThisTurn"""
+	for op: String in [">=", "<=", "==", ">", "<"]:
+		if op in condition:
+			var sides: PackedStringArray = condition.split(op, false, 1)
+			if sides.size() != 2:
+				push_warning("Invalid comparison condition: " + condition)
+				return false
+			var left = _resolve_condition_value(sides[0].strip_edges(), triggeringCard_data, compare_card_data)
+			var right = _resolve_condition_value(sides[1].strip_edges(), triggeringCard_data, compare_card_data)
+			if left == null or right == null:
+				push_warning("Could not resolve comparison condition: " + condition)
+				return false
+			match op:
+				">=": return left >= right
+				"<=": return left <= right
+				"==": return left == right
+				">": return left > right
+				"<": return left < right
+
 	# Parse condition format: Target.Property+Timing
 	# Example: Self.Attacked+ThisTurn
 	
@@ -419,6 +441,44 @@ func evaluateCondition(condition: String, triggeringCard_data: CardData) -> bool
 				_:
 					push_warning("Unsupported type for IsType condition: " + timing)
 					return false
+		"AloneAtLocation":
+			# e.g. "Self.AloneAtLocation+Now" - timing is unused, kept for format consistency
+			if not game:
+				push_warning("AloneAtLocation condition requires a game context")
+				return false
+			return _is_alone_at_location(target_card_data, game)
 		_:
 			push_warning("Unsupported condition property: " + property)
 			return false
+
+func _resolve_condition_value(ref: String, self_card: CardData, target_card: CardData):
+	var parts: PackedStringArray = ref.split(".")
+	if parts.size() != 2:
+		push_warning("Invalid comparison reference: " + ref)
+		return null
+	var card: CardData
+	match parts[0]:
+		"Self": card = self_card
+		"Target": card = target_card
+		_:
+			push_warning("Unsupported comparison reference: " + parts[0])
+			return null
+	if not card:
+		return null
+	match parts[1]:
+		"Power": return card.power
+		"Cost": return card.goldCost
+		_:
+			push_warning("Unsupported comparison property: " + parts[1])
+			return null
+
+func _is_alone_at_location(card_data: CardData, game: Game) -> bool:
+	"""Check whether card_data is the only creature its controller has at its current location (Camp or combat)"""
+	var zone = game.game_data.get_card_zone(card_data)
+	if not GameZone.is_battlefield_zone(zone):
+		return false
+	var creature_count = 0
+	for c in game.game_data.get_cards_in_zone(zone):
+		if c.hasType(CardData.CardType.CREATURE):
+			creature_count += 1
+	return creature_count <= 1

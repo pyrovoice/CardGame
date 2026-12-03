@@ -37,6 +37,26 @@ func runTests():
 
 # === CONTROLLER TESTS (All logic/state tests) ===
 
+func test_trigger_valid_card_filter() -> bool:
+	var owner := CardData.new()
+	var creature := CardData.new()
+	creature.addType(CardData.CardType.CREATURE)
+	var spell := CardData.new()
+	spell.addType(CardData.CardType.SPELL)
+	var ability := TriggeredAbility.new(owner, TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, EffectType.Type.DRAW)
+	ability.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Creature"
+	if not assert_test_true(ability._check_trigger_conditions(owner, creature, game), "Matching event card should trigger"):
+		return false
+	if not assert_test_false(ability._check_trigger_conditions(owner, spell, game), "Non-matching event card should not trigger"):
+		return false
+	owner.addType(CardData.CardType.CREATURE)
+	ability.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Other+Creature"
+	if not assert_test_true(ability._check_trigger_conditions(owner, creature, game), "Other matching card should trigger"):
+		return false
+	if not assert_test_false(ability._check_trigger_conditions(owner, owner, game), "Other should exclude the ability owner"):
+		return false
+	return true
+
 func test_card_creation():
 	"""Test that cards can be created from card data"""
 	var card: CardData = createCardFromName("goblin pair", GameZone.e.HAND_PLAYER)
@@ -56,7 +76,7 @@ func test_card_play_basic():
 	if not assertCardCount(1, "hand"):
 		return false
 	
-	await game.tryPlayCard(card, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	if not assertCardCount(2, "play"):
 		return false
@@ -76,7 +96,7 @@ func test_insufficient_gold():
 	if not assert_test_equal(gold_before, 0, "Gold should be 0 before play attempt"):
 		return false
 	
-	await game.tryPlayCard(card, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Card should still be in hand (payment should have failed)
 	if not assertCardCount(0, "play"):
@@ -93,8 +113,8 @@ func test_goblin_pair():
 	"""Test Goblin Pair card creation and spawning"""
 	var c: CardData = createCardFromName("goblin pair", GameZone.e.HAND_PLAYER)
 	game.game_data.player_gold.setValue(99)
-	await game.tryPlayCard(c, GameZone.e.BATTLEFIELD_PLAYER)
-	var cardsInPlay = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(c, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var cardsInPlay = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	if not assert_test_equal(cardsInPlay.size(), 2, "Goblin Pair should spawn 2 cards"):
 		return false
 
@@ -144,6 +164,10 @@ func test_combat_location_independence():
 	# Play goblin2 to second combat location
 	await game.tryPlayCard(goblin2, GameZone.e.COMBAT_PLAYER_2)
 	
+	# Cards land in their location's Camp by default - manually move each into its combat grid
+	await game.tryMoveCard(goblin1, combat_zone_1)
+	await game.tryMoveCard(goblin2, combat_zone_2)
+	
 	# Verify both cards are assigned to their respective combat zones (DATA LAYER)
 	var goblin1_zone = game.game_data.get_card_zone(goblin1)
 	var goblin2_zone = game.game_data.get_card_zone(goblin2)
@@ -186,11 +210,285 @@ func test_combat_location_independence():
 		"Second combat zone's player_capture_current should not have changed"):
 		return false
 
+func test_giant_vs_one_small() -> bool:
+	"""Test that a Giant creature (combat size 2) resolves normally in a simple 1v1 fight"""
+	print("=== Testing Giant vs One Small Creature ===")
+
+	var giant_tpl = CardData.new()
+	giant_tpl.cardName = "Test Giant"
+	giant_tpl.addType(CardData.CardType.CREATURE)
+	giant_tpl._power = 3
+	giant_tpl.add_keyword("Giant")
+	var giant = game.createCardData(giant_tpl, GameZone.e.COMBAT_PLAYER_1, true)
+
+	var small_tpl = CardData.new()
+	small_tpl.cardName = "Test Small"
+	small_tpl.addType(CardData.CardType.CREATURE)
+	small_tpl._power = 2
+	var small = game.createCardData(small_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
+
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+
+	if not assert_test_equal(giant.getDamage(), 2, "Giant should take damage equal to the small creature's power"):
+		return false
+	if not assert_test_equal(small.getDamage(), 3, "Small creature should take damage equal to the Giant's power"):
+		return false
+	print("  ✅ Giant and small creature exchanged damage normally in 1v1 combat")
+	return true
+
+func test_giant_vs_two_small() -> bool:
+	"""Test that a Giant occupying both combat columns takes a separate strike from each overlapping opponent"""
+	print("=== Testing Giant vs Two Small Creatures ===")
+
+	var giant_tpl = CardData.new()
+	giant_tpl.cardName = "Test Giant"
+	giant_tpl.addType(CardData.CardType.CREATURE)
+	giant_tpl._power = 99
+	giant_tpl.add_keyword("Giant")
+	var giant = game.createCardData(giant_tpl, GameZone.e.COMBAT_PLAYER_1, true)
+
+	var small_a_tpl = CardData.new()
+	small_a_tpl.cardName = "Test Small A"
+	small_a_tpl.addType(CardData.CardType.CREATURE)
+	small_a_tpl._power = 2
+	var small_a = game.createCardData(small_a_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
+
+	var small_b_tpl = CardData.new()
+	small_b_tpl.cardName = "Test Small B"
+	small_b_tpl.addType(CardData.CardType.CREATURE)
+	small_b_tpl._power = 3
+	var small_b = game.createCardData(small_b_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
+
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+
+	if not assert_test_equal(giant.getDamage(), 5, "Giant should take the sum of both opponents' power (2+3)"):
+		return false
+	print("  ✅ Giant received two separate strikes totaling 5 damage")
+
+	var graveyard_opponent = game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT)
+	if not assert_test_true(graveyard_opponent.has(small_a), "Small A should have died from the Giant's 99 power"):
+		return false
+	if not assert_test_true(graveyard_opponent.has(small_b), "Small B should have died from the Giant's 99 power"):
+		return false
+	print("  ✅ Both small creatures died individually from the Giant's strike")
+	return true
+
+func test_giant_vs_giant_and_small() -> bool:
+	"""Test cross-column overlap between a Giant+Small lineup on each side"""
+	print("=== Testing Giant+Small vs Small+Giant ===")
+
+	# Player: [Giant (5), Small (2)] -> Giant occupies columns 0-1, Small occupies column 2
+	var player_giant_tpl = CardData.new()
+	player_giant_tpl.cardName = "Test Player Giant"
+	player_giant_tpl.addType(CardData.CardType.CREATURE)
+	player_giant_tpl._power = 5
+	player_giant_tpl.add_keyword("Giant")
+	var player_giant = game.createCardData(player_giant_tpl, GameZone.e.COMBAT_PLAYER_1, true)
+
+	var player_small_tpl = CardData.new()
+	player_small_tpl.cardName = "Test Player Small"
+	player_small_tpl.addType(CardData.CardType.CREATURE)
+	player_small_tpl._power = 2
+	var player_small = game.createCardData(player_small_tpl, GameZone.e.COMBAT_PLAYER_1, true)
+
+	# Opponent: [Small (3), Giant (4)] -> Small occupies column 0, Giant occupies columns 1-2
+	var opponent_small_tpl = CardData.new()
+	opponent_small_tpl.cardName = "Test Opponent Small"
+	opponent_small_tpl.addType(CardData.CardType.CREATURE)
+	opponent_small_tpl._power = 3
+	var opponent_small = game.createCardData(opponent_small_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
+
+	var opponent_giant_tpl = CardData.new()
+	opponent_giant_tpl.cardName = "Test Opponent Giant"
+	opponent_giant_tpl.addType(CardData.CardType.CREATURE)
+	opponent_giant_tpl._power = 4
+	opponent_giant_tpl.add_keyword("Giant")
+	var opponent_giant = game.createCardData(opponent_giant_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
+
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+
+	if not assert_test_equal(player_giant.getDamage(), 7, "Player Giant should be struck by both the opposing Small and Giant (3+4)"):
+		return false
+	if not assert_test_equal(opponent_giant.getDamage(), 7, "Opponent Giant should be struck by both the Player Giant and Small (5+2)"):
+		return false
+	if not assert_test_equal(player_small.getDamage(), 4, "Player Small should only overlap the Opponent Giant's column"):
+		return false
+	if not assert_test_equal(opponent_small.getDamage(), 5, "Opponent Small should only overlap the Player Giant's column"):
+		return false
+	print("  ✅ All column overlaps matched expected damage totals")
+	return true
+
+func test_cast_discount_requires_empty_location() -> bool:
+	"""Test that a CastDiscount-cost card is unaffordable at an occupied location but
+	affordable (with the discount applied) at an empty one."""
+	print("=== Testing CastDiscount at Occupied vs Empty Location ===")
+
+	# Step 1: Create a card in hand with a CastDiscount additional cost (costs 2, discount -1)
+	var discount_tpl = CardData.new()
+	discount_tpl.cardName = "Test Discount Creature"
+	discount_tpl.addType(CardData.CardType.CREATURE)
+	discount_tpl.goldCost = 2
+	discount_tpl._power = 1
+	discount_tpl.additionalCosts.append({"cost_type": "CastDiscount", "amount": 1})
+	var discount_card = game.createCardData(discount_tpl, GameZone.e.HAND_PLAYER, true)
+
+	# Step 2: Create an occupant creature in location 1's player Camp (cards land in Camp by
+	# default now, so that's what CastDiscount checks for emptiness)
+	var occupant_tpl = CardData.new()
+	occupant_tpl.cardName = "Test Occupant"
+	occupant_tpl.addType(CardData.CardType.CREATURE)
+	occupant_tpl._power = 1
+	game.createCardData(occupant_tpl, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+
+	# Step 3: Set player gold to 1 - not enough for the base cost of 2, only enough with the discount
+	setPlayerGold(1)
+
+	# Step 4: Try to play at the occupied location - should fail (cost stays 2, can't afford)
+	await game.tryPlayCard(discount_card, GameZone.e.COMBAT_PLAYER_1)
+
+	if not assert_test_equal(game.game_data.get_card_zone(discount_card), GameZone.e.HAND_PLAYER,
+			"Card should remain in hand when played to an occupied location (no discount, unaffordable)"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size(), 1,
+			"Occupied Camp should still only have the occupant creature"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.getValue(), 1,
+			"Gold should be unchanged after the failed play attempt"):
+		return false
+	print("  ✅ Card correctly failed to play at the occupied location")
+
+	# Step 5: Try to play at an empty location - discount should apply, making it affordable
+	await game.tryPlayCard(discount_card, GameZone.e.COMBAT_PLAYER_2)
+
+	if not assert_test_equal(game.game_data.get_card_zone(discount_card), GameZone.e.LOCATION_2_PLAYER_CAMP,
+			"Card should be played to the empty location's Camp with the discount applied"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.getValue(), 0,
+			"Gold should be spent (1 gold after the CastDiscount reduces cost from 2 to 1)"):
+		return false
+	print("  ✅ Card successfully played at the empty location with the discount applied")
+
+	print("✅ CastDiscount location test passed!")
+	return true
+
+func test_cast_discount_applies_even_with_full_gold() -> bool:
+	"""Test that CastDiscount still reduces the cost at an empty location even when the
+	player could otherwise afford the full price - only the discounted amount should be spent."""
+	print("=== Testing CastDiscount Applies Even With Enough Gold For Full Cost ===")
+
+	# Card costs 2, with a CastDiscount of 1 (discounted cost = 1)
+	var discount_tpl = CardData.new()
+	discount_tpl.cardName = "Test Discount Creature"
+	discount_tpl.addType(CardData.CardType.CREATURE)
+	discount_tpl.goldCost = 2
+	discount_tpl._power = 1
+	discount_tpl.additionalCosts.append({"cost_type": "CastDiscount", "amount": 1})
+	var discount_card = game.createCardData(discount_tpl, GameZone.e.HAND_PLAYER, true)
+
+	# Enough gold to pay the full cost of 2, to make sure the discount isn't skipped just because it's affordable
+	setPlayerGold(2)
+
+	await game.tryPlayCard(discount_card, GameZone.e.COMBAT_PLAYER_1)
+
+	if not assert_test_equal(game.game_data.get_card_zone(discount_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"Card should be played to the empty location's Camp"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.getValue(), 1,
+			"Only the discounted cost (1) should be spent, leaving 1 gold, even though 2 was affordable"):
+		return false
+	print("  ✅ Discount was correctly applied instead of paying the full cost")
+
+	print("✅ CastDiscount full-gold test passed!")
+	return true
+
+func test_camp_to_combat_flow() -> bool:
+	"""Test the full Camp/Combat flow: play a card into Camp, start combat (opponent Camp
+	creature auto-moves in), manually move the player's creature into combat, then resolve
+	and verify damage/death."""
+	print("=== Testing Camp -> Combat -> Resolve Flow ===")
+
+	var combat_zone = game.game_view.get_combat_zones()[0]
+
+	# Step 1: Play a creature from hand - it should land in the location's player Camp
+	var player_tpl = CardData.new()
+	player_tpl.cardName = "Test Camp Attacker"
+	player_tpl.addType(CardData.CardType.CREATURE)
+	player_tpl.goldCost = 0
+	player_tpl._power = 5
+	var player_card = game.createCardData(player_tpl, GameZone.e.HAND_PLAYER, true)
+
+	await game.tryPlayCard(player_card, GameZone.e.COMBAT_PLAYER_1)
+
+	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"Played card should land in the location's player Camp, not directly in combat"):
+		return false
+	print("  ✅ Player creature landed in Location 1's Camp")
+
+	# Step 2: Create an opponent creature directly in that location's opponent Camp
+	var opponent_tpl = CardData.new()
+	opponent_tpl.cardName = "Test Camp Defender"
+	opponent_tpl.addType(CardData.CardType.CREATURE)
+	opponent_tpl._power = 2
+	var opponent_card = game.createCardData(opponent_tpl, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+
+	# Step 3: Start combat (first click) - the opponent's Camp creature should move into the fight
+	game._on_left_click(combat_zone.resolve_fight_button)
+	var cld = game.game_data.get_combat_zone_data(combat_zone)
+	var start_counter = 10
+	while start_counter > 0 && cld.isCombatStarted == false:
+		await test_runner.get_tree().process_frame
+		start_counter -= 1
+
+	if not assert_test_true(cld.isCombatStarted, "Combat should be marked as started after the first click"):
+		return false
+	if not assert_test_equal(game.game_data.get_card_zone(opponent_card), GameZone.e.COMBAT_OPPONENT_1,
+			"Opponent's Camp creature should have moved into the active combat grid"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_OPPONENT_CAMP).size(), 0,
+			"Opponent Camp should be empty after starting combat"):
+		return false
+	print("  ✅ Opponent creature moved from Camp into combat")
+
+	# Step 4: Manually move the player's creature from Camp into combat
+	await game.tryMoveCard(player_card, combat_zone)
+
+	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.COMBAT_PLAYER_1,
+			"Player creature should have moved from Camp into the active combat grid"):
+		return false
+	print("  ✅ Player creature manually moved from Camp into combat")
+
+	# Step 5: Resolve combat (second click)
+	game._on_left_click(combat_zone.resolve_fight_button)
+	var resolve_counter = 10
+	while resolve_counter > 0 && cld.isCombatResolved.value == false:
+		await test_runner.get_tree().process_frame
+		resolve_counter -= 1
+
+	if not assert_test_true(cld.isCombatResolved.value, "Combat should be resolved after the second click"):
+		return false
+
+	# Step 6: Verify damage was dealt and the weaker creature died
+	var graveyard_opponent = game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT)
+	if not assert_test_true(graveyard_opponent.has(opponent_card), "Opponent creature should have died (5 damage >= 2 power)"):
+		return false
+	if not assert_test_equal(player_card.getDamage(), 2, "Player creature should have taken 2 damage from the opponent"):
+		return false
+	print("  ✅ Combat resolved: opponent creature died, player creature took damage")
+
+	# Step 7: Verify the player's surviving creature returned to its Camp after combat
+	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"Surviving player creature should return to its Camp after combat resolves"):
+		return false
+	print("  ✅ Surviving player creature returned to Camp")
+
+	print("✅ Camp -> Combat -> Resolve flow test passed!")
+	return true
+
 func test_bolt_spell_with_valid_target():
 	"""Test casting Bolt spell with a legal target - bolt and target should end up in graveyard"""
 	# Setup: Create Bolt spell and a target creature
 	var bolt_card: CardData = createCardFromName("Bolt", GameZone.e.HAND_PLAYER)
-	var target_creature: CardData = createCardFromName("goblin", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_creature: CardData = createCardFromName("goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	setPlayerGold(99)
 	
@@ -199,7 +497,7 @@ func test_bolt_spell_with_valid_target():
 	selections.add_spell_target(target_creature)
 	
 	# Cast Bolt targeting the creature
-	await game.tryPlayCard(bolt_card, GameZone.e.BATTLEFIELD_PLAYER, selections)
+	await game.tryPlayCard(bolt_card, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	
 	# Verify final state: both bolt and target should be in graveyard
 	if not assertCardExists("Bolt", "graveyard"):
@@ -215,7 +513,7 @@ func test_bolt_spell_cancelled_with_target():
 	"""Test casting Bolt with target selected but then cancelled - spell should return to hand, creature should stay in play"""
 	# Setup: Create Bolt spell and a target creature
 	var bolt_card = createCardFromName("Bolt", GameZone.e.HAND_PLAYER)
-	var target_creature = createCardFromName("goblin", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_creature = createCardFromName("goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	setPlayerGold(99)
 	
@@ -235,7 +533,7 @@ func test_bolt_spell_cancelled_with_target():
 		return false
 	
 	# Attempt to cast Bolt but cancel
-	await game.tryPlayCard(bolt_card, GameZone.e.BATTLEFIELD_PLAYER, selections)
+	await game.tryPlayCard(bolt_card, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	
 	# Wait a frame for any reparenting to complete
 	await test_runner.get_tree().process_frame
@@ -265,7 +563,7 @@ func test_bolt_spell_empty_board():
 	setPlayerGold(99)
 	
 	# Attempt to cast Bolt with no targets available
-	await game.tryPlayCard(bolt_card, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(bolt_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Verify final state: bolt should be back in hand since no valid targets
 	if not assertCardExists("Bolt", "hand"):
@@ -315,18 +613,18 @@ func test_deck_card_opponent_control():
 	addCardToDeck(test_card_data, false)  # Add to opponent deck
 	
 	# Get initial opponent hand count
-	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_OPPONENT).size()
+	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_COMMANDER).size()
 	
 	# Draw one card from opponent deck
 	await game.drawCard(1, false)
 	
 	# Verify opponent hand increased by one
-	var actual_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_OPPONENT).size()
+	var actual_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_COMMANDER).size()
 	if not assert_test_equal(actual_hand_count, initial_hand_count + 1, "Opponent hand should increase by one"):
 		return false
 	
 	# Get the newly drawn card data (last card in opponent hand data)
-	var drawn_card_data = game.game_data.get_cards_in_zone(GameZone.e.HAND_OPPONENT)[-1]
+	var drawn_card_data = game.game_data.get_cards_in_zone(GameZone.e.HAND_COMMANDER)[-1]
 	if not assert_test_not_null(drawn_card_data, "Should have drawn a card to opponent hand"):
 		return false
 	
@@ -461,7 +759,7 @@ func test_replace_mechanism() -> bool:
 		return false
 	
 	# Create a valid target (1-cost creature)
-	var target_creature = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_creature = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	if not assert_test_not_null(target_creature, "Should be able to create Punglynd Child card"):
 		return false
 	
@@ -500,7 +798,7 @@ func test_replace_with_additional_reduction() -> bool:
 		return false
 	
 	# Create a Grown-up target for extra reduction
-	var grownup_target = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var grownup_target = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	grownup_target.addSubtype("Grown-up")
 	
 	# Test cost calculation with Grown-up (should get additional reduction)
@@ -584,8 +882,7 @@ func test_tap_system() -> bool:
 	var test_card = createCardFromName("Punglynd Hersir", GameZone.e.HAND_PLAYER)
 	
 	# Add it to player base using proper game flow
-	var dest_zone = GameZone.e.BATTLEFIELD_PLAYER if test_card.playerControlled else GameZone.e.BATTLEFIELD_OPPONENT
-	await game.execute_move_card(test_card, dest_zone)
+	await game.execute_move_card(test_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await game.resolveStateBasedAction()
 	
 	# Test 1: Card should start untapped
@@ -671,9 +968,9 @@ func test_temporary_keyword_effects() -> bool:
 	print("=== Testing Temporary Keyword Effects ===")
 	
 	# Step 1: Create test creatures - one with activated ability, targets for the effect
-	var hersir_card = createCardFromName("Punglynd Hersir", GameZone.e.BATTLEFIELD_PLAYER)
+	var hersir_card = createCardFromName("Punglynd Hersir", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
-	var target_card = createCardFromName("Goblin", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_card = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 3: Verify target doesn't have Spellshield initially
 	var has_spellshield_initial = target_card.has_keyword("Spellshield")
@@ -748,7 +1045,7 @@ func test_growth_spell_pump() -> bool:
 	# Step 1: Create Growth spell and a target creature
 	var growth_card = createCardFromName("Growth", GameZone.e.HAND_PLAYER)
 	
-	var target_creature: CardData = createCardFromName("Goblin", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_creature: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 2: Place target in play and spell in hand
 	setPlayerGold(10)
@@ -758,7 +1055,7 @@ func test_growth_spell_pump() -> bool:
 	var selections = SelectionManager.CardPlaySelections.new()
 	selections.add_spell_target(target_creature)
 	
-	await game.tryPlayCard(growth_card, GameZone.e.BATTLEFIELD_PLAYER, selections)
+	await game.tryPlayCard(growth_card, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	await test_runner.get_tree().process_frame
 	
 	# Step 5: Verify power was increased by 3
@@ -807,7 +1104,7 @@ func test_punglynd_child_growup():
 	"""Test that Punglynd Child gains 'Grown-up' subtype at end of combat while in a combat zone"""
 	
 	# Step 1: Create Punglynd Child token in play
-	var child_card = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var child_card = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 2: Verify initial state - should not have Grown-up subtype yet
 	if not assert_test_false("Grown-up" in child_card.subtypes, "Child should not have Grown-up subtype initially"):
@@ -837,7 +1134,7 @@ func test_replace_with_insufficient_gold() -> bool:
 	setPlayerGold(0)
 	
 	# Step 2: Create a Punglynd Child token in player base
-	var child_card = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var child_card = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	child_card.addSubtype("Grown-up")
 	
 	# Step 3: Create Punglynd Childbearer and add to hand
@@ -858,7 +1155,7 @@ func test_replace_with_insufficient_gold() -> bool:
 	
 	# Step 7: Store initial counts
 	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
-	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).size()
+	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
 	# Step 8: Use pre-selection system to specify Replace target
 	print("🎮 Starting card play with Replace mechanism using pre-selection...")
@@ -867,11 +1164,11 @@ func test_replace_with_insufficient_gold() -> bool:
 	selections.set_replace_target(child_card)
 	
 	# Step 9: Try to play the card using Replace with pre-selections
-	await game.tryPlayCard(childbearer_card, GameZone.e.BATTLEFIELD_PLAYER, selections)
+	await game.tryPlayCard(childbearer_card, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	print("✅ Card play with Replace completed")
 	await test_runner.get_tree().process_frame
 	var final_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
-	var final_base_count = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).size()
+	var final_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
 	if not assert_test_equal(final_hand_count, initial_hand_count - 1, "Hand count should decrease by 1"):
 		return false
@@ -880,7 +1177,7 @@ func test_replace_with_insufficient_gold() -> bool:
 		return false
 	
 	# Step 10: Verify the Childbearer is now in play
-	var cards_in_base = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	var cards_in_base = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var childbearer_in_play = false
 	for card_data in cards_in_base:
 		if card_data.cardName == "Punglynd Childbearer":
@@ -918,10 +1215,10 @@ func test_eyepatch_cast_from_deck():
 	var goblin_token = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	
 	# Step 3: Count cards in play before
-	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).size()
+	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
 	# Step 4: Play the goblin token - this should trigger Eyepatch from deck
-	await game.tryPlayCard(goblin_token, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(goblin_token, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Wait for trigger resolution
 	await test_runner.get_tree().create_timer(0.5).timeout
@@ -932,7 +1229,7 @@ func test_eyepatch_cast_from_deck():
 		return false
 	
 	# Step 6: Verify Eyepatch is now on battlefield
-	var cards_in_play = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	var cards_in_play = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var eyepatch_in_play = cards_in_play.any(func(card_data): return card_data.cardName == "Eyepatch the Pirate")
 	if not assert_test_true(eyepatch_in_play, "Eyepatch should be on battlefield"):
 		return false
@@ -950,15 +1247,15 @@ func test_goblin_emblem_replacement_effect():
 	setPlayerGold(99)
 	
 	# Step 2: Create and play Goblin Emblem (capture reference)
-	var goblin_emblem = createCardFromName("Goblin Emblem", GameZone.e.BATTLEFIELD_PLAYER)
+	var goblin_emblem = createCardFromName("Goblin Emblem", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 3: Create and play first Goblin Pair
 	var goblin_pair_1 = createCardFromName("Goblin pair", GameZone.e.HAND_PLAYER)
 	
-	await game.tryPlayCard(goblin_pair_1, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(goblin_pair_1, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 4: Count all cards in play
-	var all_cards = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	var all_cards = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var total_cards = all_cards.size()
 	# Step 5: Count Goblin tokens specifically
 	var goblin_tokens = all_cards.filter(func(card_data): 
@@ -991,11 +1288,11 @@ func test_goblin_emblem_replacement_effect():
 	# Step 10: Play a second Goblin Pair
 	print("🃏 Playing second Goblin Pair without emblem...")
 	var goblin_pair_2 = createCardFromName("Goblin pair", GameZone.e.HAND_PLAYER)
-	await game.tryPlayCard(goblin_pair_2, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(goblin_pair_2, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 	
 	# Step 11: Count Goblin tokens again (should only have 1 more, not 2)
-	var all_cards_after = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	var all_cards_after = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var goblin_tokens_after = all_cards_after.filter(func(card_data): 
 		return card_data.cardName.to_lower() == "goblin" and card_data.isToken
 	)
@@ -1018,7 +1315,7 @@ func test_activated_ability_sacrifice_controller_filter() -> bool:
 	source_card.playerControlled = true
 	source_card.playerOwned = true
 	source_card.addType(CardData.CardType.CREATURE)
-	game.game_data.add_card_to_zone(source_card, GameZone.e.BATTLEFIELD_PLAYER)
+	game.game_data.add_card_to_zone(source_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 
 	var activated_ability = ActivatedAbility.new(source_card, EffectType.Type.DRAW)
 	activated_ability.with_activation_cost({
@@ -1036,7 +1333,7 @@ func test_activated_ability_sacrifice_controller_filter() -> bool:
 	opponent_card.playerControlled = false
 	opponent_card.playerOwned = false
 	opponent_card.addType(CardData.CardType.CREATURE)
-	game.game_data.add_card_to_zone(opponent_card, GameZone.e.BATTLEFIELD_OPPONENT)
+	game.game_data.add_card_to_zone(opponent_card, GameZone.e.COMBAT_OPPONENT_1)
 
 	activated_ability.activation_costs[0]["count"] = 2
 	if not assert_test_false(CardPaymentManagerAL.canPayCosts(activated_ability.activation_costs, source_card), "Should not count opponent creatures toward sacrifice costs"):
@@ -1047,7 +1344,7 @@ func test_activated_ability_sacrifice_controller_filter() -> bool:
 	ally_card.playerControlled = true
 	ally_card.playerOwned = true
 	ally_card.addType(CardData.CardType.CREATURE)
-	game.game_data.add_card_to_zone(ally_card, GameZone.e.BATTLEFIELD_PLAYER)
+	game.game_data.add_card_to_zone(ally_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
 
 	if not assert_test_true(CardPaymentManagerAL.canPayCosts(activated_ability.activation_costs, source_card), "Should be able to pay sacrifice cost with two player-controlled creatures"):
 		return false
@@ -1070,10 +1367,10 @@ func test_warcamp_activated_ability() -> bool:
 	"""Test Punglynd Warcamp's activated ability with tap and sacrifice cost"""
 	
 	# Step 1: Create Warcamp card in play
-	var warcamp_card = createCardFromName("Punglynd Warcamp", GameZone.e.BATTLEFIELD_PLAYER)
+	var warcamp_card = createCardFromName("Punglynd Warcamp", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 2: Create Punglynd Child token in play (without Grown-up subtype initially)
-	var child_card:CardData = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var child_card:CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	
 	# Step 3: Add Goblin Pair to deck
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
@@ -1106,7 +1403,7 @@ func test_warcamp_activated_ability() -> bool:
 	
 	# Step 7: Store initial state
 	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
-	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).size()
+	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
 	# Verify warcamp is untapped
 	if not assert_test_false(warcamp_card.is_tapped(), "Warcamp should be untapped"):
@@ -1125,7 +1422,7 @@ func test_warcamp_activated_ability() -> bool:
 		return false
 	
 	# Step 10: Verify child was sacrificed (removed from play)
-	var cards_in_base = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	var cards_in_base = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var child_still_in_play = false
 	for card_data in cards_in_base:
 		if card_data == child_card:
@@ -1136,7 +1433,7 @@ func test_warcamp_activated_ability() -> bool:
 		return false
 	
 	# Step 11: Verify base count decreased by 1 (child removed)
-	var final_base_count = game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).size()
+	var final_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	if not assert_test_equal(final_base_count, initial_base_count - 1, "Base should have one less card"):
 		return false
 	
@@ -1162,16 +1459,16 @@ func test_move_effect() -> bool:
 	
 	# Step 2: Create Grave Whisperer card (has Strike trigger with Move effect)
 	# Create as opponent-controlled since it's an opponent card
-	var grave_whisperer = createCardFromName("Grave Whisperer", GameZone.e.HAND_OPPONENT, false)
-	game.game_data.opponent_gold.setValue(99)
+	var grave_whisperer = createCardFromName("Grave Whisperer", GameZone.e.HAND_COMMANDER, false)
+	game.game_data.commander_gold.setValue(99)
 	
 	# Step 3: Add to hand first, then play it to trigger enter effects
-	await game.tryPlayCard(grave_whisperer, GameZone.e.BATTLEFIELD_OPPONENT)
+	await game.tryPlayCard(grave_whisperer, GameZone.e.COMBAT_OPPONENT_1)
 	
 	# Wait for scene tree to update
 	await test_runner.get_tree().process_frame
 	
-	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_OPPONENT).size(), 1, "Should have 1 card in play"):
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_OPPONENT_CAMP).size(), 1, "Should have 1 card in play"):
 		return false
 	
 	# Step 4: Verify initial graveyard state
@@ -1374,10 +1671,10 @@ func test_elusive_position_swap() -> bool:
 	dummy_template.goldCost = 1
 	
 	# Step 2: Use game.createCardData to properly create cards with all abilities registered
-	var elusive_card = game.createCardData(elusive_template, GameZone.e.BATTLEFIELD_PLAYER, true)
-	var regular_card_1 = game.createCardData(regular_template_1, GameZone.e.BATTLEFIELD_PLAYER, true)
-	var regular_card_2 = game.createCardData(regular_template_2, GameZone.e.BATTLEFIELD_PLAYER, true)
-	var dummy_card = game.createCardData(dummy_template, GameZone.e.BATTLEFIELD_PLAYER, true)
+	var elusive_card = game.createCardData(elusive_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var regular_card_1 = game.createCardData(regular_template_1, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var regular_card_2 = game.createCardData(regular_template_2, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var dummy_card = game.createCardData(dummy_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
 	# Add keyword abilities via KeywordRegistry (same logic as production CardLoader)
 	# Then register each new ability to game signals since createCardData already called subscribe_to_game_signals
@@ -1476,7 +1773,7 @@ func test_casting_condition() -> bool:
 	setPlayerGold(10)
 	
 	# Step 3: Create Punglynd Child in play (initially without Grown-up subtype)
-	var child_card = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var child_card = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	if not assert_test_not_null(child_card, "Punglynd Child should be created"):
 		return false
 	
@@ -1581,7 +1878,7 @@ func test_delayed_effect_sacrifice() -> bool:
 	print("=== Testing Delayed Sacrifice at End of Turn ===")
 	
 	# Step 1: Create a creature in play
-	var target_creature = createCardFromName("Goblin", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_creature = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	print("  📦 Created creature: ", target_creature.cardName)
 	
 	# Step 2: Create a spell with delayed sacrifice trigger at end of turn
@@ -1619,7 +1916,7 @@ func test_delayed_effect_sacrifice() -> bool:
 	selections.add_spell_target(target_creature)
 	
 	print("  🎯 Casting delayed sacrifice spell...")
-	await game.tryPlayCard(spell_card, GameZone.e.BATTLEFIELD_PLAYER, selections)
+	await game.tryPlayCard(spell_card, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	await test_runner.get_tree().process_frame
 	
 	# Step 6: Verify orphaned ability was created
@@ -1667,7 +1964,7 @@ func test_delayed_effect_cleanup_on_turn_end() -> bool:
 	print("=== Testing Delayed Sacrifice Cleanup When Target Dies Early ===")
 	
 	# Step 1: Create a creature in play
-	var target_creature = createCardFromName("Goblin", GameZone.e.BATTLEFIELD_PLAYER)
+	var target_creature = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	print("  📦 Created creature: ", target_creature.cardName)
 	
 	# Step 2: Create a spell with delayed sacrifice trigger at end of turn
@@ -1701,7 +1998,7 @@ func test_delayed_effect_cleanup_on_turn_end() -> bool:
 	selections.add_spell_target(target_creature)
 	
 	print("  🎯 Casting delayed sacrifice spell...")
-	await game.tryPlayCard(spell_card, GameZone.e.BATTLEFIELD_PLAYER, selections)
+	await game.tryPlayCard(spell_card, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	await test_runner.get_tree().process_frame
 	
 	# Step 5: Verify orphaned ability was created
@@ -1848,7 +2145,7 @@ func test_death_trigger_adds_gold() -> bool:
 	template.addType(CardData.CardType.CREATURE)
 
 	# Place on battlefield via game.createCardData so abilities are registered properly
-	var creature = game.createCardData(template, GameZone.e.BATTLEFIELD_PLAYER, true)
+	var creature = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	if not assert_test_not_null(creature, "Creature should be created"):
 		return false
 
@@ -1889,6 +2186,227 @@ func test_death_trigger_adds_gold() -> bool:
 	print("✅ Death trigger test passed!")
 	return true
 
+func test_crumbling_zombie_death_replacement() -> bool:
+	"""Test Crumbling Zombie's death replacement effect:
+	When the zombie would die, it creates Upper half and Lower half tokens instead,
+	and the zombie itself is completely removed from the game (not sent to graveyard)."""
+	
+	print("=== Testing Crumbling Zombie Death Replacement ===")
+	
+	# Step 1: Create Crumbling Zombie on battlefield (loads with its replacement effect)
+	var zombie = createCardFromName("Crumbling Zombie", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_not_null(zombie, "Crumbling Zombie should be created"):
+		return false
+	
+	# Step 2: Verify zombie is on battlefield initially
+	var initial_zone = game.game_data.get_card_zone(zombie)
+	if not assert_test_equal(initial_zone, GameZone.e.LOCATION_1_PLAYER_CAMP, "Zombie should start on battlefield"):
+		return false
+	print("  ✅ Crumbling Zombie on battlefield")
+	
+	# Step 3: Count cards in play before death
+	var cards_before = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
+	print("  📊 Cards in play before death: ", cards_before)
+	
+	# Step 4: Deal lethal damage to the zombie (power = 2, so 2 damage is lethal)
+	print("  💀 Dealing lethal damage to Crumbling Zombie...")
+	zombie.receiveDamage(2)
+	print("  💀 Zombie now has ", zombie.getDamage(), " damage (power: ", zombie.power, ")")
+	
+	# Step 5: Run state-based actions to process the death
+	print("  💀 Running state-based actions...")
+	await game.resolveStateBasedAction()
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame  # Extra frame for effects to resolve
+	
+	# Step 6: Verify the zombie is NOT in graveyard (replacement prevents normal death)
+	var graveyard_cards = game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
+	var zombie_in_graveyard = graveyard_cards.any(func(c): return c.cardName == "Crumbling Zombie")
+	if not assert_test_false(zombie_in_graveyard, "Zombie should NOT be in graveyard (replaced by tokens)"):
+		return false
+	print("  ✅ Zombie not in graveyard")
+	
+	# Step 6: Verify the zombie is not in any zone (completely removed)
+	var all_zones = [
+		GameZone.e.HAND_PLAYER,
+		GameZone.e.DECK_PLAYER,
+		GameZone.e.LOCATION_1_PLAYER_CAMP,
+		GameZone.e.GRAVEYARD_PLAYER,
+		GameZone.e.EXILE_PLAYER
+	]
+	for zone in all_zones:
+		var cards_in_zone = game.game_data.get_cards_in_zone(zone)
+		var zombie_in_zone = cards_in_zone.any(func(c): return c.cardName == "Crumbling Zombie")
+		if zombie_in_zone:
+			print("  ❌ ERROR: Found zombie in zone ", GameZone.e.keys()[zone])
+			if not assert_test_false(zombie_in_zone, "Zombie should not exist in zone " + GameZone.e.keys()[zone]):
+				return false
+	print("  ✅ Zombie completely removed from game")
+	
+	# Step 7: Verify Upper half token is in play
+	var battlefield_cards = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var upper_half = battlefield_cards.filter(func(c): return c.cardName == "Upper half")
+	if not assert_test_equal(upper_half.size(), 1, "Should have 1 Upper half token in play"):
+		print("  ❌ Expected 1 Upper half, found ", upper_half.size())
+		return false
+	print("  ✅ Upper half token created")
+	
+	# Step 8: Verify Lower half token is in play
+	var lower_half = battlefield_cards.filter(func(c): return c.cardName == "Lower half")
+	if not assert_test_equal(lower_half.size(), 1, "Should have 1 Lower half token in play"):
+		print("  ❌ Expected 1 Lower half, found ", lower_half.size())
+		return false
+	print("  ✅ Lower half token created")
+	
+	# Step 9: Verify both tokens are Zombies with 1 power
+	if upper_half.size() > 0:
+		var upper = upper_half[0]
+		if not assert_test_true(upper.hasType(CardData.CardType.CREATURE), "Upper half should be a Creature"):
+			return false
+		if not assert_test_equal(upper.power, 1, "Upper half should have 1 power"):
+			return false
+		if not assert_test_true("Zombie" in upper.subtypes, "Upper half should be a Zombie"):
+			return false
+	
+	if lower_half.size() > 0:
+		var lower = lower_half[0]
+		if not assert_test_true(lower.hasType(CardData.CardType.CREATURE), "Lower half should be a Creature"):
+			return false
+		if not assert_test_equal(lower.power, 1, "Lower half should have 1 power"):
+			return false
+		if not assert_test_true("Zombie" in lower.subtypes, "Lower half should be a Zombie"):
+			return false
+	print("  ✅ Both tokens are 1 power Zombie creatures")
+	
+	# Step 10: Verify final card count (original cards - zombie + 2 tokens)
+	var cards_after = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
+	var expected_count = cards_before - 1 + 2  # -1 zombie, +2 tokens
+	if not assert_test_equal(cards_after, expected_count, 
+		"Should have " + str(expected_count) + " cards in play (before: " + str(cards_before) + ", -1 zombie, +2 tokens)"):
+		print("  ❌ Expected ", expected_count, " cards, found ", cards_after)
+		return false
+	print("  ✅ Correct card count after replacement")
+	
+	print("✅ Crumbling Zombie death replacement test passed!")
+	return true
+
+func _make_death_draw_creature(card_name: String) -> CardData:
+	"""Build a creature template with a 'when I die, draw a card' triggered ability."""
+	var template = CardData.new()
+	template.cardName = card_name
+	template.playerControlled = true
+	template.playerOwned = true
+	template.addType(CardData.CardType.CREATURE)
+	var creature = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+
+	var death_ability = TriggeredAbility.new(
+		creature,
+		TriggeredAbility.GameEventType.CARD_DIED,
+		EffectType.Type.DRAW
+	)
+	death_ability.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	creature.triggered_abilities.append(death_ability)
+	death_ability.register_to_game(game)
+	return creature
+
+func test_simultaneous_deaths_replacements_and_triggers() -> bool:
+	"""Test that multiple simultaneous deaths are all handled correctly regardless of creation order:
+	- Two Crumbling Zombies (death replaced by splitting into Upper half/Lower half tokens)
+	- Two 'draw a card on death' creatures (normal death trigger)
+	All four take lethal damage in the same state-based-action pass, so they conceptually die
+	at the same time. Verifies replacements and triggers all resolve correctly for every permutation
+	of creation order."""
+
+	# Each entry is a distinct creation order for [zombie1, zombie2, drawer1, drawer2]
+	var permutations = [
+		["zombie1", "zombie2", "drawer1", "drawer2"],
+		["drawer1", "drawer2", "zombie1", "zombie2"],
+		["zombie1", "drawer1", "zombie2", "drawer2"],
+		["drawer1", "zombie1", "drawer2", "zombie2"],
+	]
+
+	for permutation_index in range(permutations.size()):
+		var order = permutations[permutation_index]
+		print("=== Simultaneous Deaths permutation ", permutation_index + 1, ": ", order, " ===")
+
+		# Fresh game instance per permutation so counts/gold aren't affected by prior runs
+		await test_runner.cleanup_game()
+		game = await test_runner.ensure_game_loaded()
+		game.game_view.headless = true
+		await test_runner.get_tree().process_frame
+
+		var cards_by_key: Dictionary = {}
+		for key in order:
+			match key:
+				"zombie1", "zombie2":
+					cards_by_key[key] = createCardFromName("Crumbling Zombie", GameZone.e.LOCATION_1_PLAYER_CAMP)
+				"drawer1", "drawer2":
+					cards_by_key[key] = _make_death_draw_creature(key)
+
+		var zombie1: CardData = cards_by_key["zombie1"]
+		var zombie2: CardData = cards_by_key["zombie2"]
+		var drawer1: CardData = cards_by_key["drawer1"]
+		var drawer2: CardData = cards_by_key["drawer2"]
+
+		# Ensure the deck has enough cards for both drawers' death-triggered draws
+		for i in range(2):
+			var deck_filler = CardData.new()
+			deck_filler.cardName = "DeckFiller" + str(i)
+			deck_filler.addType(CardData.CardType.CREATURE)
+			game.createCardData(deck_filler, GameZone.e.DECK_PLAYER, true)
+
+		var hand_before = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
+
+		# Deal lethal damage to all four at once (power = 0 by default, so 1 damage each is lethal)
+		zombie1.receiveDamage(zombie1.power + 1)
+		zombie2.receiveDamage(zombie2.power + 1)
+		drawer1.receiveDamage(drawer1.power + 1)
+		drawer2.receiveDamage(drawer2.power + 1)
+
+		await game.resolveStateBasedAction()
+		await test_runner.get_tree().process_frame
+		await test_runner.get_tree().process_frame  # Extra frame for triggers/replacements to resolve
+
+		var battlefield_cards = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
+		var graveyard_cards = game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
+
+		# Zombies should be fully replaced: not in graveyard, not on battlefield
+		if not assert_test_false(battlefield_cards.has(zombie1) or graveyard_cards.has(zombie1),
+				"Permutation " + str(permutation_index + 1) + ": zombie1 should be completely removed"):
+			return false
+		if not assert_test_false(battlefield_cards.has(zombie2) or graveyard_cards.has(zombie2),
+				"Permutation " + str(permutation_index + 1) + ": zombie2 should be completely removed"):
+			return false
+
+		# Drawers should have died normally, moving to graveyard
+		if not assert_test_true(graveyard_cards.has(drawer1),
+				"Permutation " + str(permutation_index + 1) + ": drawer1 should be in graveyard"):
+			return false
+		if not assert_test_true(graveyard_cards.has(drawer2),
+				"Permutation " + str(permutation_index + 1) + ": drawer2 should be in graveyard"):
+			return false
+
+		# Each zombie splits into 1 Upper half + 1 Lower half => 2 zombies x 2 tokens = 4 tokens total
+		var upper_halves = battlefield_cards.filter(func(c): return c.cardName == "Upper half")
+		var lower_halves = battlefield_cards.filter(func(c): return c.cardName == "Lower half")
+		if not assert_test_equal(upper_halves.size(), 2,
+				"Permutation " + str(permutation_index + 1) + ": should have 2 Upper half tokens"):
+			return false
+		if not assert_test_equal(lower_halves.size(), 2,
+				"Permutation " + str(permutation_index + 1) + ": should have 2 Lower half tokens"):
+			return false
+
+		# Each drawer's death trigger should have drawn 1 card => hand grew by 2
+		var hand_after = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
+		if not assert_test_equal(hand_after, hand_before + 2,
+				"Permutation " + str(permutation_index + 1) + ": hand should grow by 2 (one draw per drawer death)"):
+			return false
+
+		print("  ✅ Permutation ", permutation_index + 1, " resolved correctly")
+
+	print("✅ Simultaneous deaths (replacements + triggers) test passed for all permutations!")
+	return true
+
 func _make_raw_card(card_name: String, colors: Array, rarity: CardData.Rarity, types: Array) -> CardData:
 	"""Create a raw CardData with color/rarity set, not registered in any game zone.
 	Use this when you need a template for CardLoader injection (e.g. deck builder tests).
@@ -1917,22 +2435,22 @@ func test_relic_durability() -> bool:
 	var tpl_relic_perm = CardData.new()
 	tpl_relic_perm.cardName = "TestRelicPermanent"
 	tpl_relic_perm.addType(CardData.CardType.RELIC)
-	var relic_permanent = game.createCardData(tpl_relic_perm, GameZone.e.BATTLEFIELD_PLAYER, true)
+	var relic_permanent = game.createCardData(tpl_relic_perm, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
 	var tpl_relic_loses = CardData.new()
 	tpl_relic_loses.cardName = "TestRelicLosesType"
 	tpl_relic_loses.addType(CardData.CardType.RELIC)
-	var relic_loses_type = game.createCardData(tpl_relic_loses, GameZone.e.BATTLEFIELD_PLAYER, true)
+	var relic_loses_type = game.createCardData(tpl_relic_loses, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
 	var tpl_becomes_relic = CardData.new()
 	tpl_becomes_relic.cardName = "TestCreatureBecomesRelic"
 	tpl_becomes_relic.addType(CardData.CardType.CREATURE)
-	var creature_becomes_relic = game.createCardData(tpl_becomes_relic, GameZone.e.BATTLEFIELD_PLAYER, true)
+	var creature_becomes_relic = game.createCardData(tpl_becomes_relic, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
 	var tpl_creature = CardData.new()
 	tpl_creature.cardName = "TestCreaturePermanent"
 	tpl_creature.addType(CardData.CardType.CREATURE)
-	var creature_permanent = game.createCardData(tpl_creature, GameZone.e.BATTLEFIELD_PLAYER, true)
+	var creature_permanent = game.createCardData(tpl_creature, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	
 	# Verify all 4 start in play with full durability
 	assert_test_equal(GameZone.is_in_play(game.game_data.get_card_zone(relic_permanent)), true,
@@ -2018,18 +2536,18 @@ func test_alternative_resolve() -> bool:
 	)
 
 	var count_children = func() -> int:
-		return game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).filter(
+		return game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).filter(
 			func(c: CardData): return c.cardName.to_lower() == "punglynd child"
 		).size()
 
 	var count_non_grownup = func() -> int:
-		return game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER).filter(
+		return game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).filter(
 			func(c: CardData): return c.cardName.to_lower() == "punglynd child" and not ("Grown-up" in c.subtypes)
 		).size()
 
 	# Promotes all existing Punglynd Children to Grown-up so the next scenario starts clean.
 	var promote_all = func():
-		for c in game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER):
+		for c in game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP):
 			if c.cardName.to_lower() == "punglynd child" and not ("Grown-up" in c.subtypes):
 				c.addSubtype("Grown-up")
 
@@ -2039,7 +2557,7 @@ func test_alternative_resolve() -> bool:
 	var test_card1 = game.createCardData(template1, GameZone.e.HAND_PLAYER, true)
 	var children_before_s1 = count_children.call()
 
-	await game.execute_move_card(test_card1, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.execute_move_card(test_card1, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
 
@@ -2053,14 +2571,14 @@ func test_alternative_resolve() -> bool:
 
 	# --- Scenario 2: only Grown-up children → excluded → AlternativeResolve → token created ---
 	print("--- AlternativeResolve S2: only Grown-up child → token created ---")
-	var grownup_child = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var grownup_child = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	grownup_child.addSubtype("Grown-up")
 
 	var template2 = CardLoaderAL.parse_card_data(card_text)
 	var test_card2 = game.createCardData(template2, GameZone.e.HAND_PLAYER, true)
 	var children_before_s2 = count_children.call()
 
-	await game.execute_move_card(test_card2, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.execute_move_card(test_card2, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
 
@@ -2074,7 +2592,7 @@ func test_alternative_resolve() -> bool:
 
 	# --- Scenario 3: non-Grown-up child present → AddType fires, no token ---
 	print("--- AlternativeResolve S3: non-Grown-up child → AddType fires ---")
-	var child = createCardFromName("Punglynd Child", GameZone.e.BATTLEFIELD_PLAYER)
+	var child = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	if not assert_test_false("Grown-up" in child.subtypes,
 			"S3 setup: fresh child should not have Grown-up yet"):
 		return false
@@ -2084,7 +2602,7 @@ func test_alternative_resolve() -> bool:
 	var total_before_s3 = count_children.call()
 	var non_grownup_before_s3 = count_non_grownup.call()  # should be 1 (just `child`)
 
-	await game.execute_move_card(test_card3, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.execute_move_card(test_card3, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
 
@@ -2103,7 +2621,7 @@ func test_sub_ability_move_and_pump() -> bool:
 	"""Test a Death-from-the-Grave-style spell:
 	  Effect 1 (mandatory):  MoveCard — return target creature from Graveyard.Player to battlefield.
 	  Effect 2 (optional):   DealDamage — deal damage equal to that creature's power (Card.Remembered.Power)
-	                         to up to one opponent creature.
+							 to up to one opponent creature.
 	Exercises per-effect upfront targeting, zone-scoped ValidTargets, and the Card.Remembered.Power formula.
 	Two casts:
 	  Cast A — both targets provided → creature returns, opponent takes damage equal to moved creature's power.
@@ -2149,7 +2667,7 @@ func test_sub_ability_move_and_pump() -> bool:
 	opp_tpl.cardName = "TestOpponentCreature"
 	opp_tpl.addType(CardData.CardType.CREATURE)
 	opp_tpl._power = 5
-	var opp = game.createCardData(opp_tpl, GameZone.e.BATTLEFIELD_OPPONENT, false)
+	var opp = game.createCardData(opp_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	if not assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).has(gc),
 			"Graveyard creature should start in graveyard"):
@@ -2167,12 +2685,12 @@ func test_sub_ability_move_and_pump() -> bool:
 	var sel_a = SelectionManager.CardPlaySelections.new()
 	sel_a.add_spell_target(gc)   # slot 0 → MoveCard
 	sel_a.add_spell_target(opp)  # slot 1 → DealDamage
-	await game.tryPlayCard(spell_a, GameZone.e.BATTLEFIELD_PLAYER, sel_a)
+	await game.tryPlayCard(spell_a, GameZone.e.LOCATION_1_PLAYER_CAMP, sel_a)
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
 
 	# Graveyard creature should now be on battlefield
-	if not assert_test_equal(game.game_data.get_card_zone(gc), GameZone.e.BATTLEFIELD_PLAYER,
+	if not assert_test_equal(game.game_data.get_card_zone(gc), GameZone.e.LOCATION_1_PLAYER_CAMP,
 			"Graveyard creature should be on battlefield after spell"):
 		return false
 	print("  ✅ Creature returned to battlefield")
@@ -2207,12 +2725,12 @@ func test_sub_ability_move_and_pump() -> bool:
 	sel_b.add_spell_target(gc2)
 	var opp_damage_before = opp.getDamage()  # Should be 3 from Cast A
 
-	await game.tryPlayCard(spell_b, GameZone.e.BATTLEFIELD_PLAYER, sel_b)
+	await game.tryPlayCard(spell_b, GameZone.e.LOCATION_1_PLAYER_CAMP, sel_b)
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
 
 	# gc2 should be on battlefield
-	if not assert_test_equal(game.game_data.get_card_zone(gc2), GameZone.e.BATTLEFIELD_PLAYER,
+	if not assert_test_equal(game.game_data.get_card_zone(gc2), GameZone.e.LOCATION_1_PLAYER_CAMP,
 			"Second graveyard creature should be on battlefield"):
 		return false
 	print("  ✅ Second creature returned to battlefield")
@@ -2259,7 +2777,7 @@ func test_recycle_spell_sub_ability() -> bool:
 	var graveyard_before_cast1 = game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size()
 
 	var spell1 = make_spell.call()
-	await game.tryPlayCard(spell1, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(spell1, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 
 	if not assert_test_equal(game.game_data.player_gold.getValue(), initial_gold,
@@ -2289,7 +2807,7 @@ func test_recycle_spell_sub_ability() -> bool:
 	# === Cast 2: 3 creatures in graveyard → Recycle succeeds → SubAbility AddGold fires ===
 	print("  --- Cast 2: 3 creatures in graveyard (should succeed) ---")
 	var spell2 = make_spell.call()
-	await game.tryPlayCard(spell2, GameZone.e.BATTLEFIELD_PLAYER)
+	await game.tryPlayCard(spell2, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 
 	# Verify 3 cards were exiled to Recycle Zone
@@ -2313,4 +2831,268 @@ func test_recycle_spell_sub_ability() -> bool:
 	print("  ✅ Gold +1 from SubAbility chain")
 
 	print("✅ Recycle SubAbility test passed!")
+	return true
+
+func test_player_deck_refill_end_of_turn() -> bool:
+	"""Test that the player's deck refills only at end of turn (not before) and that
+	the refill raises the danger level."""
+	print("=== Testing Player Deck Refill at End of Turn ===")
+
+	# Step 1: Build a small deck list (6 cards) and assign it as the player's deck
+	var deck_templates: Array[CardData] = []
+	for i in range(6):
+		var tpl = CardData.new()
+		tpl.cardName = "RefillTestCard" + str(i)
+		tpl.addType(CardData.CardType.CREATURE)
+		deck_templates.append(tpl)
+	game.game_data.playerDeckList.deck_cards = deck_templates
+
+	# Step 2: Fill the deck zone with one full copy of the deck list
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	game.replenish_deck_zone(GameZone.e.DECK_PLAYER)
+
+	var full_deck_size = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
+	if not assert_test_equal(full_deck_size, 6, "Deck should start with 6 cards (a full copy)"):
+		return false
+
+	# Step 3: Draw half the deck
+	var half = full_deck_size / 2
+	await game.drawCard(half, true)
+
+	var deck_size_after_draw = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
+	if not assert_test_equal(deck_size_after_draw, full_deck_size - half,
+			"Deck should have half its cards remaining after drawing"):
+		return false
+	print("  ✅ Drew half the deck, ", deck_size_after_draw, " cards remain")
+
+	# Step 4: Ensure refill has NOT happened yet - the deck should still just be the remainder
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size(), deck_size_after_draw,
+			"Refill should not occur before end of turn"):
+		return false
+	print("  ✅ Refill not yet triggered before end of turn")
+
+	# Step 5: Record danger level before ending the turn
+	var danger_before = game.game_data.danger_level.getValue()
+
+	# Step 6: Finish the turn - triggers the end-of-turn refill check
+	await game.onTurnStart()
+	await test_runner.get_tree().process_frame
+
+	# Step 7: Verify refill happened - remainder + a fresh full copy, minus the 3 cards drawn at new turn's start
+	var deck_size_after_turn = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
+	var expected_deck_size = deck_size_after_draw + full_deck_size - 3
+	if not assert_test_equal(deck_size_after_turn, expected_deck_size,
+			"Deck should have been refilled with a full extra copy (minus the 3 cards drawn for the new turn)"):
+		return false
+	print("  ✅ Deck refilled: ", deck_size_after_turn, " cards")
+
+	# Step 8: Verify danger increased by 2: +1 for normal turn progression, +1 for the player's deck refill
+	var danger_after = game.game_data.danger_level.getValue()
+	if not assert_test_equal(danger_after, danger_before + 2,
+			"Danger should increase by 2 (turn progression + player deck refill)"):
+		return false
+	print("  ✅ Danger increased accordingly: ", danger_before, " -> ", danger_after)
+
+	print("✅ Player deck refill test passed!")
+	return true
+
+func test_deck_list_consumable_cards() -> bool:
+	"""Test that DeckList and PlayerDeckBuildingData properly handle consumable_cards array"""
+	print("=== Testing DeckList Consumable Cards Structure ===")
+
+	# Step 1: Default DeckList initialization
+	var empty_deck = DeckList.new()
+	if not assert_test_equal(empty_deck.consumable_cards.size(), 0, "Default DeckList should have empty consumable_cards"):
+		return false
+
+	# Step 2: Custom DeckList initialization with consumable_cards
+	var regular_card = CardData.new()
+	regular_card.cardName = "RegularCard"
+	var extra_card = CardData.new()
+	extra_card.cardName = "ExtraCard"
+	var consumable_card = CardData.new()
+	consumable_card.cardName = "ConsumablePotion"
+
+	var custom_deck = DeckList.new([regular_card], [extra_card], [consumable_card])
+	if not assert_test_equal(custom_deck.deck_cards.size(), 1, "custom_deck should have 1 deck_card"):
+		return false
+	if not assert_test_equal(custom_deck.extra_deck_cards.size(), 1, "custom_deck should have 1 extra_deck_card"):
+		return false
+	if not assert_test_equal(custom_deck.consumable_cards.size(), 1, "custom_deck should have 1 consumable_card"):
+		return false
+	if not assert_test_equal(custom_deck.consumable_cards[0].cardName, "ConsumablePotion", "consumable_card name should match"):
+		return false
+
+	# Step 3: PlayerDeckBuildingData builds DeckList with consumable_cards
+	var builder = PlayerDeckBuildingData.new()
+	builder.consumable_cards.append(consumable_card)
+	var built_deck = builder.build_deck_list()
+	if not assert_test_equal(built_deck.consumable_cards.size(), 1, "built_deck should have 1 consumable card"):
+		return false
+	if not assert_test_equal(built_deck.consumable_cards[0].cardName, "ConsumablePotion", "built consumable card should match"):
+		return false
+
+	print("✅ DeckList consumable cards structure test passed!")
+	return true
+
+func test_consumable_cards_match_start_and_refill() -> bool:
+	"""Test that consumable cards are added to the deck once at match start,
+	and are NOT added when the deck is refilled."""
+	print("=== Testing Consumable Cards at Match Start and Refill ===")
+
+	# Step 1: Create 4 regular deck templates and 2 consumable card templates
+	var regular_templates: Array[CardData] = []
+	for i in range(4):
+		var card = CardData.new()
+		card.cardName = "RegularDeckCard" + str(i)
+		card.addType(CardData.CardType.CREATURE)
+		regular_templates.append(card)
+
+	var consumable_templates: Array[CardData] = []
+	for i in range(2):
+		var card = CardData.new()
+		card.cardName = "ConsumableItem" + str(i)
+		card.addType(CardData.CardType.SPELL)
+		consumable_templates.append(card)
+
+	# Step 2: Assign to playerDeckList
+	game.game_data.playerDeckList.deck_cards = regular_templates
+	game.game_data.playerDeckList.consumable_cards = consumable_templates
+
+	# Step 3: Populate decks (simulating match start)
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	game.populate_decks()
+
+	# Initial deck should have: 2 copies of 4 regular cards (8) + 1 copy of 2 consumables (2) = 10 cards
+	var initial_deck = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)
+	if not assert_test_equal(initial_deck.size(), 10,
+			"Initial deck should have 10 cards (8 regular + 2 consumables)"):
+		return false
+
+	var consumable_0_count = _count_cards_by_name(initial_deck, "ConsumableItem0")
+	var consumable_1_count = _count_cards_by_name(initial_deck, "ConsumableItem1")
+	if not assert_test_equal(consumable_0_count, 1, "ConsumableItem0 should appear exactly once in initial deck"):
+		return false
+	if not assert_test_equal(consumable_1_count, 1, "ConsumableItem1 should appear exactly once in initial deck"):
+		return false
+	print("  ✅ Consumable cards added once at match start")
+
+	# Step 4: Draw 6 cards so 4 cards remain in the deck (deck_cards.size() == 4, triggering refill threshold)
+	await game.drawCard(6, true)
+	var deck_size_after_draw = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
+	if not assert_test_equal(deck_size_after_draw, 4, "Deck should have 4 cards remaining after drawing 6"):
+		return false
+
+	# Step 5: Advance turn to trigger end-of-turn deck refill
+	await game.onTurnStart()
+	await test_runner.get_tree().process_frame
+
+	# Step 6: Verify refill occurred with regular cards only
+	# Deck should have: 4 remaining + 4 (1 copy of regular deck_cards) - 3 (drawn at new turn start) = 5 cards
+	var deck_size_after_turn = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
+	if not assert_test_equal(deck_size_after_turn, 5,
+			"Deck should have 5 cards (4 remainder + 4 refilled regular cards - 3 drawn)"):
+		return false
+	print("  ✅ Deck refilled to expected size without re-adding consumables")
+
+	# Step 7: Verify that across ALL player zones (deck, hand, graveyard, etc.),
+	# each consumable card still exists at most once (was never re-added during refill)
+	var all_cards_in_game: Array[CardData] = []
+	for zone in GameZone.e.values():
+		if zone != GameZone.e.UNKNOWN:
+			all_cards_in_game.append_array(game.game_data.get_cards_in_zone(zone))
+
+	var total_consumable_0 = _count_cards_by_name(all_cards_in_game, "ConsumableItem0")
+	var total_consumable_1 = _count_cards_by_name(all_cards_in_game, "ConsumableItem1")
+	if not assert_test_equal(total_consumable_0, 1, "ConsumableItem0 should still only exist once in total"):
+		return false
+	if not assert_test_equal(total_consumable_1, 1, "ConsumableItem1 should still only exist once in total"):
+		return false
+	print("  ✅ Consumables were only added once and not considered on refill")
+
+	print("✅ Consumable cards match start and refill test passed!")
+	return true
+
+func _make_weaken_template() -> CardData:
+	var card_text: String = (
+		"Name:Test Weaken Golem\n" +
+		"Types:Creature Construct\n" +
+		"Power:2\n" +
+		"T:Mode$ WouldFight | Execute$ WeakenOpponent\n" +
+		"SVar:WeakenOpponent$ Weaken | Affected$ Card.InFrontOfMe | TargetCondition$ Target.Power>Self.Power | Duration$ EndOfTurn\n"
+	)
+	return CardLoaderAL.parse_card_data(card_text)
+
+func _make_weaken_opponent(power: int) -> CardData:
+	var template: CardData = CardData.new()
+	template.cardName = "Test Opponent Fighter"
+	template.addType(CardData.CardType.CREATURE)
+	template._power = power
+	return template
+
+func test_weaken_before_strike_power_boundary() -> bool:
+	var template: CardData = _make_weaken_template()
+	if not assert_test_equal(template.triggered_abilities.size(), 1, "WouldFight ability should parse"):
+		return false
+	var scenarios: Array[Dictionary] = [
+		{"power": 5, "alive": true},
+		{"power": 2, "alive": false},
+		{"power": 1, "alive": true},
+	]
+	for index: int in range(scenarios.size()):
+		var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
+		var opponent_zone: GameZone.e = GameZone.combat_zone_for(index, false)
+		var golem: CardData = game.createCardData(template, player_zone, true)
+		var opponent: CardData = game.createCardData(_make_weaken_opponent(scenarios[index]["power"]), opponent_zone, false)
+		await game.resolveCombatInZone(player_zone)
+		var golem_alive: bool = GameZone.is_in_play(game.game_data.get_card_zone(golem))
+		if not assert_test_equal(golem_alive, scenarios[index]["alive"], "Golem survival for opponent power " + str(scenarios[index]["power"])):
+			return false
+		if index == 0 and not assert_test_equal(opponent.power, 0, "Stronger opponent should be weakened before dealing damage"):
+			return false
+	return true
+
+func test_weaken_before_strike_location_and_duration() -> bool:
+	var template: CardData = _make_weaken_template()
+	game.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var opponent_target: CardData = game.createCardData(_make_weaken_opponent(5), GameZone.e.COMBAT_OPPONENT_1, false)
+	var other_target: CardData = game.createCardData(_make_weaken_opponent(5), GameZone.e.COMBAT_PLAYER_2, true)
+	game.createCardData(template, GameZone.e.COMBAT_OPPONENT_2, false)
+	var camp_source: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var camp_ability: TriggeredAbility = camp_source.triggered_abilities[0]
+	if not assert_test_false(camp_ability._check_trigger_conditions(camp_source, null, game, GameZone.e.COMBAT_PLAYER_1), "Camp creatures should not trigger before combat strikes"):
+		return false
+	await game.emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(opponent_target.power, 0, "Source should weaken its opposing creature"):
+		return false
+	if not assert_test_equal(other_target.power, 5, "Another location should not trigger"):
+		return false
+	await game.emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, GameZone.e.COMBAT_PLAYER_2)
+	if not assert_test_equal(other_target.power, 0, "Opponent source should weaken the opposing player creature"):
+		return false
+	await game.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
+	if not assert_test_equal(opponent_target.power, 5, "Weaken should expire at end of turn"):
+		return false
+	if not assert_test_equal(other_target.power, 5, "Opponent weaken should expire at end of turn"):
+		return false
+	return true
+
+func test_weaken_before_strike_columns_and_fixed_amount() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Test Giant\nTypes:Creature\nPower:2\n" +
+		"T:Mode$ WouldFight | Execute$ WeakenOpponent\n" +
+		"SVar:WeakenOpponent$ Weaken | Affected$ Card.InFrontOfMe | Pow$ 2 | Duration$ EndOfTurn\n"
+	)
+	template.add_keyword("Giant")
+	game.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var first: CardData = game.createCardData(_make_weaken_opponent(5), GameZone.e.COMBAT_OPPONENT_1, false)
+	var second: CardData = game.createCardData(_make_weaken_opponent(4), GameZone.e.COMBAT_OPPONENT_1, false)
+	var third: CardData = game.createCardData(_make_weaken_opponent(7), GameZone.e.COMBAT_OPPONENT_1, false)
+	await game.emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(first.power, 3, "Weaken should reduce the first overlapping creature by Pow"):
+		return false
+	if not assert_test_equal(second.power, 2, "Giant should also affect the second overlapping creature"):
+		return false
+	if not assert_test_equal(third.power, 7, "Creatures outside the source's columns should not be affected"):
+		return false
 	return true

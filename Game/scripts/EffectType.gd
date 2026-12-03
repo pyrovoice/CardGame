@@ -22,9 +22,14 @@ enum Type {
 	MOVE_CARD,  # Move card from one zone to another
 	SWITCH_POSITIONS,  # Switch positions between two cards (Elusive)
 	SACRIFICE,  # Sacrifice permanents (move to owner's graveyard)
+	REMOVE_CARD_FROM_PLAY,  # Completely remove a card from the game (not to any zone)
 	
 	# Relic mechanics
 	RELIC_DURABILITY_TICK,  # Decrement relic durability; sacrifice at zero
+	
+	# State-based event that can be intercepted by replacement effects
+	DEATH,  # A permanent would die (move from battlefield to graveyard)
+	CREATURE_ATTACK,  # A creature attacks with no blocker in its slot (Defender can intercept)
 	
 	# Draft effects
 	DRAFT,  # Draft a card from an archetype pool to hand
@@ -44,6 +49,7 @@ enum Type {
 	DISCARD,  # Discard cards
 	SEARCH,  # Search library
 	SHUFFLE,  # Shuffle deck
+	WEAKEN,  # Reduce a creature's power
 	NONE
 }
 
@@ -74,8 +80,16 @@ static func type_to_string(effect_type: Type) -> String:
 			return "SwitchPositions"
 		Type.SACRIFICE:
 			return "Sacrifice"
+		Type.REMOVE_CARD_FROM_PLAY:
+			return "RemoveCardFromPlay"
 		Type.RELIC_DURABILITY_TICK:
 			return "RelicDurabilityTick"
+		Type.DEATH:
+			return "Death"
+		Type.CREATURE_ATTACK:
+			return "CreatureAttack"
+		Type.WEAKEN:
+			return "Weaken"
 		Type.DRAFT:
 			return "Draft"
 		Type.ADD_GOLD:
@@ -131,8 +145,16 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.SWITCH_POSITIONS
 		"Sacrifice":
 			return Type.SACRIFICE
+		"RemoveCardFromPlay":
+			return Type.REMOVE_CARD_FROM_PLAY
 		"RelicDurabilityTick":
 			return Type.RELIC_DURABILITY_TICK
+		"Death":
+			return Type.DEATH
+		"CreatureAttack":
+			return Type.CREATURE_ATTACK
+		"Weaken":
+			return Type.WEAKEN
 		"Draft":
 			return Type.DRAFT
 		"AddGold":
@@ -165,7 +187,7 @@ static func is_valid_string(s: String) -> bool:
 # Get all available effect type strings
 static func get_all_strings() -> Array[String]:
 	return [
-		"DealDamage", "Pump", "Draw", "CreateToken", "CreateCard", "Cast", "AddType", 
+		"DealDamage", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "AddType",
 		"AddKeyword", "MoveCard", "SwitchPositions", "Destroy", "Bounce", "Exile", "Mill", 
 		"Discard", "Search", "Shuffle"
 	]
@@ -189,7 +211,7 @@ static func is_spell_effect(effect_type: Type) -> bool:
 # Check if an effect type is a triggered ability effect
 static func is_triggered_effect(effect_type: Type) -> bool:
 	match effect_type:
-		Type.CREATE_TOKEN, Type.DRAW, Type.ADD_TYPE, Type.ADD_KEYWORD:
+		Type.CREATE_TOKEN, Type.DRAW, Type.ADD_TYPE, Type.ADD_KEYWORD, Type.WEAKEN:
 			return true
 		_:
 			return false

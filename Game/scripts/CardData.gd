@@ -40,6 +40,7 @@ var cardArt: Texture2D
 # Controller and ownership properties
 var playerControlled: bool  # Whether this card is controlled by the player
 var playerOwned: bool       # Whether this card is owned by the player
+var lieutenant_role: String = ""  # Which opponent Lieutenant owns this card ("aggro", "control", "combo"), empty if not applicable
 var card_object: WeakRef  # Reference to Card object (using WeakRef to avoid cycles)
 var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
 var isTapped: bool = false  # Track if the card is currently tapped
@@ -59,6 +60,10 @@ func getDamage() -> int:
 func reset_damage():
 	damage = 0
 	dirty_data.emit()
+
+func get_combat_size() -> int:
+	"""How many combat columns this creature occupies (Giant occupies 2, everything else 1)"""
+	return 2 if has_keyword("Giant") else 1
 
 ## Property interception - automatically applies temporary effects
 func _get(property):

@@ -69,7 +69,6 @@ static func get_zone_from_string(game: Game, zone: String, from_perspective_of_p
 	- Graveyard.Player / Graveyard.Opponent / Graveyard.Controller
 	- Deck.Player / Deck.Opponent / Deck.Controller
 	- Hand.Player / Hand.Opponent / Hand.Controller
-	- PlayerBase (battlefield)
 	- ExtraDeck.Player
 	- CombatZone.X.Y.Player/Opponent (where X is zone index 0-2, Y is slot index)
 	
@@ -107,9 +106,8 @@ static func get_zone_from_string(game: Game, zone: String, from_perspective_of_p
 		"Hand.Player":
 			return game.game_view.player_hand
 		"Hand.Opponent":
-			return game.game_view.opponent_hand
-		"PlayerBase":
-			return game.game_view.player_base
+			# Ambiguous across the 3 Lieutenant hands - falls back to the Commander's hand
+			return game.game_view.commander_hand
 		"ExtraDeck.Player":
 			return game.game_view.extra_deck
 		_:
@@ -141,14 +139,18 @@ static func getControllerCards(game: Game, playerSide = true) -> Array[Card]:
 	var zones: Array[GameZone.e] = []
 	if playerSide:
 		zones = [
-			GameZone.e.BATTLEFIELD_PLAYER,
+			GameZone.e.LOCATION_1_PLAYER_CAMP,
+			GameZone.e.LOCATION_2_PLAYER_CAMP,
+			GameZone.e.LOCATION_3_PLAYER_CAMP,
 			GameZone.e.COMBAT_PLAYER_1,
 			GameZone.e.COMBAT_PLAYER_2,
 			GameZone.e.COMBAT_PLAYER_3
 		]
 	else:
 		zones = [
-			GameZone.e.BATTLEFIELD_OPPONENT,
+			GameZone.e.LOCATION_1_OPPONENT_CAMP,
+			GameZone.e.LOCATION_2_OPPONENT_CAMP,
+			GameZone.e.LOCATION_3_OPPONENT_CAMP,
 			GameZone.e.COMBAT_OPPONENT_1,
 			GameZone.e.COMBAT_OPPONENT_2,
 			GameZone.e.COMBAT_OPPONENT_3

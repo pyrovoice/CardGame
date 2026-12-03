@@ -227,12 +227,10 @@ func addCardToHand(card: Card):
 	game.game_data.add_card_to_zone(card.cardData, GameZone.e.HAND_PLAYER)
 	GameUtility.reparentWithoutMoving(card, game.game_view.player_hand)
 
-func addCardToBattlefield(card: Card, player_side: bool = true):
-	"""Helper to add card to battlefield"""
-	var zone = GameZone.e.BATTLEFIELD_PLAYER if player_side else GameZone.e.BATTLEFIELD_OPPONENT
-	var target_base = game.game_view.player_base if player_side else game.game_view.opponent_base
-	game.game_data.add_card_to_zone(card.cardData, zone)
-	GameUtility.reparentWithoutMoving(card, target_base)
+func addCardToBattlefield(card: Card):
+	"""Helper to add a card to the player's first location camp"""
+	game.game_data.add_card_to_zone(card.cardData, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	game.game_view.combat_zones[0].place_in_camp(card)
 	
 func addCardToExtraDeck(card: CardData):
 	card.playerOwned = true
@@ -290,7 +288,7 @@ func play_card_from_data(card_data: CardData, from_zone: GameZone.e = GameZone.e
 	print("🎮 [TEST] Playing card: ", card_data.cardName)
 	
 	# Use game.tryPlayCard which handles all payment and play logic
-	await game.tryPlayCard(card_data, GameZone.e.BATTLEFIELD_PLAYER, null, pay_cost)
+	await game.tryPlayCard(card_data, GameZone.e.LOCATION_1_PLAYER_CAMP, null, pay_cost)
 	
 	print("✅ [TEST] Card play complete")
 	return true
@@ -341,12 +339,17 @@ func waitForCastGuardCleared(max_frames: int = 10) -> bool:
 	return false
 
 func getCardsInPlay() -> Array[Card]:
-	"""Helper to get all cards in play (returns Card objects from view)"""
-	return game.game_view.player_base.getCards()
+	"""Return card views in the player's first location camp"""
+	var cards: Array[Card] = []
+	for card_data: CardData in getCardsInPlayData():
+		var card := card_data.get_card_object()
+		if card:
+			cards.append(card)
+	return cards
 
 func getCardsInPlayData() -> Array[CardData]:
 	"""Helper to get all card data in play"""
-	return game.game_data.get_cards_in_zone(GameZone.e.BATTLEFIELD_PLAYER)
+	return game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
 
 func assertCardCount(expected: int, zone: String = "play") -> bool:
 	"""Assert the number of cards in a specific zone"""
@@ -390,9 +393,19 @@ func assertCardExists(card_name: String, zone: String = "play") -> bool:
 	return assert_test_true(found, "Card '%s' not found in %s" % [card_name, zone])
 
 func clickCombatButton(combat_zone: CombatZone):
-	"""Helper method to click a combat zone's resolve button and wait for completion"""
-	var resolve_button = combat_zone.resolve_fight_button
-	game._on_left_click(resolve_button)
+	"""Helper method to click a combat zone's button. Performs the 'start combat' click first if
+	needed (moving opponent Camp creatures into the fight), then the 'resolve' click, waiting for
+	each phase to complete."""
+	var cld = game.game_data.get_combat_zone_data(combat_zone)
+	
+	if not cld.isCombatStarted:
+		game._on_left_click(combat_zone.resolve_fight_button)
+		var start_counter = 10
+		while start_counter > 0 && cld.isCombatStarted == false:
+			await test_runner.get_tree().process_frame
+			start_counter -= 1
+	
+	game._on_left_click(combat_zone.resolve_fight_button)
 	var counter = 10
 	while counter>0 && game.game_data.get_combat_zone_data(combat_zone).isCombatResolved.value == false:
 		await test_runner.get_tree().process_frame

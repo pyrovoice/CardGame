@@ -17,6 +17,7 @@ signal strike(card_data: CardData)
 signal card_recycled(card_data: CardData)
 signal end_of_combat(card_data: CardData, zone: GameZone.e)
 signal opponent_turn_ended()  # Fires after the opponent AI completes its main phase
+signal before_strike(card_data: CardData, zone: GameZone.e)
 
 # Controller references (MVC: Controller layer)
 @onready var player_control: PlayerControl = $GameView/playerControl
@@ -115,7 +116,10 @@ func _ready() -> void:
 		var deck_list = DeckConfigAL.player_deck_building_data.build_deck_list()
 		game_data.playerDeckList.deck_cards = deck_list.deck_cards
 		game_data.playerDeckList.extra_deck_cards = deck_list.extra_deck_cards
+		game_data.playerDeckList.consumable_cards = deck_list.consumable_cards
 		game_data.opponentDeckList.deck_cards = _build_default_opponent_deck()
+		# TODO: Replace with encounter selection once one exists; Necromancer is the only encounter for now.
+		game_data.encounter_deck_list = EncounterDeckList.load_from_file("res://DeckData/Opponents/Necromancer.json")
 		# Register persistent archetype abilities
 		ArchetypeEffectLibrary.create_and_register(DeckConfigAL.current_archetype_id, self)
 	else:
@@ -152,7 +156,6 @@ func setupGame():
 	populate_decks()
 	
 	await drawCard(5, true)
-	await drawCard(3, false)
 	
 	# Debug: Verify MVC state
 	print("🎮 [MVC DEBUG] GameData state after setup:")
@@ -163,8 +166,26 @@ func setupGame():
 func populate_decks():
 	# MVC Pattern: Populate both Model (GameData) and View (containers)
 	replenish_deck_zone(GameZone.e.DECK_PLAYER, 2)
+	add_consumables_to_deck_zone(GameZone.e.DECK_PLAYER)
+	game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).shuffle()
+	
 	replenish_deck_zone(GameZone.e.EXTRA_DECK_PLAYER)
+	
 	replenish_deck_zone(GameZone.e.DECK_OPPONENT)
+	add_consumables_to_deck_zone(GameZone.e.DECK_OPPONENT)
+	game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).shuffle()
+	
+	replenish_deck_zone(GameZone.e.DECK_AGGRO)
+	add_consumables_to_deck_zone(GameZone.e.DECK_AGGRO)
+	game_data.get_cards_in_zone(GameZone.e.DECK_AGGRO).shuffle()
+	
+	replenish_deck_zone(GameZone.e.DECK_CONTROL)
+	add_consumables_to_deck_zone(GameZone.e.DECK_CONTROL)
+	game_data.get_cards_in_zone(GameZone.e.DECK_CONTROL).shuffle()
+	
+	replenish_deck_zone(GameZone.e.DECK_COMBO)
+	add_consumables_to_deck_zone(GameZone.e.DECK_COMBO)
+	game_data.get_cards_in_zone(GameZone.e.DECK_COMBO).shuffle()
 
 func _build_default_opponent_deck() -> Array[CardData]:
 	# TODO: Replace with OpponentData system
@@ -201,6 +222,7 @@ func onTurnStart(skipFirstTurn = false):
 		await resolve_unresolved_combats()
 		# Trigger end of turn phase (cards will clean up their own temporary effects)
 		await trigger_phase("EndOfTurn")
+		_refill_decks_at_end_of_turn()
 		game_data.start_new_turn()
 		reset_all_card_turn_tracking()
 		# Untap all player cards at start of turn
@@ -209,14 +231,15 @@ func onTurnStart(skipFirstTurn = false):
 		# Trigger beginning of turn phase
 		await trigger_phase("BeginningOfTurn")
 		await drawCard(3)
-	@warning_ignore("integer_division")
-	await drawCard(game_data.danger_level.getValue()/3, false)
+	# Each Lieutenant draws its own hand for the turn
+	for lieutenant in game_data.lieutenant_datas:
+		await drawLieutenantCards(lieutenant, 3)
 	game_data.setOpponentGold()
 	await opponent_ai.execute_main_phase()
 	opponent_turn_ended.emit()
 	await resolve_queue()
 
-func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_zone_enum: GameZone.e = GameZone.e.UNKNOWN, index: int = -1) -> bool:
+func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_zone_enum: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, skip_death_replacement_check: bool = false) -> bool:
 	"""Centralized zone change system - handles all card movements with appropriate animations and triggers (MVC pattern)
 	
 	All costs and selections should be paid/made before calling this.
@@ -229,6 +252,7 @@ func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_
 		destination_zone: Target zone enum (e.g., GameZone.e.GRAVEYARD_PLAYER)
 		origin_zone_enum: Source zone (if UNKNOWN, will be queried from game_data)
 		index: Optional array index for positioning in destination zone (-1 = end of array)
+		skip_death_replacement_check: If true, skip death replacement check (used when already checked by caller)
 	
 	Returns:
 		bool: True if move was successful, false otherwise
@@ -243,6 +267,42 @@ func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_
 	if origin_zone == GameZone.e.UNKNOWN:
 		origin_zone = game_data.get_card_zone(cardData)
 	
+	# Check for death replacement effects when moving from battlefield to graveyard
+	var is_graveyard_dest = (destination_zone == GameZone.e.GRAVEYARD_PLAYER or destination_zone == GameZone.e.GRAVEYARD_OPPONENT)
+	var is_from_battlefield = GameZone.is_in_play(origin_zone)
+	
+	if not skip_death_replacement_check and is_from_battlefield and is_graveyard_dest:
+		print("  💀 [MOVE] Card dying from battlefield to graveyard - checking for replacement")
+		
+		# Build death event context
+		var death_context = {
+			"dying_card": cardData,
+			"from_zone": origin_zone
+		}
+		
+		# Check for death replacement effects
+		var replacements = ReplacementEffectRegistry._replacement_effects
+		for replacement_effect in replacements:
+			if replacement_effect.applies_to(EffectType.Type.DEATH, death_context, self):
+				print("  💀🔄 [DEATH] Replacement effect applies from ", replacement_effect.source_card_data.cardName)
+				var modified_context = replacement_effect.apply_modification(death_context, self)
+				
+				if modified_context.get("event_was_replaced", false):
+					# Execute the replacement effect (the SVar chain)
+					var svar_data = replacement_effect.modifications.get("svar_data")
+					if svar_data:
+						print("  💀🔄 [DEATH] Executing replacement effect")
+						var effect_type = EffectType.string_to_type(svar_data.get("effect_type", ""))
+						var effect_params = svar_data.get("parameters", {})
+						await EffectFactory.execute_effect(effect_type, effect_params, cardData, self)
+					
+					# Death was replaced - don't move to graveyard
+					print("  💀🔄 [DEATH] Death replaced, card not moved to graveyard")
+					return false
+		
+		# No replacement found - continue with normal death below
+		print("  💀 [DEATH] No replacement, proceeding with graveyard movement")
+	
 	# MVC Pattern: Update Model first (add to zone array), then animate View
 	game_data.move_card(cardData, destination_zone, index)
 	
@@ -252,16 +312,14 @@ func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_
 	# Route to specific movement handlers for animations and triggers
 	# Check for specific zone transition patterns
 	if (origin_zone == GameZone.e.DECK_PLAYER and destination_zone == GameZone.e.HAND_PLAYER) or \
-	   (origin_zone == GameZone.e.DECK_OPPONENT and destination_zone == GameZone.e.HAND_OPPONENT):
+	   (origin_zone == GameZone.e.DECK_COMMANDER and destination_zone == GameZone.e.HAND_COMMANDER):
 		await _move_deck_to_hand(cardData, destination_zone)
+	elif GameZone.is_combat_zone(destination_zone) and not GameZone.is_combat_zone(origin_zone):
+		await _move_base_to_combat(cardData, destination_zone, index, origin_zone)
 	elif GameZone.is_battlefield_zone(destination_zone):
-		await _move_to_battlefield(cardData, destination_zone)
+		await _move_to_battlefield(cardData, destination_zone, origin_zone)
 	elif destination_zone == GameZone.e.GRAVEYARD_PLAYER or destination_zone == GameZone.e.GRAVEYARD_OPPONENT:
 		await _move_to_graveyard(cardData, destination_zone, origin_zone)
-	elif GameZone.is_battlefield_zone(origin_zone) and GameZone.is_combat_zone(destination_zone):
-		await _move_base_to_combat(cardData, destination_zone, index)
-	elif GameZone.is_combat_zone(origin_zone) and GameZone.is_battlefield_zone(destination_zone):
-		await _move_combat_to_base(cardData, destination_zone, origin_zone_node)
 	else:
 		await _move_generic(cardData, destination_zone, origin_zone, origin_zone_node)
 	
@@ -292,6 +350,46 @@ func check_effect_condition(condition: String, source_card_data: CardData) -> bo
 		_:
 			push_warning("Unknown effect condition: ", condition)
 			return true  # Unknown conditions default to passing
+
+func _process_creature_death(card_data: CardData):
+	"""Process a single creature death with replacement effect support.
+	
+	This is called by resolveStateBasedAction() for each dying creature.
+	Checks for death replacement effects before moving to graveyard.
+	"""
+	print("  💀 [DEATH] Processing death for ", card_data.cardName)
+	
+	# Build death event context for replacement effect checking
+	var death_context = {
+		"dying_card": card_data,
+		"from_zone": game_data.get_card_zone(card_data)
+	}
+	
+	# Check for death replacement effects
+	var replacements = ReplacementEffectRegistry._replacement_effects
+	for replacement_effect in replacements:
+		if replacement_effect.applies_to(EffectType.Type.DEATH, death_context, self):
+			print("  💀🔄 [DEATH] Replacement effect applies from ", replacement_effect.source_card_data.cardName)
+			var modified_context = replacement_effect.apply_modification(death_context, self)
+			
+			if modified_context.get("event_was_replaced", false):
+				# Execute the replacement effect (the SVar chain)
+				var svar_data = replacement_effect.modifications.get("svar_data")
+				if svar_data:
+					print("  💀🔄 [DEATH] Executing replacement effect")
+					var effect_type = EffectType.string_to_type(svar_data.get("effect_type", ""))
+					var effect_params = svar_data.get("parameters", {})
+					await EffectFactory.execute_effect(effect_type, effect_params, card_data, self)
+				
+				# Death was replaced - don't move to graveyard
+				print("  💀🔄 [DEATH] Death replaced, creature not moved to graveyard")
+				return
+	
+	# No replacement found - proceed with normal death to graveyard
+	print("  💀 [DEATH] No replacement, moving to graveyard")
+	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
+	# Call execute_move_card with skip_death_replacement_check=true since we already checked above
+	await execute_move_card(card_data, graveyard_zone, GameZone.e.UNKNOWN, -1, true)
 
 func recycle_card(card_data: CardData) -> bool:
 	"""Recycle a card from hand - removes it from game, grants gold, triggers event (Controller method)
@@ -356,12 +454,17 @@ func _move_deck_to_hand(card_data: CardData, dest_zone: GameZone.e):
 	# Trigger card_drawn event
 	card_drawn.emit([card_data], card_data.playerControlled)
 
-func _move_to_battlefield(card_data: CardData, dest_zone: GameZone.e):
-	"""Handle any zone to battlefield - entering play (MVC pattern)"""
+func _move_to_battlefield(card_data: CardData, dest_zone: GameZone.e, origin_zone: GameZone.e = GameZone.e.UNKNOWN):
+	"""Handle any zone to Camp - entering play, or retreating from combat back to Camp (MVC pattern)"""
 	# Note: GameData already updated by execute_move_card
+	var entering_play = not GameZone.is_in_play(origin_zone)
 	
-	# View: Animate to battlefield (GameView handles card creation, parenting, and positioning)
+	# View: Animate to Camp (GameView handles card creation, parenting, and positioning)
 	await game_view.animate_card_to_battlefield(card_data, dest_zone)
+	
+	if not entering_play:
+		# Card was already in play (e.g. retreating from combat) - no re-entry triggers
+		return
 	
 	# Trigger card entered play
 	await emit_game_event(TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, card_data)
@@ -404,35 +507,33 @@ func _move_to_graveyard(card_data: CardData, dest_zone: GameZone.e, origin_zone:
 	# Clean up Card view
 	game_view.destroy_card_view(card_data)
 
-func _move_base_to_combat(card_data: CardData, destination_zone: GameZone.e, targetPosition: int):
-	"""Handle PlayerBase to Combat - attack movement (MVC pattern)
+func _move_base_to_combat(card_data: CardData, destination_zone: GameZone.e, targetPosition: int, origin_zone: GameZone.e):
+	"""Handle entering combat - from the player's battlefield (attack) or directly from hand/effects
+	(opponent cards have no battlefield staging area, so they enter combat directly)
 	
 	Args:
 		card_data: The card to move
 		destination_zone: The combat zone enum the card is moving to
 		targetPosition: The index position in the combat zone array
+		origin_zone: The zone the card is moving from
 	
 	The card has already been added to the zone array by execute_move_card.
 	"""
+	var entering_play = not GameZone.is_in_play(origin_zone)
 	
 	# View: Animate to combat (await the animation)
 	await game_view.animate_card_to_combat(card_data, destination_zone, targetPosition)
 	
 	# Emit zone change signal
-	var origin_zone = GameZone.e.BATTLEFIELD_PLAYER if card_data.playerControlled else GameZone.e.BATTLEFIELD_OPPONENT
 	card_changed_zones.emit(card_data, origin_zone, destination_zone)
-
-func _move_combat_to_base(card_data: CardData, dest_zone: GameZone.e, origin_zone_node: Node):
-	"""Handle Combat to PlayerBase - retreat movement"""
-	var dest = game_view.get_zone_container(dest_zone)
-	if not dest:
-		push_error("_move_combat_to_base: Could not find battlefield container")
-		return
 	
-	# View: Animate back to base
-	await game_view.animate_card_to_base(card_data, dest_zone)
-	
-	card_changed_zones.emit(card_data, origin_zone_node, dest)
+	if entering_play:
+		# Card skipped the battlefield entirely (e.g. opponent creature) - trigger entered-play here instead
+		await emit_game_event(TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, card_data)
+		for ability in card_data.static_abilities:
+			ability.apply_to_game(self)
+		for ability in card_data.replacement_abilities:
+			ability.apply_to_game(self)
 
 func _move_generic(card_data: CardData, dest_zone: GameZone.e, origin_zone: GameZone.e, origin_zone_node: Node):
 	"""Handle any other zone transitions with generic animation (MVC pattern)"""
@@ -482,8 +583,8 @@ func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
 	if target_location:
 		dest_zone = _get_target_zone(target_location)
 	else:
-		# Default to PlayerBase if no target specified
-		dest_zone = GameZone.e.BATTLEFIELD_PLAYER
+		# Default to the player's Camp at location 1 if no target specified
+		dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
 	
 	# Handle movement based on source zone
 	match source_zone:
@@ -499,20 +600,20 @@ func tryMoveCard(card_data: CardData, target_location: Node3D) -> void:
 			
 			# Playing from hand/extra deck
 			if dest_zone == GameZone.e.UNKNOWN:
-				# Default to battlefield if target is not recognized
-				dest_zone = GameZone.e.BATTLEFIELD_PLAYER
+				# Default to the player's Camp at location 1 if target is not recognized
+				dest_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
 			
 			# Try to play the card to the destination zone
 			tryPlayCard(card_data, dest_zone)
 		
-		GameZone.e.BATTLEFIELD_PLAYER:
-			await _try_move_from_battlefield(card_data, target_location)
+		GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP:
+			await _try_move_from_camp(card_data, target_location)
 		
 		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3:
 			await _try_move_from_combat(card_data, target_location)
 
-func _try_move_from_battlefield(card_data: CardData, target_location: Node3D) -> void:
-	"""Handle user-initiated movement from battlefield to combat"""
+func _try_move_from_camp(card_data: CardData, target_location: Node3D) -> void:
+	"""Handle user-initiated movement from a player's Camp into combat"""
 	if not target_location is CombatZone:
 		return
 	
@@ -538,21 +639,30 @@ func _try_move_from_battlefield(card_data: CardData, target_location: Node3D) ->
 	await execute_move_card(card_data, dest_zone)
 
 func _try_move_from_combat(card_data: CardData, target_location: Node3D) -> void:
-	"""Handle user-initiated movement from combat zone (retreat)"""
-	if target_location is PlayerBase:
-		# Retreat from combat to base
-		if can_card_move(card_data):
-			# Tap card for movement
-			card_data.tap()
-			
-			# Move using centralized system
-			await execute_move_card(card_data, GameZone.e.BATTLEFIELD_PLAYER)
-	else:
+	"""Handle user-initiated movement from combat zone back to Camp (retreat)"""
+	var dest_zone := GameZone.e.UNKNOWN
+	if target_location is GridContainer3D:
+		var parent = target_location.get_parent()
+		if parent is CombatZone and target_location == (parent as CombatZone).ally_camp:
+			var zone_index = game_view.get_combat_zones().find(parent)
+			if zone_index >= 0:
+				dest_zone = GameZone.camp_zone_for(zone_index, true)
+	
+	if dest_zone == GameZone.e.UNKNOWN:
 		print("❌ Cannot move card from combat to that location")
+		return
+	
+	# Retreat from combat to Camp
+	if can_card_move(card_data):
+		# Tap card for movement
+		card_data.tap()
+		
+		# Move using centralized system
+		await execute_move_card(card_data, dest_zone)
 
 func _canPlayCard(source_zone: GameZone.e) -> bool:
 	"""Check if cards can be played from this zone"""
-	return source_zone in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_OPPONENT, GameZone.e.EXTRA_DECK_PLAYER]
+	return GameZone.is_hand_zone(source_zone) or source_zone == GameZone.e.EXTRA_DECK_PLAYER
 
 func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN, pre_selections: SelectionManager.CardPlaySelections = null, pay_cost = true) -> void:
 	"""Play a card from hand/extra deck to battlefield or combat
@@ -577,7 +687,7 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 	
 	# Determine destination zone if not specified
 	if destination_zone == GameZone.e.UNKNOWN:
-		destination_zone = GameZone.e.BATTLEFIELD_PLAYER if card_data.playerControlled else GameZone.e.BATTLEFIELD_OPPONENT
+		destination_zone = GameZone.e.LOCATION_1_PLAYER_CAMP if card_data.playerControlled else _default_combat_zone_for_opponent_card(card_data)
 	
 	print("✅ [TRYPLAYCARD] Passed initial checks, proceeding with card play")
 	
@@ -593,19 +703,13 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 	# Get Card view object for animations (only if needed)
 	var card: Card = null
 	var correct_hand = null
-	if source_zone == GameZone.e.HAND_PLAYER or source_zone == GameZone.e.HAND_OPPONENT or source_zone == GameZone.e.EXTRA_DECK_PLAYER:
+	if GameZone.is_hand_zone(source_zone) or source_zone == GameZone.e.EXTRA_DECK_PLAYER:
 		# Get Card view for animation (only required in non-headless mode)
 		card = card_data.get_card_object()
 		
 		# In headless mode or when Card view doesn't exist, skip animations
 		if card and not game_view.headless:
-			if card_data.playerControlled:
-				if source_zone == GameZone.e.HAND_PLAYER:
-					correct_hand = game_view.player_hand
-				elif source_zone == GameZone.e.EXTRA_DECK_PLAYER:
-					correct_hand = game_view.extra_hand
-			else:
-				correct_hand = game_view.opponent_hand
+			correct_hand = game_view.get_zone_container(source_zone)
 			
 			current_casting_card = card
 			casting_card_original_parent = correct_hand
@@ -633,26 +737,37 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 		return
 	
 	# Execute the card play with all collected selections
-	await tryPayAndSelectsForCardPlay(card_data, selection_data, pay_cost)
+	await tryPayAndSelectsForCardPlay(card_data, selection_data, pay_cost, destination_zone)
 
 	# Clear casting state after successful play
 	current_casting_card = null
 	casting_card_original_parent = null
 
-	# If playing directly to combat, handle combat entry
-	if GameZone.is_combat_zone(destination_zone):
-		await execute_move_card(card_data, destination_zone)
+func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
+	"""Fallback combat zone for opponent cards played without an explicit combat destination, based on their Lieutenant's assigned location"""
+	var index := 0
+	match cardData.lieutenant_role:
+		"control": index = 1
+		"combo": index = 2
+		_: index = 0
+	return (GameZone.e.COMBAT_OPPONENT_1 + index) as GameZone.e
 
-func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData]):
+func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e = GameZone.e.UNKNOWN):
 	# Handle spells differently - they cast their effects then go to graveyard
 	if cardData.hasType(CardData.CardType.SPELL):
 		await _executeSpellWithTargets(cardData, spell_targets)
 		# Move spell to graveyard after effects resolve using centralized movement system
 		var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if cardData.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		await execute_move_card(cardData, graveyard_zone)
+	elif cardData.playerControlled:
+		# Player permanents always join their Camp at the target location - never straight into combat
+		var location_zone = destination_zone if GameZone.is_battlefield_zone(destination_zone) else GameZone.e.LOCATION_1_PLAYER_CAMP
+		var dest_zone = GameZone.camp_zone_for_combat(location_zone)
+		await execute_move_card(cardData, dest_zone)
 	else:
-		# Non-spell cards enter the battlefield normally
-		var dest_zone = GameZone.e.BATTLEFIELD_PLAYER if cardData.playerControlled else GameZone.e.BATTLEFIELD_OPPONENT
+		# Opponent permanents also join their Camp at the target location (or their Lieutenant's default location)
+		var location_zone = destination_zone if GameZone.is_battlefield_zone(destination_zone) else _default_combat_zone_for_opponent_card(cardData)
+		var dest_zone = GameZone.camp_zone_for_combat(location_zone)
 		await execute_move_card(cardData, dest_zone)
 	await resolveStateBasedAction()
 
@@ -670,6 +785,8 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData]):
 		print("⚠️ Spell has no effects to execute: ", cardData.cardName)
 		return
 	
+	print("🔍 [SPELL] Total effects: ", spell_effects.size(), ", Total targets: ", targets.size())
+	
 	# Execute each spell effect with targets
 	var target_index = 0
 	for spell_effect in spell_effects:
@@ -677,19 +794,33 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData]):
 		var effect_parameters = spell_effect.get("effect_parameters", {})
 		var effect_targets = []
 		
+		print("🔍 [SPELL] Effect ", target_index + 1, ": ", EffectType.type_to_string(effect_type))
+		print("  requires_target: ", Effect.requires_target(effect_parameters))
+		print("  current target_index: ", target_index)
+		
 		# Assign targets to effects that need them
 		if Effect.requires_target(effect_parameters) and target_index < targets.size():
 			effect_targets = [targets[target_index]]
 			target_index += 1
+			print("  ✅ Assigned target: ", effect_targets[0].cardName if effect_targets.size() > 0 else "none")
+		else:
+			print("  ⚠️ No target assigned")
 		
 		await _executeSpellEffectWithTargets(cardData, effect_type, effect_parameters, effect_targets)
 	
 	print("✨ Finished casting spell: ", cardData.cardName)
 
 func _executeSpellEffectWithTargets(cardData: CardData, effect_type: EffectType.Type, effect_parameters: Dictionary, targets: Array):
+	print("🔍 [SPELL EFFECT] Executing ", EffectType.type_to_string(effect_type))
+	print("  effect_parameters keys: ", effect_parameters.keys())
+	print("  targets count: ", targets.size())
+	
 	# For targeting effects, add targets to parameters
 	if targets.size() > 0:
 		effect_parameters["Targets"] = targets
+		print("  ✅ Added Targets to parameters: ", targets.map(func(t): return t.cardName if t else "null"))
+	
+	print("  effect_parameters after adding targets: ", effect_parameters.keys())
 	
 	# Execute the effect directly using EffectFactory
 	await EffectFactory.execute_effect(effect_type, effect_parameters, cardData, self)
@@ -723,7 +854,8 @@ func _executeSpellDamageWithTargets(card: Card, parameters: Dictionary, targets:
 func drawCard(howMany: int = 1, player = true):
 	# MVC Pattern: Update Model → Update Views → Trigger Events
 	
-	var zone_name = GameZone.e.HAND_PLAYER if player else GameZone.e.HAND_OPPONENT
+	# Non-player draws land in the Commander's hand (Lieutenants draw via drawLieutenantCards instead)
+	var zone_name = GameZone.e.HAND_PLAYER if player else GameZone.e.HAND_COMMANDER
 	
 	# Model: Get top N cards from GameData deck zone
 	var deck_zone = GameZone.e.DECK_PLAYER if player else GameZone.e.DECK_OPPONENT
@@ -746,6 +878,30 @@ func drawCard(howMany: int = 1, player = true):
 	
 	await resolveStateBasedAction()
 
+func drawLieutenantCards(lieutenant: LieutenantData, howMany: int = 3):
+	"""Draw cards for a single Lieutenant from their own deck into their own hand, tagged with their role"""
+	var deck_cards = game_data.get_cards_in_zone(lieutenant.deck_zone)
+	var cards_to_draw = deck_cards.slice(0, min(howMany, deck_cards.size()))
+
+	if cards_to_draw.is_empty():
+		print("⚠️ No cards to draw from ", lieutenant.role, "'s deck")
+		return
+
+	# Model: Move cards to the Lieutenant's own hand zone, tagging their owning Lieutenant
+	for card_data in cards_to_draw:
+		card_data.lieutenant_role = lieutenant.role
+		game_data.move_card(card_data, lieutenant.hand_zone)
+
+	# View: Create and animate card views, drawing from and into this Lieutenant's own deck/hand
+	var lieutenant_hand = game_view.get_zone_container(lieutenant.hand_zone) as CardHand
+	var lieutenant_deck = game_view.get_zone_container(lieutenant.deck_zone) as Deck
+	await game_view.create_and_animate_drawn_cards(cards_to_draw, false, lieutenant_hand, lieutenant_deck)
+
+	# Emit CARD_DRAWN game event for all drawn cards
+	await emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, cards_to_draw)
+
+	await resolveStateBasedAction()
+
 func resolveCombats():
 	var lock = playerControlLock.addLock()
 	for i in range(game_view.get_combat_zones().size()):
@@ -764,6 +920,27 @@ func resolve_unresolved_combats():
 				await resolve_combat_for_zone(combat_zone_enum)
 	
 	playerControlLock.removeLock(lock)
+
+func start_combat_for_zone(combat_zone_enum: GameZone.e) -> void:
+	"""First phase of the two-click combat flow for a location: move every creature from the
+	opponent's Camp at this location into the active combat grid. The player's Camp is left
+	untouched - the player manually moves their own creatures in and out during this phase."""
+	var location_index = GameZone.location_index_of(combat_zone_enum)
+	if location_index < 0:
+		return
+	
+	var combat_zone_view = game_view.get_zone_container(GameZone.combat_zone_for(location_index, true)) as CombatZone
+	if combat_zone_view:
+		var cld = game_data.get_combat_zone_data(combat_zone_view)
+		if cld:
+			if cld.isCombatStarted:
+				return
+			cld.isCombatStarted = true
+	
+	var opponent_camp_zone = GameZone.camp_zone_for(location_index, false)
+	var opponent_combat_zone = GameZone.combat_zone_for(location_index, false)
+	for card_data in game_data.get_cards_in_zone(opponent_camp_zone).duplicate():
+		await execute_move_card(card_data, opponent_combat_zone)
 
 func resolve_combat_for_zone(combat_zone_enum: GameZone.e):
 	
@@ -803,9 +980,11 @@ func _get_all_player_card_data() -> Array[CardData]:
 	var all_cards: Array[CardData] = []
 	
 	# Query GameData for player-controlled cards in play zones
-	# (battlefield + combat zones, excluding hand/deck)
+	# (Camp + combat zones, excluding hand/deck)
 	var player_zones = [
-		GameZone.e.BATTLEFIELD_PLAYER,
+		GameZone.e.LOCATION_1_PLAYER_CAMP,
+		GameZone.e.LOCATION_2_PLAYER_CAMP,
+		GameZone.e.LOCATION_3_PLAYER_CAMP,
 		GameZone.e.COMBAT_PLAYER_1,
 		GameZone.e.COMBAT_PLAYER_2,
 		GameZone.e.COMBAT_PLAYER_3
@@ -819,34 +998,34 @@ func _get_all_player_card_data() -> Array[CardData]:
 func _get_target_zone(target_location: Node3D) -> GameZone.e:
 	"""Convert a 3D node location to a GameZone enum
 	
-	Note: For CombatZone, this returns a placeholder. The actual zone (player/opponent side)
-	is determined in tryMoveCard based on the card's controller.
+	Note: For a bare CombatZone hit, this returns the location's Camp zone for the player
+	(cards land in Camp by default). Dropping directly on a specific GridContainer3D
+	(AllySide/OpponentSide/AllyCamp/OpponentCamp) targets that exact grid.
 	"""
 	if not target_location:
 		return GameZone.e.UNKNOWN
 	
 	if target_location is CombatZone:
-		# Return player combat zone as placeholder - actual side determined by card controller
+		# Bare CombatZone hit - default to the player's Camp at this location
 		var zone_index = game_view.get_combat_zones().find(target_location)
 		if zone_index >= 0:
-			return (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
+			return GameZone.camp_zone_for(zone_index, true)
 		return GameZone.e.UNKNOWN
 	elif target_location is GridContainer3D:
-		# GridContainer3D used in CombatZone after refactor (for tests)
 		var parent = target_location.get_parent()
 		if parent is CombatZone:
 			var combat_zone = parent as CombatZone
 			var zone_index = game_view.get_combat_zones().find(combat_zone)
 			if zone_index >= 0:
-				# Determine if it's ally or opponent side
-				var is_ally_side = (target_location == combat_zone.ally_side)
-				if is_ally_side:
-					return (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
-				else:
-					return (GameZone.e.COMBAT_OPPONENT_1 + zone_index) as GameZone.e
+				if target_location == combat_zone.ally_side:
+					return GameZone.combat_zone_for(zone_index, true)
+				elif target_location == combat_zone.opponent_side:
+					return GameZone.combat_zone_for(zone_index, false)
+				elif target_location == combat_zone.ally_camp:
+					return GameZone.camp_zone_for(zone_index, true)
+				elif target_location == combat_zone.opponent_camp:
+					return GameZone.camp_zone_for(zone_index, false)
 		return GameZone.e.UNKNOWN
-	elif target_location is PlayerBase:
-		return GameZone.e.BATTLEFIELD_PLAYER  # TODO: distinguish player/opponent
 	elif target_location == game_view.player_hand:
 		return GameZone.e.HAND_PLAYER
 	elif target_location == game_view.recycle_area:
@@ -891,51 +1070,136 @@ func resolveCombatInZone(combat_zone: GameZone.e):
 	for card_data in opponent_cards:
 		await emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card_data)
 	
-	# Step 3: Resolve each slot's combat (match by index)
-	var max_slots = max(player_cards.size(), opponent_cards.size())
-	for slot_index in range(max_slots):
-		var player_card_data = player_cards[slot_index] if slot_index < player_cards.size() else null
-		var opponent_card_data = opponent_cards[slot_index] if slot_index < opponent_cards.size() else null
+	# Step 3: Assign each side's creatures consecutive combat columns based on size (Giant = 2),
+	# then resolve one column at a time so each creature strikes exactly once, hitting every
+	# opposing creature whose columns overlap its own.
+	var player_entries = _assign_combat_columns(player_cards)
+	var opponent_entries = _assign_combat_columns(opponent_cards)
+	var max_columns = max(_entries_end(player_entries), _entries_end(opponent_entries))
+
+	await emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, player_zone)
+	
+	var resolved: Array[CardData] = []
+	for column in range(max_columns):
+		var player_entry = _entry_at_column(player_entries, column)
+		if player_entry and player_entry["card"] not in resolved:
+			resolved.append(player_entry["card"])
+			var targets = _find_overlapping(player_entry, opponent_entries)
+			await _resolve_creature_combat(player_entry["card"], targets, true, combatZone)
 		
-		if not player_card_data and not opponent_card_data:
-			continue
-		
-		var player_damage = player_card_data.power if player_card_data else 0
-		var opponent_damage = opponent_card_data.power if opponent_card_data else 0
-		
-		# Combat strike animations and damage
-		if player_card_data and opponent_card_data:
-			# Both cards strike each other
-			var player_card = player_card_data.get_card_object()
-			var opponent_card = opponent_card_data.get_card_object()
-			if player_card and opponent_card:
-				game_view.animate_combat_strike(player_card, opponent_card)
-			
-			# Emit strike events for triggered abilities
-			await emit_game_event(TriggeredAbility.GameEventType.STRIKE, player_card_data)
-			await emit_game_event(TriggeredAbility.GameEventType.STRIKE, opponent_card_data)
-			
-			# Apply damage
-			player_card_data.receiveDamage(opponent_damage)
-			opponent_card_data.receiveDamage(player_damage)
-			# Corrupted on-hit: 50% chance to spread Corrupted to the attacker
-			if opponent_damage > 0 and "Corrupted" in player_card_data.keywords:
-				CorruptedKeyword.on_combat_received(player_card_data, opponent_card_data, self)
-			if player_damage > 0 and "Corrupted" in opponent_card_data.keywords:
-				CorruptedKeyword.on_combat_received(opponent_card_data, player_card_data, self)
-		elif player_card_data and not opponent_card_data:
-			# Player attacks location directly
-			await emit_game_event(TriggeredAbility.GameEventType.STRIKE, player_card_data)
-			if combatZone:
-				_apply_damage_to_location(player_damage, true, combatZone)
-		elif opponent_card_data and not player_card_data:
-			# Opponent attacks location directly
-			await emit_game_event(TriggeredAbility.GameEventType.STRIKE, opponent_card_data)
-			if combatZone:
-				_apply_damage_to_location(opponent_damage, false, combatZone)
+		var opponent_entry = _entry_at_column(opponent_entries, column)
+		if opponent_entry and opponent_entry["card"] not in resolved:
+			resolved.append(opponent_entry["card"])
+			var targets2 = _find_overlapping(opponent_entry, player_entries)
+			await _resolve_creature_combat(opponent_entry["card"], targets2, false, combatZone)
 	
 	await resolveStateBasedAction()
 	resolve_queue()
+	
+	# Combat is over: return every surviving creature to its controller's Camp and clear the fighting grid
+	for card_data in game_data.get_cards_in_zone(player_zone).duplicate():
+		await execute_move_card(card_data, GameZone.camp_zone_for_combat(player_zone))
+	for card_data in game_data.get_cards_in_zone(opponent_zone).duplicate():
+		await execute_move_card(card_data, GameZone.camp_zone_for_combat(opponent_zone))
+	
+	if combatZone:
+		var cld = game_data.get_combat_zone_data(combatZone)
+		if cld:
+			cld.isCombatStarted = false
+
+func _assign_combat_columns(cards: Array) -> Array:
+	"""Assign consecutive combat columns to each card based on its combat size (Giant occupies 2)"""
+	var result = []
+	var cursor = 0
+	for card_data in cards:
+		var width = card_data.get_combat_size()
+		result.append({"card": card_data, "start": cursor, "end": cursor + width})
+		cursor += width
+	return result
+
+func _entries_end(entries: Array) -> int:
+	return entries[-1]["end"] if entries.size() > 0 else 0
+
+func _entry_at_column(entries: Array, column: int):
+	for entry in entries:
+		if entry["start"] <= column and column < entry["end"]:
+			return entry
+	return null
+
+func _find_overlapping(entry: Dictionary, other_entries: Array) -> Array[CardData]:
+	"""Every card in other_entries whose column range overlaps entry's column range"""
+	var result: Array[CardData] = []
+	for other in other_entries:
+		if entry["start"] < other["end"] and other["start"] < entry["end"]:
+			result.append(other["card"])
+	return result
+
+func get_creatures_in_front(card_data: CardData) -> Array[CardData]:
+	var zone: GameZone.e = game_data.get_card_zone(card_data)
+	if not GameZone.is_combat_zone(zone):
+		return []
+	var location_index: int = GameZone.location_index_of(zone)
+	var is_player_side: bool = zone in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3]
+	var own_entries: Array = _assign_combat_columns(game_data.get_cards_in_zone(zone))
+	var opposite_zone: GameZone.e = GameZone.combat_zone_for(location_index, not is_player_side)
+	var opposing_entries: Array = _assign_combat_columns(game_data.get_cards_in_zone(opposite_zone))
+	for entry: Dictionary in own_entries:
+		if entry["card"] == card_data:
+			return _find_overlapping(entry, opposing_entries)
+	return []
+
+func _resolve_creature_combat(attacker: CardData, targets: Array[CardData], attacker_is_player: bool, combatZone: CombatZone):
+	"""Resolve a single creature's one-time strike: full damage to every overlapping opponent,
+	or the location (subject to Defender interception) if nothing overlaps it."""
+	await emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)
+	
+	if targets.is_empty():
+		var blocking_card = _check_defender_replacement(attacker, combatZone)
+		if blocking_card:
+			await _resolve_defender_block(attacker, blocking_card)
+		elif combatZone:
+			_apply_damage_to_location(attacker.power, attacker_is_player, combatZone)
+		return
+	
+	var attacker_card = attacker.get_card_object()
+	var attacker_damage = attacker.power
+	for target in targets:
+		var target_card = target.get_card_object()
+		if attacker_card and target_card:
+			await game_view.animate_combat_strike(attacker_card, target_card)
+		
+		target.receiveDamage(attacker_damage)
+		# Corrupted on-hit: 50% chance to spread Corrupted to whoever dealt the damage
+		if attacker_damage > 0 and "Corrupted" in target.keywords:
+			CorruptedKeyword.on_combat_received(target, attacker, self)
+
+func _check_defender_replacement(attacking_card: CardData, combatZone: CombatZone) -> CardData:
+	"""Check registered replacement effects for a Defender willing to block an otherwise-unblocked attack.
+	Returns the blocking CardData, or null if the attack should hit the location as usual."""
+	if not combatZone:
+		return null
+	var context = {
+		"attacking_card": attacking_card,
+		"combat_zone": combatZone,
+	}
+	for replacement_effect in ReplacementEffectRegistry._replacement_effects:
+		if replacement_effect.applies_to(EffectType.Type.CREATURE_ATTACK, context, self):
+			var modified_context = replacement_effect.apply_modification(context, self)
+			if modified_context.get("event_was_replaced", false):
+				return modified_context.get("blocking_card")
+	return null
+
+func _resolve_defender_block(attacker: CardData, defender: CardData):
+	"""Resolve a Defender intercepting an otherwise-unblocked attack: both cards trade damage"""
+	await emit_game_event(TriggeredAbility.GameEventType.STRIKE, defender)
+	
+	var attacker_card = attacker.get_card_object()
+	var defender_card = defender.get_card_object()
+	if attacker_card and defender_card:
+		await game_view.animate_combat_strike(attacker_card, defender_card)
+	
+	attacker.receiveDamage(defender.power)
+	defender.receiveDamage(attacker.power)
 
 func _apply_damage_to_location(damage: int, is_player_damage: bool, combatZone: CombatZone):
 	if damage <= 0:
@@ -962,6 +1226,11 @@ func _handle_location_captured(combatZone: CombatZone, captured_by_player: bool)
 	if captured_by_player:
 		game_data.add_player_points(1)
 		game_data.get_combat_zone_data(combatZone).player_capture_threshold.value += 5
+		# The Lieutenant defending this location was conquered - reset their refill counter
+		var role = _lieutenant_role_for_combat_zone(combatZone)
+		var lieutenant = game_data.get_lieutenant_data_by_role(role)
+		if lieutenant:
+			lieutenant.reset_since_last_conquest()
 	else:
 		game_data.damage_player(1)
 		game_data.add_gold(1)
@@ -969,35 +1238,77 @@ func _handle_location_captured(combatZone: CombatZone, captured_by_player: bool)
 		
 	game_data.reset_combat_zone_data(combatZone)
 
+func _lieutenant_role_for_combat_zone(combatZone: CombatZone) -> String:
+	"""Map a combat location to its Lieutenant role: index 0=aggro (left), 1=control (middle), 2=combo (right)"""
+	var zone_index = game_view.get_combat_zones().find(combatZone)
+	match zone_index:
+		0: return "aggro"
+		1: return "control"
+		2: return "combo"
+		_: return ""
+
+
 func resolveStateBasedAction():
 	# Query GameData for all cards in play (MVC pattern)
 	var cards_in_play_data = game_data.get_cards_in_play()
 	print("🔍 [SBA] Checking ", cards_in_play_data.size(), " cards in play for state-based actions")
 	
+	# Phase 1: Collect all creatures that should die from lethal damage
+	var dying_creatures: Array[CardData] = []
 	for card_data in cards_in_play_data:
 		var damage = card_data.getDamage()
 		var power = card_data.power
 		
 		if damage > 0 && damage >= power:
-			print("  💀 [SBA] ", card_data.cardName, " is dead (damage: ", damage, " >= power: ", power, "), moving to graveyard")
-			var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
-			await execute_move_card(card_data, graveyard_zone)
-			print("  ✅ [SBA] Finished moving ", card_data.cardName, " to graveyard")
+			print("  💀 [SBA] ", card_data.cardName, " is dead (damage: ", damage, " >= power: ", power, ")")
+			dying_creatures.append(card_data)
+	
+	# Phase 2: Process all deaths simultaneously (with replacement checks)
+	# Each death may be replaced - we handle them one by one but conceptually they die "at the same time"
+	for card_data in dying_creatures:
+		await _process_creature_death(card_data)
+	
+	# Phase 3: Triggers from deaths fire after all deaths are processed
+	# (Currently handled by _move_to_graveyard's CARD_DIED event)
+	if dying_creatures.size() > 0:
+		print("  ✅ [SBA] Finished processing ", dying_creatures.size(), " death(s)")
 	if game_data.player_life.getValue() <= 0:
 		get_tree().change_scene_to_file("res://MainMenu/scenes/MainMenu.tscn")
 	if game_data.player_points.getValue() >= 6:
 		get_tree().change_scene_to_file("res://MainMenu/scenes/MainMenu.tscn")
 	_check_locations_capture()
 	# Check and highlight castable cards
-	updateDecks()
 	highlightCastableCards()
 
-func updateDecks():
+func _refill_decks_at_end_of_turn():
+	"""Refill the player's deck and each Lieutenant's deck once low, called at end of turn.
+	Only the player's refill raises the danger level; Lieutenant refills just refill and are tracked."""
 	if game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size() <= game_data.playerDeckList.deck_cards.size():
 		replenish_deck_zone(GameZone.e.DECK_PLAYER)
+		game_data.increase_danger_level()
 	
 	if game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).size() <= game_data.opponentDeckList.deck_cards.size():
 		replenish_deck_zone(GameZone.e.DECK_OPPONENT)
+	
+	for lieutenant in game_data.lieutenant_datas:
+		var deck_list = _lieutenant_deck_list_for_zone(lieutenant.deck_zone)
+		if game_data.get_cards_in_zone(lieutenant.deck_zone).size() <= deck_list.deck_cards.size():
+			replenish_deck_zone(lieutenant.deck_zone)
+			lieutenant.record_refill()
+
+func _lieutenant_deck_list_for_zone(zone_name: GameZone.e) -> DeckList:
+	match zone_name:
+		GameZone.e.DECK_AGGRO:
+			return game_data.encounter_deck_list.aggro_deck
+		GameZone.e.DECK_CONTROL:
+			return game_data.encounter_deck_list.control_deck
+		GameZone.e.DECK_COMBO:
+			return game_data.encounter_deck_list.combo_deck
+		GameZone.e.DECK_COMMANDER:
+			return game_data.encounter_deck_list.commander_deck
+		_:
+			push_error("_lieutenant_deck_list_for_zone: Unsupported zone " + str(zone_name))
+			return DeckList.new([])
 
 func replenish_deck_zone(zone_name: GameZone.e, copies: int = 1):
 	var card_templates: Array[CardData] = []
@@ -1013,6 +1324,9 @@ func replenish_deck_zone(zone_name: GameZone.e, copies: int = 1):
 		GameZone.e.DECK_OPPONENT:
 			card_templates = game_data.opponentDeckList.deck_cards
 			is_player_owned = false
+		GameZone.e.DECK_AGGRO, GameZone.e.DECK_CONTROL, GameZone.e.DECK_COMBO, GameZone.e.DECK_COMMANDER:
+			card_templates = _lieutenant_deck_list_for_zone(zone_name).deck_cards
+			is_player_owned = false
 		_:
 			push_error("replenish_deck_zone: Unsupported deck zone " + str(zone_name))
 			return
@@ -1022,6 +1336,31 @@ func replenish_deck_zone(zone_name: GameZone.e, copies: int = 1):
 		templates_to_create.shuffle()
 		# Create all cards through createCardData so signal wiring and zone setup stay centralized.
 		createCardDatas(templates_to_create, zone_name, is_player_owned)
+
+func add_consumables_to_deck_zone(zone_name: GameZone.e) -> void:
+	var consumable_templates: Array[CardData] = []
+	var is_player_owned := true
+
+	match zone_name:
+		GameZone.e.DECK_PLAYER:
+			consumable_templates = game_data.playerDeckList.consumable_cards
+			is_player_owned = true
+		GameZone.e.DECK_OPPONENT:
+			consumable_templates = game_data.opponentDeckList.consumable_cards
+			is_player_owned = false
+		GameZone.e.DECK_AGGRO, GameZone.e.DECK_CONTROL, GameZone.e.DECK_COMBO, GameZone.e.DECK_COMMANDER:
+			consumable_templates = _lieutenant_deck_list_for_zone(zone_name).consumable_cards
+			is_player_owned = false
+		_:
+			push_error("add_consumables_to_deck_zone: Unsupported deck zone " + str(zone_name))
+			return
+
+	if consumable_templates.is_empty():
+		return
+
+	var templates_to_create: Array[CardData] = consumable_templates.duplicate()
+	templates_to_create.shuffle()
+	createCardDatas(templates_to_create, zone_name, is_player_owned)
 	
 func opponentMainOne():
 	if opponent_ai:
@@ -1157,8 +1496,10 @@ func _on_right_click(target: Node3D):
 	if target is CardContainer:
 		game_view.show_container_visualizer(target as CardContainer)
 	elif target is Card:
+		var card := target as Card
+		print("🖱️ Right-clicked ", card.cardData.cardName if card.cardData else "unknown card", " at ", card.get_path())
 		# Normal right-click behavior (show popup)
-		showCardPopup(target as Card)
+		showCardPopup(card)
 	elif target == null:
 		# Clicked on nothing - hide popups
 		game_view.hide_container_visualizer()
@@ -1204,7 +1545,13 @@ func _on_left_click(objectUnderMouse):
 		var zone_index = game_view.get_combat_zones().find(combat_zone_view)
 		if zone_index >= 0:
 			var combat_zone_enum := (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
-			resolve_combat_for_zone(combat_zone_enum)
+			var cld = game_data.get_combat_zone_data(combat_zone_view)
+			if cld and not cld.isCombatStarted:
+				# First click: start combat - opponent Camp creatures move into the fight
+				await start_combat_for_zone(combat_zone_enum)
+			else:
+				# Second click: resolve combat as normal
+				resolve_combat_for_zone(combat_zone_enum)
 	elif objectUnderMouse == game_view.extra_deck:
 		_toggleExtraDeckView()
 
@@ -1259,7 +1606,7 @@ func start_card_selection():
 ## Single source of truth for matching cards against filter criteria.
 ## Used by: effects, abilities, payment logic, targeting systems.
 
-func _matches_card_filter(filter: String) -> Array[CardData]:
+func _matches_card_filter(filter: String, possible_cards: Array[CardData] = [], source_card: CardData = null) -> Array[CardData]:
 	"""Return all cards from possible_cards that match the filter string.
 	
 	If possible_cards is empty, searches all cards in play.
@@ -1281,7 +1628,7 @@ func _matches_card_filter(filter: String) -> Array[CardData]:
 	- "HasReplace" - cards with Replace additional cost
 	- Any other token - treated as subtype check (e.g., "Goblin", "Punglynd", "Grown-up")
 	"""
-	var all_cards: Array = game_data.get_cards_in_play()
+	var all_cards: Array = possible_cards if not possible_cards.is_empty() else game_data.get_cards_in_play()
 	var result_cards: Array[CardData] = []
 	
 	# Handle OR logic first - split by '/'
@@ -1300,6 +1647,13 @@ func _matches_card_filter(filter: String) -> Array[CardData]:
 				match key:
 					"", "Card":
 						pass
+
+					"Other":
+						if not source_card:
+							push_error("_matches_card_filter: Other requires a source card")
+							cards = []
+						else:
+							cards = cards.filter(func(c): return c != source_card)
 					
 					"Creature":
 						cards = cards.filter(func(c): return c.hasType(CardData.CardType.CREATURE))
@@ -1487,7 +1841,7 @@ func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[
 		
 		# null = player cancelled; [] = confirmed with no selection (valid for optional)
 		if selected == null or (not is_optional and selected.is_empty()):
-			return null  # propagate cancellation
+			return []  # propagate cancellation
 		
 		if selected != null:
 			all_targets.append_array(selected)
@@ -1510,7 +1864,7 @@ func _resolve_spell_target_pool(valid_targets_str: String) -> Array[CardData]:
 		"Graveyard.Player", "Graveyard.Opponent",
 		"Hand.Player", "Hand.Opponent",
 		"Deck.Player", "Deck.Opponent",
-		"Battlefield.Player", "Battlefield.Opponent",
+		"Battlefield.Player",
 	]
 	
 	var matched_zone = false
@@ -1538,7 +1892,7 @@ func _resolve_spell_target_pool(valid_targets_str: String) -> Array[CardData]:
 			result.append(card)
 	return result
 
-func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionManager.CardPlaySelections, pay_cost: bool = true):
+func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionManager.CardPlaySelections, pay_cost: bool = true, destination_zone: GameZone.e = GameZone.e.UNKNOWN):
 	"""Execute card play with all selections already collected"""
 	# Validate that the card data is valid
 	if not card_data:
@@ -1548,7 +1902,7 @@ func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionM
 	# Skip payment if pay_cost is false (e.g., casting from deck via effect)
 	if not pay_cost:
 		print("💫 Skipping payment for card (cast via effect)")
-		await _executeCardPlay(card_data, [])
+		await _executeCardPlay(card_data, [], destination_zone)
 		return
 	
 	# Pay costs first - selection_data stores CardData
@@ -1569,8 +1923,8 @@ func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionM
 			return
 		
 		# Verify we can afford the Replace cost
-		var replace_cost = CardPaymentManagerAL.calculateReplaceCost(card_data, replace_target_data)
-		if not game_data.has_gold(replace_cost, card_data.playerControlled):
+		var replace_cost = CardPaymentManagerAL.calculateActualCost(card_data, [replace_target_data], destination_zone)
+		if not game_data.has_gold(replace_cost, card_data):
 			print("❌ Cannot afford Replace cost: ", replace_cost)
 			return
 	
@@ -1580,13 +1934,13 @@ func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionM
 		selected_cards_data.append(selection_data.replace_target)
 	
 	# Calculate payment requirements using CardPaymentManager
-	var payment_info = CardPaymentManagerAL.tryPayCard(card_data, selected_cards_data)
+	var payment_info = CardPaymentManagerAL.tryPayCard(card_data, selected_cards_data, destination_zone)
 	if not payment_info.success:
 		print("❌ Failed to calculate payment for card")
 		return
 	
 	# Execute payment: spend gold
-	if not game_data.spend_gold(payment_info.gold_cost, card_data.playerControlled):
+	if not game_data.spend_gold(payment_info.gold_cost, card_data):
 		print("❌ Failed to spend gold")
 		return
 	
@@ -1604,7 +1958,7 @@ func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: SelectionM
 		else:
 			print("⚠️ Skipping invalid spell target")
 	
-	await _executeCardPlay(card_data, valid_spell_targets)
+	await _executeCardPlay(card_data, valid_spell_targets, destination_zone)
 
 func _startAdditionalCostSelection(card_data: CardData, additional_costs: Array[Dictionary], preselected_cards: Array[CardData] = []) -> Array[CardData]:
 	"""Start the selection process for paying additional costs and return selected cards"""
@@ -1840,6 +2194,8 @@ func emit_game_event(event_type: TriggeredAbility.GameEventType, card_data):
 			card_recycled.emit(card_data)
 		TriggeredAbility.GameEventType.END_OF_COMBAT:
 			end_of_combat.emit(null, card_data)
+		TriggeredAbility.GameEventType.BEFORE_STRIKE:
+			before_strike.emit(null, card_data)
 	
 	# After emitting the event, resolve any resolvables that were added to the queue
 	await resolve_queue()
