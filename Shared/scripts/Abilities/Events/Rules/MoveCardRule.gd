@@ -61,7 +61,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		application_succeeded = false
 		return []
 	var deck_to_hand: bool = GameZone.is_deck_zone(origin) and GameZone.is_hand_zone(destination)
-	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1), deck_to_hand):
+	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1), deck_to_hand, event.parameters.get("AllowedCombatColumns"), event.eventOwner):
 		applied_data = {"origin_zone": origin, "destination_zone": destination, "target": card}
 		if deck_to_hand:
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
@@ -79,4 +79,6 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			})
 		return [card]
 	application_succeeded = false
+	if ResolutionContext.from_parameters(event.parameters).is_cancelled() or game_context.is_gameplay_cancelled():
+		failure_status = OperationResult.Status.CANCELLED
 	return []

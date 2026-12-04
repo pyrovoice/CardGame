@@ -9,6 +9,10 @@ class_name Card
 @onready var collision_shape_3d: CollisionShape3D = $CollisionShape3D
 @onready var highlight_mesh: MeshInstance3D = $CardRepresentation/outline
 @onready var animator: CardAnimator = $CardAnimator
+@onready var cost_badge: MeshInstance3D = $CardRepresentation/CostBadge
+@onready var cost_value: Label3D = $CardRepresentation/CostBadge/Value
+@onready var might_badge: MeshInstance3D = $CardRepresentation/MightBadge
+@onready var might_value: Label3D = $CardRepresentation/MightBadge/Value
 
 # Card size state
 var is_small: bool = false
@@ -34,8 +38,9 @@ func _ready():
 		material.albedo_texture = sub_viewport.get_texture()
 		# Apply the unique material to this card
 		card_representation.set_surface_override_material(0, material)
-	
-		
+	card_representation.mesh.changed.connect(_update_badge_positions)
+	sub_viewport.size_changed.connect(_update_badge_positions)
+	card_2d.card_art.resized.connect(_update_badge_positions)
 
 func setData(_cardData: CardData) -> void:
 	if !_cardData:
@@ -45,6 +50,7 @@ func setData(_cardData: CardData) -> void:
 	objectID = getNextID()
 	# Connect to CardData signal to update display when data changes
 	cardData.dirty_data.connect(_on_card_data_changed)
+	cardData.command_state_changed.connect(_on_card_data_changed)
 
 	if is_node_ready():
 		# Already ready, apply immediately
@@ -64,6 +70,9 @@ func updateDisplay():
 	
 	# Update the 2D card display with current data
 	if card_2d:
+		card_2d.hide_cost = true
+		card_2d.hide_power = is_small or cardData.hasType(CardData.CardType.CREATURE)
+		card_2d.compact_art = is_small
 		card_2d.update_display()
 	
 	# Show/hide face-up vs face-down state
@@ -73,6 +82,31 @@ func updateDisplay():
 		card_cover.show()
 	else:
 		card_2d.show()
+	_update_badges()
+
+func _update_badges() -> void:
+	var face_up: bool = not cardData.is_facedown
+	var in_hand: bool = GameZone.is_hand_zone(cardData.current_zone)
+	var in_play: bool = GameZone.is_in_play(cardData.current_zone)
+	cost_badge.visible = face_up and in_hand
+	cost_value.text = str(cardData.goldCost)
+	might_badge.visible = face_up and cardData.hasType(CardData.CardType.CREATURE) and (in_play or (in_hand and not is_small))
+	might_value.text = "%d / %d" % [cardData.power, maxi(0, cardData.power - cardData.damage)] if in_play else str(cardData.power)
+	var badge_mesh: PlaneMesh = might_badge.mesh as PlaneMesh
+	badge_mesh.size.x = maxf(0.32 if in_play else 0.16, might_value.text.length() * 0.055)
+	_update_badge_positions()
+
+func _update_badge_positions() -> void:
+	if not is_node_ready():
+		return
+	var card_size: Vector2 = (card_representation.mesh as PlaneMesh).size
+	cost_badge.position = Vector3(-card_size.x / 2.0 + 0.025, 0.02, -card_size.y / 2.0 - 0.035)
+	var badge_size: Vector2 = (might_badge.mesh as PlaneMesh).size
+	var corner: Vector2 = card_size / 2.0
+	if not is_small and cardData and GameZone.is_hand_zone(cardData.current_zone):
+		var art_corner: Vector2 = card_2d.card_art.get_global_rect().end
+		corner = (art_corner / Vector2(sub_viewport.size) - Vector2(0.5, 0.5)) * card_size
+	might_badge.position = Vector3(corner.x - badge_size.x / 2.0 - 0.01, 0.02, corner.y - badge_size.y / 2.0 - 0.01)
 
 func describe() -> String:
 	return objectID + cardData.describe()
@@ -107,8 +141,8 @@ func highlight(_enabled: bool):
 
 func _on_card_data_changed():
 	"""Called when CardData types or subtypes change"""
-	if card_2d:
-		card_2d.update_display()
+	if is_node_ready():
+		updateDisplay()
 
 
 

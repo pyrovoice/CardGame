@@ -54,8 +54,11 @@ var isTapped: bool = false  # Track if the card is currently tapped
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
 var isToken = false
 var zone_revision: int = 0
+var last_battlefield_location: int = -1
 var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 	set(value):
+		if GameZone.is_in_play(value):
+			last_battlefield_location = GameZone.location_index_of(value)
 		if current_zone != value:
 			zone_revision += 1
 		current_zone = value
@@ -434,9 +437,12 @@ func get_temporary_effects_by_duration(duration: TemporaryEffect.Duration) -> Ar
 			matching_effects.append(effect)
 	return matching_effects
 
-func clear_temporary_effect(effect: TemporaryEffect):
+func clear_temporary_effect(effect: TemporaryEffect) -> void:
 	"""Remove a specific temporary effect from this card"""
+	var power_before: int = self.power
 	temporary_effects.erase(effect)
+	var lost_bonus_health: int = maxi(0, power_before - int(self.power))
+	damage = maxi(0, damage - lost_bonus_health)
 
 ## Ability management methods
 

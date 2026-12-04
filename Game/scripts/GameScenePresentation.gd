@@ -2,6 +2,8 @@ extends MatchPresentation
 class_name GameScenePresentation
 
 var _game_ref: WeakRef
+var _movement_batch_depth: int = 0
+var _pending_movements: Dictionary[CardData, CardAnimator.Playback] = {}
 var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
@@ -10,10 +12,24 @@ func _init(game: Game) -> void:
 	_game_ref = weakref(game)
 
 func choose_card(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int:
+	await _flush_movements()
+	if not session.is_open:
+		return -1
 	return await _game.prompts.present_choice(session, items, dismissible)
 
 func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+	await _flush_movements()
+	if not session.is_open:
+		return null
 	return await _game.prompts.present_selection(session, request)
+
+func choose_combat_column(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:
+	await _flush_movements()
+	if not session.is_open:
+		return -1
+	if _game.game_view.headless:
+		return columns.back()
+	return await _game.prompts.present_combat_placement(session, card, zone, columns)
 
 func queue_resolved_event(record: Dictionary) -> void:
 	var record_data: Dictionary = record.get("data", {}).duplicate()
@@ -40,10 +56,47 @@ func destroy_card(card: CardData) -> void:
 	_game.game_view.destroy_card_view(card)
 
 func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
+	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
+	if _movement_batch_depth > 0 and GameZone.is_in_play(origin) and GameZone.is_in_play(destination):
+		# A second move of the same card must not replace its unfinished first move.
+		if _pending_movements.has(card):
+			await _pending_movements[card].wait()
+		if cancellation.is_cancelled():
+			return
+		var completion := CardAnimator.Playback.new()
+		_pending_movements[card] = completion
+		_play_batched_move(card, origin, destination, index, completion)
+	else:
+		await _flush_movements()
+		if not cancellation.is_cancelled():
+			await _animate_move(card, origin, destination, index)
+
+func begin_movement_batch() -> void:
+	_movement_batch_depth += 1
+
+func finish_movement_batch() -> void:
+	if _movement_batch_depth == 0:
+		push_error("Movement batch finished without a matching begin")
+		return
+	_movement_batch_depth -= 1
+	await _flush_movements()
+
+func _flush_movements() -> void:
+	var pending: Dictionary[CardData, CardAnimator.Playback] = _pending_movements.duplicate()
+	for card: CardData in pending:
+		await pending[card].wait()
+		if _pending_movements.get(card) == pending[card]:
+			_pending_movements.erase(card)
+
+func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int, completion: CardAnimator.Playback) -> void:
+	await _animate_move(card, origin, destination, index)
+	completion.finish(CardAnimator.Playback.Status.COMPLETED)
+
+func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
 	if (origin == GameZone.e.DECK_PLAYER and destination == GameZone.e.HAND_PLAYER) or \
 			(origin == GameZone.e.DECK_COMMANDER and destination == GameZone.e.HAND_COMMANDER):
 		await _game.game_view.animate_deck_to_hand(card, destination)
-	elif GameZone.is_combat_zone(destination) and not GameZone.is_combat_zone(origin):
+	elif GameZone.is_combat_zone(destination):
 		await _game.game_view.animate_card_to_combat(card, destination, index)
 	elif GameZone.is_battlefield_zone(destination):
 		await _game.game_view.animate_card_to_battlefield(card, destination)

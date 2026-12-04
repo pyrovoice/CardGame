@@ -6,9 +6,12 @@ class_name MoveCardEffect
 func _move_card_event(card: CardData, parameters: Dictionary, source: CardData, game_context: MatchRuntime, from_zone: GameZone.e = GameZone.e.UNKNOWN):
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["Targets"] = [card]
-	event_params["DestinationZone"] = dest_zone
-	event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
-	event_params["OwnerDestinationZone"] = dest_zone
+	if parameters.has("DestinationZone"):
+		event_params["DestinationZone"] = parameters["DestinationZone"]
+	else:
+		event_params["DestinationZone"] = dest_zone
+		event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
+		event_params["OwnerDestinationZone"] = dest_zone
 	event_params["OriginZone"] = game_context.game_data.get_card_zone(card) if from_zone == GameZone.e.UNKNOWN else from_zone
 	event_params["Cause"] = parameters.get("Cause", "Search" if GameZone.is_deck_zone(event_params["OriginZone"]) and choice_type == "Player" else "Move")
 	event_params["dying_card"] = card

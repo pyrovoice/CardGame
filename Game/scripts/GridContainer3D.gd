@@ -6,6 +6,8 @@ class_name GridContainer3D
 @export var spacing := 0.6
 
 signal layout_changed(exiting_node: Node)
+var combat_column_provider: Callable
+var position_provider: Callable
 
 func _ready() -> void:
 	child_exiting_tree.connect(func(node: Node) -> void: layout_changed.emit(node))
@@ -20,8 +22,15 @@ func get_card_positions(exiting_node: Node = null) -> Dictionary[Card, Vector3]:
 		var width := 1
 		if card.cardData:
 			width = card.cardData.get_combat_size()
-		var x = (slot_cursor + (width - 1) / 2.0) * spacing
-		var z = (slot_cursor / grid_size_x) * spacing
+		var column: int = combat_column_provider.call(card.cardData) if combat_column_provider.is_valid() else -1
+		if column < 0:
+			column = slot_cursor
+		var x = (column + (width - 1) / 2.0) * spacing
+		var z = (column / grid_size_x) * spacing
 		positions[card] = Vector3(x, 0.1, z)
-		slot_cursor += width
+		if position_provider.is_valid():
+			var override_position: Vector3 = position_provider.call(card.cardData)
+			if override_position != Vector3.INF:
+				positions[card] = override_position
+		slot_cursor = maxi(slot_cursor, column + width)
 	return positions

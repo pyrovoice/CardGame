@@ -30,6 +30,73 @@ var lieutenant_datas: Array[LieutenantData] = []
 # === CARD TRACKING (Data Model) ===
 # Unified zone tracking - all zones use the same pattern (PRIVATE: use get_cards_in_zone())
 var _cards_by_zone: Dictionary = {}  # GameZone.e -> Array[CardData]
+var _combat_columns: Dictionary[CardData, int] = {}
+var _locked_combat_zones: Array[GameZone.e] = []
+signal combat_positions_changed(zone: GameZone.e)
+
+func lock_combat_positions(index: int) -> void:
+	for player_side: bool in [true, false]:
+		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
+		if zone in _locked_combat_zones:
+			continue
+		var column: int = 0
+		for card: CardData in get_cards_in_zone(zone):
+			_combat_columns[card] = column
+			column += card.get_combat_size()
+		_locked_combat_zones.append(zone)
+
+func unlock_combat_positions(index: int) -> void:
+	for player_side: bool in [true, false]:
+		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
+		for card: CardData in get_cards_in_zone(zone):
+			_combat_columns.erase(card)
+		_locked_combat_zones.erase(zone)
+		combat_positions_changed.emit(zone)
+
+func get_combat_column(card: CardData) -> int:
+	return _combat_columns.get(card, -1)
+
+func is_combat_position_locked(zone: GameZone.e) -> bool:
+	return zone in _locked_combat_zones
+
+func get_available_combat_columns(card: CardData, zone: GameZone.e) -> Array[int]:
+	var result: Array[int] = []
+	if not is_combat_position_locked(zone):
+		return result
+	var end: int = 0
+	var occupants: Array[CardData] = get_cards_in_zone(zone)
+	for other: CardData in occupants:
+		if other != card:
+			end = maxi(end, _combat_columns[other] + other.get_combat_size())
+	var width: int = card.get_combat_size()
+	for column: int in range(end + 1):
+		var available: bool = true
+		for other: CardData in occupants:
+			if other == card:
+				continue
+			var start: int = _combat_columns[other]
+			if column < start + other.get_combat_size() and start < column + width:
+				available = false
+				break
+		if available:
+			result.append(column)
+	return result
+
+func exchange_combat_columns(first: CardData, second: CardData) -> void:
+	if not _combat_columns.has(first) or not _combat_columns.has(second):
+		return
+	var left: CardData = first if _combat_columns[first] < _combat_columns[second] else second
+	var right: CardData = second if left == first else first
+	var left_column: int = _combat_columns[left]
+	var right_column: int = _combat_columns[right]
+	var width_difference: int = right.get_combat_size() - left.get_combat_size()
+	# Swapping differently sized spans moves the intervening spans, preserving gaps.
+	for card: CardData in get_cards_in_zone(first.current_zone):
+		if card != left and card != right and _combat_columns[card] > left_column and _combat_columns[card] < right_column:
+			_combat_columns[card] += width_difference
+	_combat_columns[right] = left_column
+	_combat_columns[left] = right_column + width_difference
+	combat_positions_changed.emit(first.current_zone)
 
 func _init():
 	# Initialize SignalInt values
@@ -153,7 +220,10 @@ func reset_game():
 
 func reset_combat_resolution_flags():
 	"""Reset all combat resolution flags at start of turn"""
-	for c in combatLocationDatas:
+	for index: int in range(combatLocationDatas.size()):
+		unlock_combat_positions(index)
+		var c: CombatLocationData = combatLocationDatas[index]
+		c.isCombatStarted = false
 		c.isCombatResolved.setValue(false)
 
 func get_lieutenant_data(zone: GameZone.e) -> LieutenantData:
@@ -251,6 +321,11 @@ func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1) ->
 		return -1
 	
 	# Insert at specified index or append to end
+	if zone in _locked_combat_zones:
+		var column: int = 0
+		for existing: CardData in get_cards_in_zone(zone):
+			column = maxi(column, _combat_columns[existing] + existing.get_combat_size())
+		_combat_columns[card_data] = column
 	card_data.current_zone = zone
 	if index >= 0 and index < _cards_by_zone[zone].size():
 		_cards_by_zone[zone].insert(index, card_data)
@@ -271,15 +346,22 @@ func remove_card_from_zone(card_data: CardData) -> bool:
 	# Remove from zone array
 	if _cards_by_zone.has(zone):
 		_cards_by_zone[zone].erase(card_data)
+	_combat_columns.erase(card_data)
 	
 	# Clear card's zone tracking
 	card_data.current_zone = GameZone.e.UNKNOWN
 	return true
 
 ## Move a card from one zone to another
-func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1) -> int:
+func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1) -> int:
+	if combat_column >= 0 and combat_column not in get_available_combat_columns(card_data, to_zone):
+		push_warning("GameData.move_card: selected combat column is no longer available")
+		return -1
 	if remove_card_from_zone(card_data):
-		return add_card_to_zone(card_data, to_zone, index)
+		var result: int = add_card_to_zone(card_data, to_zone, index)
+		if result >= 0 and combat_column >= 0:
+			_combat_columns[card_data] = combat_column
+		return result
 	return -1
 
 ## Completely destroy a card - remove from all tracking

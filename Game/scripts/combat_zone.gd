@@ -3,6 +3,7 @@ extends Node3D
 class_name CombatZone
 
 signal card_placement_requested(card: Card, grid: GridContainer3D)
+signal grid_transforms_changed
 
 @onready var opponent_total_strength: Label3D = $OpponentTotalStrength
 @onready var ally_total_strength: Label3D = $AllyTotalStrength
@@ -98,10 +99,17 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 	if collision_shape.shape is BoxShape3D:
 		_resize_tween.tween_property(collision_shape.shape, "size:x", target_collision_width, duration)
 
+	var current_scale: float = opponent_side.scale.x / _base_grid_transforms[opponent_side].basis.get_scale().x
+	_resize_tween.tween_method(_set_grid_scale, current_scale, scale_x, duration)
+
+func _set_grid_scale(value: float) -> void:
 	for grid: Node3D in _base_grid_transforms:
 		var base_transform: Transform3D = _base_grid_transforms[grid]
-		_resize_tween.tween_property(grid, "position:x", base_transform.origin.x * scale_x, duration)
-		_resize_tween.tween_property(grid, "scale", base_transform.basis.get_scale() * scale_x, duration)
+		grid.position.x = base_transform.origin.x * value
+		grid.scale = base_transform.basis.get_scale() * value
+	# Projected Camp positions depend on both grids, so update them only after
+	# every grid has its new transform, within the same resize tween step.
+	grid_transforms_changed.emit()
 
 func get_compact_width() -> float:
 	"""Floor width this zone shrinks to when compact - i.e. the width of one third of the screen."""

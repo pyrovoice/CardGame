@@ -689,6 +689,8 @@ func submit_player_end_turn() -> PlayerCommand:
 	return submit_player_action(command)
 
 func _on_left_click(objectUnderMouse):
+	if interactions.current() and interactions.current().kind == InteractionCoordinator.Kind.PLACEMENT:
+		return
 	if selection_manager.is_selecting():
 		if objectUnderMouse is Card:
 			selection_manager.handle_card_click(objectUnderMouse)

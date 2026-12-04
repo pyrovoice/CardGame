@@ -76,15 +76,17 @@ func _resolve_zone(zone: GameZone.e) -> void:
 	await _rest_camped_creatures(GameZone.location_index_of(player_zone))
 	if _game.is_gameplay_cancelled():
 		return
-	for card: CardData in _game.game_data.get_cards_in_zone(player_zone).duplicate():
-		await _game.execute_move_card(card, GameZone.camp_zone_for_combat(player_zone))
-		if _game.is_gameplay_cancelled():
-			return
-	for card: CardData in _game.game_data.get_cards_in_zone(opponent_zone).duplicate():
-		await _game.execute_move_card(card, GameZone.camp_zone_for_combat(opponent_zone))
-		if _game.is_gameplay_cancelled():
-			return
+	_game.presentation.begin_movement_batch()
+	for frontline: GameZone.e in [player_zone, opponent_zone]:
+		for card: CardData in _game.game_data.get_cards_in_zone(frontline).duplicate():
+			if _game.is_gameplay_cancelled():
+				break
+			await _game.execute_move_card(card, GameZone.camp_zone_for_combat(frontline))
+	await _game.presentation.finish_movement_batch()
+	if _game.is_gameplay_cancelled():
+		return
 	_game.game_data.get_combat_location(GameZone.location_index_of(player_zone)).isCombatStarted = false
+	_game.game_data.unlock_combat_positions(GameZone.location_index_of(player_zone))
 
 func _rest_camped_creatures(index: int) -> void:
 	if index < 0:
@@ -98,17 +100,23 @@ func _rest_camped_creatures(index: int) -> void:
 		var effect: Effect = RestGameEffectScript.new()
 		await effect.resolve({"Targets": creatures}, null, _game)
 
-static func _assign_columns(cards: Array[CardData]) -> Array[Dictionary]:
+func _assign_columns(cards: Array[CardData]) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var cursor: int = 0
 	for card: CardData in cards:
 		var width: int = card.get_combat_size()
-		result.append({"card": card, "start": cursor, "end": cursor + width})
-		cursor += width
+		var column: int = _game.game_data.get_combat_column(card)
+		if column < 0:
+			column = cursor
+		result.append({"card": card, "start": column, "end": column + width})
+		cursor = maxi(cursor, column + width)
 	return result
 
 static func _entries_end(entries: Array[Dictionary]) -> int:
-	return entries[-1]["end"] if not entries.is_empty() else 0
+	var end: int = 0
+	for entry: Dictionary in entries:
+		end = maxi(end, entry["end"])
+	return end
 
 static func _entry_at_column(entries: Array[Dictionary], column: int) -> Dictionary:
 	for entry: Dictionary in entries:

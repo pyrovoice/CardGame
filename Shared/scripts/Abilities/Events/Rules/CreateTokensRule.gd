@@ -15,6 +15,12 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var destination: GameZone.e = event.parameters.get("DestinationZone", GameZone.e.UNKNOWN)
 	if event.parameters.has("OwnerRelativeDestination") and destination == event.parameters.get("OwnerDestinationZone", destination):
 		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], event.eventOwner == Owner.PLAYER)
+		var creator_location: int = event.parameters.get("CreatorLocationIndex", -1)
+		if creator_location >= 0:
+			destination = GameZone.camp_zone_for(creator_location, event.eventOwner == Owner.PLAYER)
+	elif destination == GameZone.e.UNKNOWN:
+		var creator_location: int = event.source.last_battlefield_location if event.source else -1
+		destination = GameZone.camp_zone_for(maxi(0, creator_location), event.eventOwner == Owner.PLAYER)
 	var count: int = resolve_numeric(event.parameters.get("tokens_to_create", 1))
 	var created: Array[CardData] = []
 	for index in range(count):

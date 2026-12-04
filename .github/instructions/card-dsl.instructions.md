@@ -64,7 +64,7 @@ Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Exec
 | `CardPlayed` | A card is played from hand |
 | `StartAttack` | A card attacks (moves into a combat zone) |
 | `ChangedZone` | Any zone change (use `Origin$`/`Destination$` to filter) |
-| `Phase` | Turn phase boundary - requires `Phase$ BeginningOfTurn` or `Phase$ EndOfTurn` |
+| `Phase` | Phase boundary - requires `Phase$ BeginningOfTurn`, `Phase$ EndOfTurn`, or `Phase$ EndOfCombat` |
 | `Strikes` | The card deals a combat strike |
 | `CardDies` | A card moves from battlefield to graveyard |
 | `WouldFight` | Before strikes at a location |
@@ -78,9 +78,12 @@ Common trigger conditions (all optional):
 - `Origin$` / `Destination$` - zone filter strings (`Battlefield`, `Hand`, `Graveyard`, `Deck`, `Combat`) for zone-change triggers.
 - `TriggerZones$` - which zones the ability is "live" in (defaults to `Battlefield`, i.e. battlefield + combat zones).
   A channeled card's own `CardChanneled` trigger checks its hand of origin.
-- `Phase$` - `BeginningOfTurn` or `EndOfTurn` (only for `Mode$ Phase`).
+- `Phase$` - `BeginningOfTurn`, `EndOfTurn`, or `EndOfCombat` (only for `Mode$ Phase`).
 - `Condition$` - an extra boolean check, evaluated by `AbilityManager.evaluateCondition()`. Format: `Self.<Property>+<Timing>`, e.g.:
   - `Self.Attacked+ThisTurn`
+  - `Self.Fought+ThisCombat` (at `Phase$ EndOfCombat`: this creature was in either
+    frontline when that location's combat resolution began; still counts after
+    returning to Camp, even without an opposing creature or damage dealt)
   - `Self.IsType+Relic` (or `Creature`/`Spell`/`Legendary`/`Token`)
   - `Self.HasCountdown+Active` (true while `Countdown > 0` - used internally by the universal Countdown trigger; `Timing` is unused filler, kept only for format consistency)
   - `Self.AloneAtLocation+Now`
@@ -94,6 +97,10 @@ Common trigger conditions (all optional):
 - `Event$` must be a valid `EffectType` string (e.g. `Death`) - this is the event being intercepted, not a `Mode$` value.
 - `Channel` intercepts channeling from hand; `RecycleCard` intercepts each graveyard card recycled by a `Recycle` effect. Neither is a `MoveCard` event.
 - `CreateToken` events use an in-place parameter modifier (`ReplaceTokenEffect`); every other event is a full substitution - the original event is cancelled and the `ReplaceWith$` SVar chain runs instead (`ReplaceEventEffect`).
+- `CreateToken` without `Destination$` creates tokens in their owner's Camp at
+  the creator's battlefield (its last battlefield for death triggers, or the
+  battlefield where a spell was cast). Sources with no battlefield use the
+  leftmost location. Explicit destinations override this default.
 - `ActiveZones$` restricts when the replacement is live (default `Any`).
 - `ValidCard$` / `ValidToken$` further restrict what the replacement applies to.
 

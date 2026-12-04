@@ -7,6 +7,11 @@ var _game: MatchRuntime:
 		return _game_ref.get_ref() as MatchRuntime
 
 var _resolver: CombatResolver
+var _ending_participants: Array[CardData] = []
+var _ending_zone: GameZone.e = GameZone.e.UNKNOWN
+
+func did_fight(card: CardData) -> bool:
+	return _ending_zone != GameZone.e.UNKNOWN and card in _ending_participants
 
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
@@ -44,12 +49,15 @@ func _start_zone(zone: GameZone.e) -> void:
 	if location.isCombatStarted:
 		return
 	location.isCombatStarted = true
+	_game.game_data.lock_combat_positions(index)
 	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
 	var combat: GameZone.e = GameZone.combat_zone_for(index, false)
+	_game.presentation.begin_movement_batch()
 	for card: CardData in _game.game_data.get_cards_in_zone(camp).duplicate():
 		if _game.is_gameplay_cancelled():
-			return
+			break
 		await _game.execute_move_card(card, combat)
+	await _game.presentation.finish_movement_batch()
 
 func resolve_zone(zone: GameZone.e) -> void:
 	if _game.is_gameplay_cancelled():
@@ -60,6 +68,12 @@ func resolve_zone(zone: GameZone.e) -> void:
 	var location: CombatLocationData = _game.game_data.get_combat_location(GameZone.location_index_of(player_zone))
 	if location.isCombatResolved.value:
 		return
+	var participants: Array[CardData] = []
+	var index: int = GameZone.location_index_of(player_zone)
+	for player_side: bool in [true, false]:
+		for card: CardData in _game.game_data.get_cards_in_zone(GameZone.combat_zone_for(index, player_side)):
+			if card.hasType(CardData.CardType.CREATURE):
+				participants.append(card)
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
 	await resolve_encounter(zone)
 	if _game.is_gameplay_cancelled():
@@ -67,7 +81,13 @@ func resolve_zone(zone: GameZone.e) -> void:
 		return
 	location.isCombatResolved.value = true
 	if not _game.is_gameplay_cancelled():
+		var previous_participants: Array[CardData] = _ending_participants
+		var previous_zone: GameZone.e = _ending_zone
+		_ending_participants = participants
+		_ending_zone = player_zone
 		await _game.emit_game_event(TriggeredAbility.GameEventType.END_OF_COMBAT, zone)
+		_ending_participants = previous_participants
+		_ending_zone = previous_zone
 	_game.playerControlLock.removeLock(lock)
 
 ## Raw combat mechanics, without location completion or END_OF_COMBAT.
@@ -97,5 +117,6 @@ func exchange_positions(first: CardData, second: CardData) -> bool:
 	var cards: Array[CardData] = _game.game_data.get_cards_in_zone(first_zone)
 	cards[first_index] = second
 	cards[second_index] = first
+	_game.game_data.exchange_combat_columns(first, second)
 	_game.presentation.exchange_positions(first, second, first_index, second_index)
 	return true

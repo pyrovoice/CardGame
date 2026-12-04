@@ -215,7 +215,8 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 		if cardData_zone not in trigger_zones:
 			return false
 		# For END_OF_COMBAT, also require the owner is in the specific zone that ended combat
-		if game_event_trigger == GameEventType.END_OF_COMBAT and from_zone != null:
+		if game_event_trigger == GameEventType.END_OF_COMBAT and from_zone != null \
+				and trigger_conditions.get(TriggerCondition.CONDITION, "") != "Self.Fought+ThisCombat":
 			if cardData_zone != from_zone:
 				return false
 

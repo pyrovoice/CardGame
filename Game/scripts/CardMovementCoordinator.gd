@@ -29,8 +29,34 @@ func resolve_move(card: CardData, destination: GameZone.e, origin: GameZone.e = 
 	await _game.event_resolver.resolve(event, _game, context.lineage if context else [])
 	return event.result
 
-func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1, defer_draw_view: bool = false) -> bool:
-	if _game.game_data.move_card(card, destination, index) < 0:
+func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1, defer_draw_view: bool = false, allowed_columns: Variant = null, placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED) -> bool:
+	var combat_column: int = -1
+	if _game.game_data.is_combat_position_locked(destination):
+		var columns: Array[int] = _game.game_data.get_available_combat_columns(card, destination)
+		if allowed_columns != null:
+			if not allowed_columns is Array:
+				push_error("Movement AllowedCombatColumns must be an array of column integers")
+				return false
+			for column: Variant in allowed_columns:
+				if not column is int:
+					push_error("Movement AllowedCombatColumns must contain only integers")
+					return false
+			columns = columns.filter(func(column: int) -> bool: return column in allowed_columns)
+		if columns.is_empty():
+			push_warning("Movement has no legal combat placement")
+			return false
+		var revision: int = card.zone_revision
+		var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
+		var player_chooses: bool = card.playerControlled if placement_owner == GameEventScript.Owner.UNASSIGNED else placement_owner == GameEventScript.Owner.PLAYER
+		var selected: Variant = await _game.choose_combat_column(card, destination, columns, player_chooses)
+		if cancellation.is_cancelled() or selected == null or selected == -1:
+			return false
+		if not selected is int or selected not in columns or revision != card.zone_revision \
+				or selected not in _game.game_data.get_available_combat_columns(card, destination):
+			push_warning("Movement combat placement became invalid while choosing")
+			return false
+		combat_column = selected
+	if _game.game_data.move_card(card, destination, index, combat_column) < 0:
 		push_error("apply_card_movement: could not move " + card.cardName)
 		return false
 	if GameZone.is_in_play(origin) and not GameZone.is_in_play(destination):

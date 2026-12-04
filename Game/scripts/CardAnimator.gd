@@ -199,7 +199,21 @@ func lift_and_scale() -> Playback:
 			return animation
 		var world_target: Vector3 = card.to_global(target_pos)
 		var screen_target: Vector2 = camera.unproject_position(world_target) - Vector2(0, 100)
-		target_pos = card.to_local(camera.project_position(screen_target, -camera.to_local(world_target).z))
+		var depth: float = -camera.to_local(world_target).z
+		world_target = camera.project_position(screen_target, depth)
+		if GameZone.is_hand_zone(card.cardData.current_zone):
+			var bounds := Rect2(camera.unproject_position(world_target), Vector2.ZERO)
+			for x: float in [-CARD_MESH_SIZE_BIG.x / 2.0 - 0.08, CARD_MESH_SIZE_BIG.x / 2.0]:
+				for z: float in [-CARD_MESH_SIZE_BIG.y / 2.0 - 0.12, CARD_MESH_SIZE_BIG.y / 2.0]:
+					bounds = bounds.expand(camera.unproject_position(world_target + card.card_representation.global_basis * Vector3(x, 0, z)))
+			var screen: Rect2 = get_viewport().get_visible_rect().grow(-12.0)
+			var hand_top: float = camera.unproject_position(card.to_global(Vector3(0, 0, -CARD_MESH_SIZE_SMALL.y / 2.0))).y
+			screen.end.y = minf(screen.end.y, hand_top - 12.0)
+			var correction := Vector2(
+				maxf(screen.position.x - bounds.position.x, 0) - maxf(bounds.end.x - screen.end.x, 0),
+				maxf(screen.position.y - bounds.position.y, 0) - maxf(bounds.end.y - screen.end.y, 0))
+			world_target = camera.project_position(screen_target + correction, depth)
+		target_pos = card.to_local(world_target)
 		tween.tween_property(card.card_representation, "position", target_pos, 0.1)
 		if card.is_small:
 			make_big()
@@ -243,9 +257,9 @@ func _perform_flip_animation():
 # To swap states, update the BIG constants (SMALL is always the baseline).
 const CARD_MESH_SIZE_SMALL        := Vector2(0.55, 0.55)
 const CARD_MESH_SIZE_BIG          := Vector2(0.825, 1.335)  # 0.55*1.5, 0.89*1.5
-const CARD_VIEWPORT_SIZE_SMALL    := Vector2i(150, 150)
+const CARD_VIEWPORT_SIZE_SMALL    := Vector2i(198, 198)
 const CARD_VIEWPORT_SIZE_BIG      := Vector2i(198, 267)
-const CARD_2D_POS_SMALL           := Vector2(-25, 0)
+const CARD_2D_POS_SMALL           := Vector2(0, 0)
 const CARD_2D_POS_BIG             := Vector2(0, 0)
 const CARD_COLLISION_SIZE_SMALL   := Vector3(0.54, 0.01, 0.6)  # Matches BoxShape3D_card in Card.tscn
 const CARD_COLLISION_SIZE_BIG     := Vector3(0.54, 0.01, 0.915)
@@ -266,6 +280,7 @@ func make_small() -> Tween:
 	if card.is_small:
 		return null
 	card.is_small = true
+	card.updateDisplay()
 	card.highlight_mesh.scale = CARD_HIGHLIGHT_SCALE_SMALL
 	var t = _setup_size_tween()
 	t.tween_property(card.card_representation.mesh, "size", CARD_MESH_SIZE_SMALL, makeSmallTime)
@@ -278,6 +293,7 @@ func make_big() -> Tween:
 	if not card.is_small:
 		return null
 	card.is_small = false
+	card.updateDisplay()
 	var t = _setup_size_tween()
 	t.tween_property(card.card_representation.mesh, "size", CARD_MESH_SIZE_BIG, makeBigTime)
 	t.tween_property(card.sub_viewport, "size", CARD_VIEWPORT_SIZE_BIG, makeBigTime)

@@ -5,13 +5,18 @@ class_name Card2D
 @onready var card_art: TextureRect = $Background/CardArt
 @onready var type_label: Label = $Background/TypeLabel
 @onready var text_label: RichTextLabel = $Background/TextLabel
+@onready var cost_background: TextureRect = $Background/costBackground
 @onready var cost_label: Label = $Background/costBackground/CostLabel
 @onready var power_background: Control = $Background/PowerBackground
 @onready var power_label: Label = $Background/PowerBackground/PowerLabel
 @onready var name_label: AutoSizeLabel = $Background/ColorRect/NameLabel
+@onready var _full_art_bottom: float = card_art.offset_bottom
 
 var cardData: CardData
 var scroll_tween: Tween  # For animated text scrolling
+var hide_cost: bool = false
+var hide_power: bool = false
+var compact_art: bool = false
 
 # Base modulate controlled externally (HighlightManager for 3D cards,
 # or set_selectable/set_selected for 2D-only containers).
@@ -47,10 +52,15 @@ func update_display():
 		return
 		
 	name_label.text = cardData.cardName
+	cost_background.visible = not hide_cost
 	cost_label.text = str(cardData.goldCost)
 	type_label.text = cardData.getFullTypeString()
+	type_label.visible = not compact_art
+	text_label.visible = not compact_art
+	card_art.offset_bottom = background.size.x - 2.0 - background.size.y * card_art.anchor_bottom if compact_art else _full_art_bottom
+	card_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if compact_art else TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	
-	if cardData.hasType(CardData.CardType.SPELL):
+	if hide_power or cardData.hasType(CardData.CardType.SPELL):
 		power_background.visible = false
 	elif cardData.hasType(CardData.CardType.RELIC):
 		power_background.visible = true

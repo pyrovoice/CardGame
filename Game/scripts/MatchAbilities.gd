@@ -490,6 +490,11 @@ func evaluateCondition(condition: String, triggeringCard_data: CardData, game: M
 
 	# Check the property with timing
 	match property:
+		"Fought":
+			if timing == "ThisCombat" and game:
+				return game.combat.did_fight(target_card_data)
+			push_warning("Fought requires ThisCombat timing and a match context")
+			return false
 		"Attacked":
 			if timing == "ThisTurn":
 				return target_card_data.hasAttackedThisTurn

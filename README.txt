@@ -28,6 +28,16 @@ Automated game tests:
   Inspect its output for errors; Godot may report errors while exiting with 0.
 
 Player interaction:
+- Compact 3D cards show the full artwork without embedded cost/power.
+  Face-up hand cards have a small circular top-left cost badge; hovering lifts the
+  whole expanded card above the hand, with Might at the artwork's bottom-right.
+  Creatures in either side's Camp/frontline show Might / remaining life
+  (Might minus marked damage) at the card's bottom-right instead.
+  Face-down cards hide badges. Standalone 2D album/picker/popup views retain
+  their normal embedded cost and power.
+- Tokens default to their creator's battlefield, in the token owner's Camp.
+  Death triggers retain the creator's last battlefield; spells use their cast
+  battlefield. Explicit token destinations override this default.
 - MatchRuntime is the scene-independent gameplay owner: it owns GameData,
   gameplay signals, rule coordinators, payment/ability services, per-match
   replacement registry and the shared InteractionCoordinator.
@@ -84,6 +94,21 @@ Player interaction:
   Corrupted combat hooks, camp resting and survivor return. Damage still uses
   EventResolver, and Game preserves its combat and front-targeting entry points.
   Raw encounter resolution remains distinct from location completion/events.
+  Starting combat locks frontline columns on both sides: deaths and retreats
+  leave targeting/layout gaps until resolution. Any player-controlled movement
+  into a locked frontline asks for a fitting gap or the rightmost open span,
+  shown as clickable yellow rectangles. Automated clients/opponents choose the
+  rightmost legal span. Movement events may restrict these choices with
+  AllowedCombatColumns (an array of column starts; empty forbids placement).
+  Chosen slots are revalidated before mutation. Explicit swaps still work.
+  Before unresolved combat starts, AI Camp views preview their upcoming
+  frontline positions without moving their models out of Camp. GameView
+  reconciles a derived formation snapshot at idle frames, including membership,
+  order, combat state and Giant widths; no card effect must notify the preview.
+  Gameplay animations/prompts retain ownership, started fights keep their fixed
+  slots, and resolved locations display their normal Camp layout.
+  Focus/overview resizing updates projected positions in the same tween step
+  as the battlefield grids, without a separate trailing unit-layout animation.
 - CardCastCoordinator owns cast preparation, Replace/additional-cost/target
   selections, validation and payment sequencing. It uses MatchRuntime for
   prompts and MatchPayment for cost rules; MatchRuntime owns shared spell and
@@ -99,6 +124,10 @@ Player interaction:
   lifecycle and leave-play ability cleanup. GameData owns zone mutation,
   EventResolver owns replacement processing and MatchPresentation owns animation.
   Game preserves its movement and ability-cleanup entry points.
+  Combat entry and survivor returns use explicit presentation movement batches:
+  independent cards animate concurrently, then combat waits for the whole batch.
+  Gameplay moves/triggers remain ordered; prompts and moves leaving play wait
+  for pending movement, and repeated moves of one card remain sequential.
 - DeckCoordinator owns initial population, replenishment, consumables, deck
   lookup and end-turn refill bookkeeping. Only player refills raise danger;
   Lieutenant refills update their counters. Refills do not add consumables.
@@ -155,9 +184,16 @@ Player interaction:
 - All floating text (damage, healing, capture and other feedback) is cosmetic:
   it never delays rules, prompts, combat completion or the next player command.
   Card movement and strike animations retain their gameplay ordering.
+- "If I fought" checks whether the creature occupied either frontline when
+  that location's combat resolution began. It does not require an opponent,
+  a strike dealing damage, or remaining in the frontline after combat.
 
 Design philosophy and goals:
 In-Game:
+- Losing a bonus to might also removes that much marked damage, down to zero.
+  This uses the actual health lost when the modifier is removed, including
+  stacked/overridden bonuses. It is a model adjustment, not healing or an event;
+  applying a might penalty does not remove damage.
 - Players build boards over multiple turns. Each archetype uses this differently, creating varied and interesting effects that develop over time.
 - Archetypes should be unique but not completely parasitic. Most archetypes should work with some cards outside their theme. Limitations should be general characteristics rather than archetype-specific (e.g., "If this card has X trait" instead of "If this card is Archetype A").
 - Game length should support various playstyles (aggro, midrange, combo, control). Aggro pressures opponents quickly, while control must still interact early to prevent opponents from gaining too much advantage.

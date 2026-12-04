@@ -60,6 +60,59 @@ var _pending_commands: Dictionary[CardData, PlayerCommand] = {}
 var _pending_labels: Dictionary[CardData, Label3D] = {}
 var _playing_combat: bool = false
 var _card_views: Dictionary[int, WeakRef] = {}
+var _opponent_formation_snapshot: Array = []
+var _formation_previews_ready: bool = false
+
+func _process(_delta: float) -> void:
+	if not _formation_previews_ready or headless:
+		return
+	var game: Game = get_parent() as Game
+	if game.is_gameplay_cancelled() or game.playerControlLock.isLocked() or game.interactions.is_busy() \
+			or game.runtime.resolution.effect_depth > 0 or game.runtime.resolution.event_batch_depth > 0 \
+			or game.runtime.resolution.is_checking_state or game.runtime.resolution.is_resolving_triggers \
+			or has_blocking_presentation():
+		return
+	# Read authoritative formations, not effect notifications: even direct model
+	# edits and size changes without dirty_data are reflected at the next idle frame.
+	var snapshot: Array = []
+	for index: int in range(combat_zones.size()):
+		var location: CombatLocationData = game.game_data.get_combat_location(index)
+		var view: CombatZone = combat_zones[index]
+		snapshot.append([location.isCombatStarted, location.isCombatResolved.value,
+			view.opponent_side.transform, view.opponent_camp.transform])
+		for zone: GameZone.e in [GameZone.combat_zone_for(index, false), GameZone.camp_zone_for(index, false)]:
+			var formation: Array = []
+			for card: CardData in game.game_data.get_cards_in_zone(zone):
+				formation.append([card.get_instance_id(), card.get_combat_size()])
+			snapshot.append(formation)
+	if snapshot == _opponent_formation_snapshot:
+		return
+	_opponent_formation_snapshot = snapshot
+	for index: int in range(combat_zones.size()):
+		var view: CombatZone = combat_zones[index]
+		if not game.game_data.get_combat_location(index).isCombatStarted:
+			_refresh_grid_layout(view.opponent_side)
+		_refresh_grid_layout(view.opponent_camp)
+
+func _opponent_preview_position(card: CardData, index: int) -> Vector3:
+	var data: GameData = (get_parent() as Game).game_data
+	var location: CombatLocationData = data.get_combat_location(index)
+	if location.isCombatStarted or location.isCombatResolved.value:
+		return Vector3.INF
+	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
+	if card.current_zone != camp:
+		return Vector3.INF
+	var column: int = 0
+	for existing: CardData in data.get_cards_in_zone(GameZone.combat_zone_for(index, false)):
+		column += existing.get_combat_size()
+	for existing: CardData in data.get_cards_in_zone(camp):
+		if existing == card:
+			var view: CombatZone = combat_zones[index]
+			var target := Vector3((column + (card.get_combat_size() - 1) / 2.0) * view.opponent_side.spacing,
+				0.1, (column / view.opponent_side.grid_size_x) * view.opponent_side.spacing)
+			return view.opponent_camp.to_local(view.opponent_side.to_global(target))
+		column += existing.get_combat_size()
+	return Vector3.INF
 
 func get_card_view(card_data: CardData) -> Card:
 	if card_data == null:
@@ -183,7 +236,16 @@ func setup(is_headless: bool = false) -> void:
 	_reference_zone_position = combat_zones[1].position
 	if Engine.is_editor_hint():
 		return
+	var data: GameData = (get_parent() as Game).game_data
+	if not data.combat_positions_changed.is_connected(_on_combat_positions_changed):
+		data.combat_positions_changed.connect(_on_combat_positions_changed)
 	for zone: CombatZone in combat_zones:
+		zone.ally_side.combat_column_provider = data.get_combat_column
+		zone.opponent_side.combat_column_provider = data.get_combat_column
+		zone.opponent_camp.position_provider = _opponent_preview_position.bind(combat_zones.find(zone))
+		var resize_callback: Callable = _refresh_grid_layout.bind(zone.opponent_camp, null, null, false)
+		if not zone.grid_transforms_changed.is_connected(resize_callback):
+			zone.grid_transforms_changed.connect(resize_callback)
 		if not zone.card_placement_requested.is_connected(_place_card_in_grid):
 			zone.card_placement_requested.connect(_place_card_in_grid)
 		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
@@ -195,6 +257,12 @@ func setup(is_headless: bool = false) -> void:
 		var callback: Callable = _on_hand_layout_changed.bind(hand)
 		if not hand.layout_changed.is_connected(callback):
 			hand.layout_changed.connect(callback)
+	_formation_previews_ready = true
+
+func _on_combat_positions_changed(zone: GameZone.e) -> void:
+	var location: CombatZone = combat_zones[GameZone.location_index_of(zone)]
+	var grid: GridContainer3D = location.ally_side if GameZone.is_player_zone(zone) else location.opponent_side
+	_refresh_grid_layout(grid)
 
 func _place_card_in_grid(card: Card, grid: GridContainer3D) -> void:
 	var was_in_tree: bool = card.is_inside_tree()
@@ -217,7 +285,7 @@ func _on_grid_layout_changed(exiting_node: Node, grid: GridContainer3D) -> void:
 		exiting_node.scale.x = 1.0
 	_refresh_grid_layout(grid, exiting_node)
 
-func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, placed_card: Card = null) -> void:
+func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, placed_card: Card = null, animate: bool = true) -> void:
 	if is_queued_for_deletion() or grid.is_queued_for_deletion() or not grid.is_inside_tree():
 		return
 	var positions: Dictionary[Card, Vector3] = grid.get_card_positions(exiting_node)
@@ -226,6 +294,10 @@ func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, plac
 			continue
 		var target: Vector3 = positions[card]
 		if card.position.is_equal_approx(target) and card.card_representation.position.is_zero_approx():
+			continue
+		if not animate:
+			card.position = target
+			card.scale.x = card.cardData.get_combat_size()
 			continue
 		var visual_start: Vector3 = card.card_representation.global_position
 		card.position = target
@@ -538,7 +610,7 @@ func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, target
 	if headless:
 		return
 	
-	var card: Card = get_card_view(card_data)
+	var card: Card = _get_or_create_card_for_zone_move(card_data)
 	if not card:
 		push_error("GameView.animate_card_to_combat: No view exists for card")
 		return

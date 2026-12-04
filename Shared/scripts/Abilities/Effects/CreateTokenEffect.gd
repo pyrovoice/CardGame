@@ -12,9 +12,14 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 	
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["tokens_to_create"] = num_cards
-	event_params["DestinationZone"] = dest_zone
-	event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
-	event_params["OwnerDestinationZone"] = dest_zone
+	if parameters.has("DestinationZone"):
+		event_params["DestinationZone"] = parameters["DestinationZone"]
+	else:
+		event_params["DestinationZone"] = dest_zone
+		event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
+		event_params["OwnerDestinationZone"] = dest_zone
+		if not parameters.has("Destination") and source_card_data:
+			event_params["CreatorLocationIndex"] = source_card_data.last_battlefield_location
 	var event = GameEventScript.new(EffectType.Type.CREATE_TOKEN, event_params, source_card_data)
 	return [event]
 

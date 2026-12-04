@@ -2,6 +2,6 @@ Name:Punglynd Child
 Types:Creature Punglynd 
 ManaCost:1
 Power:0
-T:Mode$ Phase | Phase$ EndOfCombat | ValidCard$ Card.Self | Execute$ TrigGrowup | TriggerZones$ Combat
+T:Mode$ Phase | Phase$ EndOfCombat | ValidCard$ Card.Self | Condition$ Self.Fought+ThisCombat | Execute$ TrigGrowup
 SVar:TrigGrowup$ AddType | Target$ Self | Types$ Grown-up | Duration$ Permanent
-CardText:At end of combat, if I'm in a combat zone, I Grow-up.
+CardText:At the end of combat, if I fought, I grow-up.

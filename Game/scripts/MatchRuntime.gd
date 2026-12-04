@@ -141,8 +141,20 @@ func execute_move_card(card: CardData, destination: GameZone.e, origin: GameZone
 func _resolve_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> OperationResult:
 	return await movement.resolve_move(card, destination, origin, index, cause, source, context)
 
-func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1, defer_draw_view: bool = false) -> bool:
-	return await movement.apply_move(card, destination, origin, index, defer_draw_view)
+func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1, defer_draw_view: bool = false, allowed_columns: Variant = null, placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED) -> bool:
+	return await movement.apply_move(card, destination, origin, index, defer_draw_view, allowed_columns, placement_owner)
+
+func choose_combat_column(card: CardData, zone: GameZone.e, columns: Array[int], player_chooses: bool) -> Variant:
+	if not player_chooses:
+		return columns.back()
+	return await interactions.run(InteractionCoordinator.Kind.PLACEMENT,
+		_present_combat_placement.bind(card, zone, columns), card, interactions.current())
+
+func _present_combat_placement(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:
+	await presentation.flush_resolved_events()
+	if not session.is_open:
+		return -1
+	return await presentation.choose_combat_column(session, card, zone, columns)
 
 func unregister_card_abilities(card: CardData) -> void:
 	movement.unregister_abilities(card)
@@ -303,6 +315,10 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 	var movement_source: CardData = cardData if context else null
 	# Handle spells differently - they cast their effects then go to graveyard
 	if cardData.hasType(CardData.CardType.SPELL):
+		var cast_location: int = GameZone.location_index_of(destination_zone)
+		if cast_location < 0:
+			cast_location = 0 if cardData.playerControlled else GameZone.location_index_of(_default_combat_zone_for_opponent_card(cardData))
+		cardData.last_battlefield_location = cast_location
 		var cast: OperationResult = await _executeSpellWithTargets(cardData, spell_targets, context)
 		if cast.status == OperationResult.Status.CANCELLED:
 			return cast

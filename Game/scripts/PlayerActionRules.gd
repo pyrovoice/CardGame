@@ -102,8 +102,15 @@ func execute(command: PlayerCommand) -> bool:
 		PlayerCommand.Kind.CHANNEL:
 			return await _runtime.channel_card(card)
 		PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT:
+			var was_tapped: bool = card.isTapped
+			var had_attacked: bool = card.hasAttackedThisTurn
 			card.tap()
 			if command.kind == PlayerCommand.Kind.ADVANCE:
 				card.hasAttackedThisTurn = true
-			return await _runtime.execute_move_card(card, command.destination)
+			var moved: bool = await _runtime.execute_move_card(card, command.destination)
+			if not moved:
+				card.isTapped = was_tapped
+				card.hasAttackedThisTurn = had_attacked
+				card.dirty_data.emit()
+			return moved
 	return not _runtime.is_gameplay_cancelled()

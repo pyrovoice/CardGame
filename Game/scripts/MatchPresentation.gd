@@ -9,6 +9,10 @@ class_name MatchPresentation
 @abstract func queue_resolved_event(record: Dictionary) -> void
 @abstract func flush_resolved_events() -> void
 
+## Scene-free clients default to the rightmost legal column.
+func choose_combat_column(_session: InteractionCoordinator.Session, _card: CardData, _zone: GameZone.e, columns: Array[int]) -> int:
+	return columns.back()
+
 ## Noninteractive presentation operations deliberately do nothing in scene-free
 ## implementations. Choices above always require an explicit policy.
 func create_card(_card: CardData, _zone: GameZone.e) -> void:
@@ -18,6 +22,12 @@ func destroy_card(_card: CardData) -> void:
 	pass
 
 func move_card(_card: CardData, _origin: GameZone.e, _destination: GameZone.e, _index: int) -> void:
+	pass
+
+func begin_movement_batch() -> void:
+	pass
+
+func finish_movement_batch() -> void:
 	pass
 
 func prepare_drawn_card(_card: CardData, _origin: GameZone.e, _destination: GameZone.e) -> void:

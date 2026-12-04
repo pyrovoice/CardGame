@@ -2,6 +2,8 @@ extends RefCounted
 class_name PromptCoordinator
 
 var _game_ref: WeakRef
+signal combat_placement_settled
+var combat_slot_indicators: Array[CombatSlotIndicator] = []
 var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
@@ -45,6 +47,38 @@ func _skip_choice(session: InteractionCoordinator.Session) -> void:
 
 func select_cards(request: SelectionRequest) -> Variant:
 	return await _game.runtime.select_cards(request)
+
+func present_combat_placement(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:
+	_game.player_control.cancel_player_drag()
+	var location: CombatZone = _game.game_view.combat_zones[GameZone.location_index_of(zone)]
+	var grid: GridContainer3D = location.ally_side if GameZone.is_player_zone(zone) else location.opponent_side
+	var selected: Array[int] = []
+	var click: Callable = func(target: Node3D) -> void:
+		if target is CombatSlotIndicator and target in combat_slot_indicators and _game.interactions.owns(session):
+			selected.append(target.column)
+			combat_placement_settled.emit()
+	session.add_cleanup(func() -> void:
+		for indicator: CombatSlotIndicator in combat_slot_indicators:
+			indicator.collision_layer = 0
+			indicator.hide()
+			indicator.queue_free()
+		combat_slot_indicators.clear()
+		combat_placement_settled.emit())
+	_game.player_control.leftClick.connect(click)
+	session.add_cleanup(func() -> void:
+		if _game.player_control.leftClick.is_connected(click):
+			_game.player_control.leftClick.disconnect(click))
+	_game.game_view.set_session_action_buttons(session, null, null)
+	for column: int in columns:
+		var indicator := CombatSlotIndicator.new()
+		indicator.setup(column, card.get_combat_size())
+		grid.add_child(indicator)
+		indicator.position = Vector3((column + (card.get_combat_size() - 1) / 2.0) * grid.spacing,
+			0.16, (column / grid.grid_size_x) * grid.spacing)
+		combat_slot_indicators.append(indicator)
+	if selected.is_empty() and session.is_open:
+		await combat_placement_settled
+	return selected[0] if not selected.is_empty() and session.is_open else -1
 
 func present_selection(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
 	if request.casting_card and request.preselected.is_empty():

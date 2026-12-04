@@ -1178,6 +1178,87 @@ func test_combat_resolver_front_targets_match_strike_overlap() -> bool:
 		return false
 	return assert_test_false(game.playerControlLock.isLocked(), "Combat mechanics must release their control lock")
 
+func test_started_combat_preserves_gaps_for_targeting_and_damage() -> bool:
+	var player_first: CardData = _rest_scenario_creature("Locked Player First", GameZone.e.COMBAT_PLAYER_2, true, 2)
+	var player_last: CardData = _rest_scenario_creature("Locked Player Last", GameZone.e.COMBAT_PLAYER_2, true, 2)
+	var opponent_first: CardData = _rest_scenario_creature("Locked Opponent First", GameZone.e.COMBAT_OPPONENT_2, false, 5)
+	var opponent_last: CardData = _rest_scenario_creature("Locked Opponent Last", GameZone.e.COMBAT_OPPONENT_2, false, 5)
+	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	await game.execute_move_card(opponent_first, GameZone.e.GRAVEYARD_OPPONENT)
+	if not assert_test_equal(game.game_data.get_combat_column(opponent_last), 1, "Removing the first defender after combat starts must preserve the survivor's column"):
+		return false
+	if not assert_test_true(game.get_creatures_in_front(player_first).is_empty(), "A gap must remain a real unopposed column, not only a visual gap"):
+		return false
+	if not assert_test_equal(game.get_creatures_in_front(player_last), [opponent_last], "The second attacker must retain its original opponent"):
+		return false
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	if not assert_test_equal(opponent_last.damage, 2, "Only the attacker in the survivor's column must deal damage to it"):
+		return false
+	if not assert_test_equal(player_first.damage, 0, "The creature opposite the gap must not receive the shifted defender's strike"):
+		return false
+	if not assert_test_equal(game.game_data.combatLocationDatas[1].player_capture_current.value, 2, "An attacker opposite the gap must capture instead"):
+		return false
+	return assert_test_true(game.game_data._locked_combat_zones.is_empty() and game.game_data._combat_columns.is_empty(), "Resolution must release all fixed column state")
+
+func test_started_combat_giant_gaps_late_arrivals_and_explicit_swaps() -> bool:
+	var first: CardData = _rest_scenario_creature("Slot First", GameZone.e.COMBAT_PLAYER_1, true)
+	var giant: CardData = _rest_scenario_creature("Slot Giant", GameZone.e.COMBAT_PLAYER_1, true)
+	giant.add_keyword("Giant")
+	var last: CardData = _rest_scenario_creature("Slot Last", GameZone.e.COMBAT_PLAYER_1, true)
+	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.execute_move_card(giant, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_equal(game.game_data.get_combat_column(last), 3, "A departed Giant must leave its entire two-column gap"):
+		return false
+	var newcomer: CardData = _rest_scenario_creature("Slot Newcomer", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	await game.execute_move_card(newcomer, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(game.game_data.get_combat_column(newcomer), 4, "Late arrivals must append after the rightmost occupied span, not fill a gap"):
+		return false
+	if not assert_test_true(game.combat.exchange_positions(first, last), "Explicit swaps must remain permitted in started combat"):
+		return false
+	if not assert_test_equal([game.game_data.get_combat_column(first), game.game_data.get_combat_column(last)], [3, 0], "Explicit swap must exchange fixed columns while preserving the gap"):
+		return false
+	await game.execute_move_card(giant, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(game.game_data.get_combat_column(giant), 5, "A returning Giant must append with its full width"):
+		return false
+	if not assert_test_true(game.combat.exchange_positions(last, giant), "Different-width swaps must remain valid"):
+		return false
+	if not assert_test_equal([game.game_data.get_combat_column(giant), game.game_data.get_combat_column(first),
+			game.game_data.get_combat_column(newcomer), game.game_data.get_combat_column(last)], [0, 4, 5, 6], "Swapping a Giant span must not overlap intermediate creatures"):
+		return false
+	game.game_data.reset_combat_resolution_flags()
+	return assert_test_true(game.game_data._combat_columns.is_empty() and not game.game_data.combatLocationDatas[0].isCombatStarted, "Turn reset must clear stale combat positions")
+
+func test_combat_placement_candidates_respect_giant_width_and_restrictions() -> bool:
+	var first: CardData = _rest_scenario_creature("Placement First", GameZone.e.COMBAT_PLAYER_1, true)
+	var middle: CardData = _rest_scenario_creature("Placement Middle", GameZone.e.COMBAT_PLAYER_1, true)
+	var last: CardData = _rest_scenario_creature("Placement Last", GameZone.e.COMBAT_PLAYER_1, true)
+	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.execute_move_card(middle, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var giant: CardData = _rest_scenario_creature("Placement Giant", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	giant.add_keyword("Giant")
+	if not assert_test_equal(game.game_data.get_available_combat_columns(middle, GameZone.e.COMBAT_PLAYER_1), [1, 3], "Normal units must see a one-column gap and the rightmost span"):
+		return false
+	if not assert_test_equal(game.game_data.get_available_combat_columns(giant, GameZone.e.COMBAT_PLAYER_1), [3], "A Giant must not be offered a one-column gap or an overlapping right edge"):
+		return false
+	var script = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+	var event = script.new(EffectType.Type.MOVE_CARD, {"Targets": [middle],
+		"OriginZone": middle.current_zone, "DestinationZone": GameZone.e.COMBAT_PLAYER_1,
+		"AllowedCombatColumns": [1]}, middle)
+	await game.event_resolver.resolve(event, game)
+	if not assert_test_true(event.result.success, "Restricted movement must remain possible in a permitted gap"):
+		return false
+	if not assert_test_equal(game.game_data.get_combat_column(middle), 1, "The same permitted columns must constrain automatic placement and model mutation"):
+		return false
+	var blocked = script.new(EffectType.Type.MOVE_CARD, {"Targets": [giant],
+		"OriginZone": giant.current_zone, "DestinationZone": GameZone.e.COMBAT_PLAYER_1,
+		"AllowedCombatColumns": []}, giant)
+	await game.event_resolver.resolve(blocked, game)
+	if not assert_test_false(blocked.result.success, "Empty movement restrictions must forbid placement rather than falling back to append"):
+		return false
+	if not assert_test_equal(giant.current_zone, GameZone.e.LOCATION_1_PLAYER_CAMP, "Rejected placement must not mutate the source zone"):
+		return false
+	return assert_test_equal([game.game_data.get_combat_column(first), game.game_data.get_combat_column(last)], [0, 2], "Gap placement must not shift existing fighters")
+
 func test_resolution_coordinator_preserves_deferral_stack_and_countdown_order() -> bool:
 	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var context := ResolutionContext.new()
@@ -2258,6 +2339,74 @@ func test_tap_system() -> bool:
 	print("✅ Tap system test passed!")
 	return true
 
+func test_losing_bonus_health_reduces_marked_damage() -> bool:
+	for marked: int in [0, 1, 2, 3]:
+		var card := CardData.new()
+		card._power = 2
+		var bonus: TemporaryEffect = TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
+		card.add_temporary_effect(bonus)
+		card.damage = marked
+		card.clear_temporary_effect(bonus)
+		if not assert_test_equal([card.power, card.damage], [2, maxi(0, marked - 2)], "Losing bonus health must consume damage first without going negative"):
+			return false
+		card.clear_temporary_effect(bonus)
+		if not assert_test_equal(card.damage, maxi(0, marked - 2), "Removing an already removed bonus must not reduce damage twice"):
+			return false
+	var stacked := CardData.new()
+	stacked._power = 3
+	var first: TemporaryEffect = TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
+	var second: TemporaryEffect = TemporaryEffect.create_power_boost_effect(3, TemporaryEffect.Duration.CUSTOM)
+	stacked.add_temporary_effect(first)
+	stacked.add_temporary_effect(second)
+	stacked.damage = 6
+	stacked.clear_temporary_effect(first)
+	if not assert_test_equal([stacked.power, stacked.damage], [6, 4], "Removing one stacked bonus must preserve the other bonus and its remaining damage"):
+		return false
+	stacked.clear_temporary_effect(second)
+	return assert_test_equal([stacked.power, stacked.damage], [3, 1], "Each removed bonus must consume only its own lost health")
+
+func test_bonus_health_removal_uses_effective_loss_not_modifier_amount() -> bool:
+	var card := CardData.new()
+	card._power = 3
+	var bonus: TemporaryEffect = TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
+	var override: TemporaryEffect = TemporaryEffect.create_power_boost_effect(7, TemporaryEffect.Duration.CUSTOM, null, true)
+	card.add_temporary_effect(bonus)
+	card.add_temporary_effect(override)
+	card.damage = 4
+	card.clear_temporary_effect(bonus)
+	if not assert_test_equal([card.power, card.damage], [7, 4], "Removing an overridden bonus must not consume damage when effective health did not fall"):
+		return false
+	card.clear_temporary_effect(override)
+	if not assert_test_equal([card.power, card.damage], [3, 0], "Removing a replacement bonus must consume its actual effective health loss"):
+		return false
+	var penalty: TemporaryEffect = TemporaryEffect.create_power_boost_effect(-2, TemporaryEffect.Duration.END_OF_TURN)
+	card.add_temporary_effect(penalty)
+	card.damage = 1
+	card.clear_temporary_effect(penalty)
+	if not assert_test_equal([card.power, card.damage], [3, 1], "Expiring a penalty must not change marked damage"):
+		return false
+	CardModifier.modify_card(card, "power_reduction", {"amount": 1}, "EndOfTurn")
+	return assert_test_equal([card.power, card.damage], [2, 1], "Applying Weaken is not losing a bonus and must not remove damage")
+
+func test_pointholder_bonus_expiry_preserves_survival_without_healing() -> bool:
+	var card: CardData = createCardFromName("Punglynd Pointholder", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [card], "PowerBonus": 2, "Duration": "EndOfTurn"}, card, game.runtime)
+	if not assert_test_equal(card.power, 4, "Pointholder must receive its temporary might through the normal Pump event"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [card], "NumDamage": 3}, card, game.runtime)
+	var healed: Array[CardData] = []
+	var observer: Callable = func(target: CardData, _context: Dictionary) -> void: healed.append(target)
+	game.card_healed.connect(observer)
+	var port := _RuntimePresentation.new()
+	var original_port: MatchPresentation = game.runtime.presentation
+	game.runtime.presentation = port
+	await game.trigger_phase("EndOfTurn")
+	game.runtime.presentation = original_port
+	game.card_healed.disconnect(observer)
+	if not assert_test_equal([card.power, card.damage, card.current_zone], [2, 1, GameZone.e.LOCATION_1_PLAYER_CAMP], "Pointholder must lose its bonus and bonus damage together before lethal checks"):
+		return false
+	return assert_test_true(healed.is_empty() and port.records.is_empty(), "Bonus expiry must emit neither healing signals nor resolved gameplay events")
+
 func test_temporary_keyword_effects() -> bool:
 	"""Test that keywords granted until end of turn are properly removed"""
 	print("=== Testing Temporary Keyword Effects ===")
@@ -2396,32 +2545,112 @@ func test_growth_spell_pump() -> bool:
 	return true
 
 func test_punglynd_child_growup():
-	"""Test that Punglynd Child gains 'Grown-up' subtype at end of combat while in a combat zone"""
-	
-	# Step 1: Create Punglynd Child token in play
-	var child_card = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	
-	# Step 2: Verify initial state - should not have Grown-up subtype yet
-	if not assert_test_false("Grown-up" in child_card.subtypes, "Child should not have Grown-up subtype initially"):
+	var fighter: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_PLAYER_1)
+	var defender: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_OPPONENT_1, false)
+	var camper: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var other: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_PLAYER_2)
+	var damage_notices: Array[CardData] = []
+	game.damage_dealt.connect(func(card: CardData, _context: Dictionary) -> void: damage_notices.append(card))
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	for card: CardData in [fighter, defender]:
+		if not assert_test_true("Grown-up" in card.subtypes, "Both frontlines must grow up after participating, even with zero might"):
+			return false
+	if not assert_test_equal([fighter.current_zone, defender.current_zone],
+			[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP],
+			"Fought must remain true for the ending combat after survivors return to Camp"):
 		return false
-	
-	# Step 3: Move the child to a combat zone - trigger requires TriggerZones$ Combat
-	var combat_zone = game.game_view.combat_zones[0] as CombatZone
-	await game.tryMoveCard(child_card, combat_zone)
-	
-	# Verify child is in combat zone before resolving
-	var child_zone = game.game_data.get_card_zone(child_card)
-	if not assert_test_true(GameZone.is_combat_zone(child_zone), "Child should be in a combat zone"):
+	if not assert_test_true(damage_notices.is_empty(), "Fighting must not require dealing damage"):
 		return false
-	
-	# Step 4: Resolve combat - END_OF_COMBAT fires immediately after resolution
-	await clickCombatButton(combat_zone)
-	
-	# Step 5: Verify Grown-up was granted by the EndOfCombat trigger (no turn change needed)
-	if not assert_test_true("Grown-up" in child_card.subtypes, "Child should have Grown-up subtype after end of combat trigger"):
+	if not assert_test_false("Grown-up" in camper.subtypes or "Grown-up" in other.subtypes, "Camp creatures and another location's frontline did not fight this combat"):
 		return false
-	
-	print("✅ Punglynd Child grow-up test passed!")
+	for card: CardData in [fighter, defender]:
+		for effect: TemporaryEffect in card.temporary_effects.duplicate():
+			card.clear_temporary_effect(effect)
+		if not assert_test_false("Grown-up" in card.subtypes, "Remove the first growth effect to detect stale participation retriggering"):
+			return false
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	if not assert_test_false("Grown-up" in fighter.subtypes or "Grown-up" in defender.subtypes, "Fighting in a previous location must not qualify for a later combat's trigger"):
+		return false
+	if not assert_test_true("Grown-up" in other.subtypes, "An unopposed frontline creature still fought when its own combat resolved"):
+		return false
+	return assert_test_false(game.combat.did_fight(fighter), "Participation must be scoped to the ending combat, not sticky turn history")
+
+func test_elder_token_creation_uses_entry_and_death_location() -> bool:
+	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_2_PLAYER_CAMP, null, false), "Elder must really be played to the middle battlefield"):
+		return false
+	var children: Array[CardData] = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.cardName == "Punglynd Child")
+	if not assert_test_equal(children.size(), 1, "Elder's actual entry fallback must create one child"):
+		return false
+	if not assert_test_equal(children[0].current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Entry token must appear beside Elder, not in the leftmost camp"):
+		return false
+	await game.execute_move_card(children[0], GameZone.e.EXILE_PLAYER)
+	await game.execute_move_card(elder, GameZone.e.COMBAT_PLAYER_3)
+	await game.execute_move_card(elder, GameZone.e.GRAVEYARD_PLAYER)
+	await game.resolve_queue()
+	children.assign(game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.cardName == "Punglynd Child"))
+	if not assert_test_equal(children.size(), 1, "Elder's real death fallback must create a child"):
+		return false
+	return assert_test_equal(children[0].current_zone, GameZone.e.LOCATION_3_PLAYER_CAMP, "Death token must use Elder's latest battlefield, even after it entered the graveyard")
+
+func test_token_creation_defaults_follow_creator_for_both_sides() -> bool:
+	for player_side: bool in [true, false]:
+		for index: int in range(3):
+			var source: CardData = _rest_scenario_creature("Token Location Source", GameZone.combat_zone_for(index, player_side), player_side)
+			var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CREATE_TOKEN, {
+				"TokenScript": "Punglynd Child"
+			}, source, game)
+			if not assert_test_equal(result.affected_cards.size(), 1, "Default token effect must create one card"):
+				return false
+			if not assert_test_equal(result.affected_cards[0].current_zone, GameZone.camp_zone_for(index, player_side), "Tokens must use their creator's location on either side, entering Camp rather than the frontline"):
+				return false
+			var explicit: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CREATE_TOKEN, {
+				"TokenScript": "Bone", "Destination": "Graveyard"
+			}, source, game)
+			var expected: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if player_side else GameZone.e.GRAVEYARD_OPPONENT
+			if not assert_test_equal(explicit.affected_cards[0].current_zone, expected, "Explicit destinations must override the creator's battlefield"):
+				return false
+			var explicit_zone: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CREATE_TOKEN, {
+				"TokenScript": "Bone", "DestinationZone": GameZone.camp_zone_for(0, player_side)
+			}, source, game)
+			if not assert_test_equal(explicit_zone.affected_cards[0].current_zone, GameZone.camp_zone_for(0, player_side), "Explicit destination enums must not be overwritten by creator location"):
+				return false
+	return true
+
+func test_token_creating_spell_uses_cast_battlefield() -> bool:
+	for player_side: bool in [true, false]:
+		var template := CardData.new()
+		template.cardName = "Location Token Spell"
+		template.addType(CardData.CardType.SPELL)
+		template.spell_effects = [{"effect_type": EffectType.Type.CREATE_TOKEN,
+			"effect_parameters": {"TokenScript": "Punglynd Child"}}]
+		var hand: GameZone.e = GameZone.e.HAND_PLAYER if player_side else GameZone.e.HAND_CONTROL
+		var spell: CardData = game.createCardData(template, hand, player_side)
+		var selections := MatchSelections.CardPlaySelections.new()
+		var result: OperationResult = await game.runtime.casting.pay_and_play(
+			spell, selections, false, GameZone.combat_zone_for(1, player_side))
+		if not assert_test_true(result.success, "The spell must resolve through the real casting path"):
+			return false
+		var children: Array[CardData] = game.game_data.get_cards_in_zone(GameZone.camp_zone_for(1, player_side))
+		if not assert_test_true(children.any(func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child"), "Spell tokens must use the chosen battlefield even though the spell remains in hand during its effects"):
+			return false
+		if not assert_test_equal(spell.current_zone, GameZone.e.GRAVEYARD_PLAYER if player_side else GameZone.e.GRAVEYARD_OPPONENT, "Location context must not change spell cleanup"):
+			return false
+	return true
+
+func test_punglynd_child_does_not_grow_from_advance_then_retreat() -> bool:
+	var child: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await game.tryMoveCard(child, game.game_view.combat_zones[0])
+	await game.get_tree().process_frame
+	child.untap()
+	await game.tryMoveCard(child, game.game_view.combat_zones[0].ally_camp)
+	if not assert_test_true(child.hasAttackedThisTurn and child.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP, "The child must really advance then retreat before resolution"):
+		return false
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_false("Grown-up" in child.subtypes, "Advancing is not fighting if the creature leaves the frontline before combat resolves"):
+		return false
 	return true
 
 func test_replace_with_insufficient_gold() -> bool:
@@ -5354,7 +5583,7 @@ func test_replacement_can_take_ownership_without_changing_source() -> bool:
 
 func test_in_place_replacement_changes_token_event_owner() -> bool:
 	for player_side: bool in [true, false]:
-		var source: CardData = _rest_scenario_creature("Token Source", GameZone.camp_zone_for(0, player_side), player_side)
+		var source: CardData = _rest_scenario_creature("Token Source", GameZone.camp_zone_for(1, player_side), player_side)
 		var provider: CardData = _rest_scenario_creature("Token Replacement Owner", GameZone.camp_zone_for(0, not player_side), not player_side)
 		var replacement: _TakeEventOwnershipReplacement = _TakeEventOwnershipReplacement.new(
 			provider, {"EventType": EffectType.Type.CREATE_TOKEN}, {})
@@ -5369,7 +5598,7 @@ func test_in_place_replacement_changes_token_event_owner() -> bool:
 			return false
 		if not assert_test_equal(cards[0].playerOwned, not player_side, "An in-place replacement should change token ownership"):
 			return false
-		if not assert_test_equal(game.game_data.get_card_zone(cards[0]), GameZone.camp_zone_for(0, not player_side), "The token's relative destination should use the new owner"):
+		if not assert_test_equal(game.game_data.get_card_zone(cards[0]), GameZone.camp_zone_for(1, not player_side), "The token's relative destination should use the new owner at the creator's battlefield, not the replacement provider's"):
 			return false
 		if not assert_test_equal(events[0].source, source, "An in-place replacement should preserve the original source"):
 			return false
