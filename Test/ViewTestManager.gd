@@ -149,7 +149,9 @@ func test_ai_formation_preview_respects_started_resolved_and_next_turn_states() 
 	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var last: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	first.power = 0
+	first.toughness = 0
 	last.power = 0
+	last.toughness = 0
 	await _wait_for_formation_preview()
 	var frontline: GridContainer3D = game.game_view.combat_zones[0].opponent_side
 	var before: Vector3 = frontline.to_local(game.game_view.get_card_view(last).global_position)
@@ -159,6 +161,7 @@ func test_ai_formation_preview_respects_started_resolved_and_next_turn_states() 
 	await game.execute_move_card(first, GameZone.e.GRAVEYARD_OPPONENT)
 	var late: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	late.power = 0
+	late.toughness = 0
 	await _wait_for_formation_preview()
 	var late_view: Card = game.game_view.get_card_view(late)
 	if not assert_test_true(late_view.position.is_equal_approx(Vector3(0, 0.1, 0)), "New Camp units must not preview into an already-started fight"):
@@ -378,6 +381,7 @@ func test_started_combat_death_preserves_visual_slots_until_resolution() -> bool
 	var opponent_last: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
 	for card: CardData in [first, last, opponent_first, opponent_last]:
 		card.power = 0
+		card.toughness = 0
 	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	await game.get_tree().create_timer(0.1).timeout
 	var last_view: Card = game.game_view.get_card_view(last)
@@ -457,6 +461,7 @@ func _verify_combat_movement_batch(starting: bool, cancel: bool = false) -> bool
 	for origin: GameZone.e in origins:
 		var card: CardData = createCardFromName("Goblin", origin, GameZone.is_player_zone(origin))
 		card.power = 0
+		card.toughness = 0
 		cards.append(card)
 	await game.get_tree().process_frame
 	var paused: Array[CardAnimator.Playback] = []
@@ -1761,8 +1766,11 @@ func test_end_turn_starts_first_player_frontline_and_waits_for_manual_combat() -
 	var later: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var opponent: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	first.power = 0
+	first.toughness = 0
 	later.power = 0
+	later.toughness = 0
 	opponent.power = 0
+	opponent.toughness = 0
 	var before: int = game.game_data.current_turn.value
 	var phases: Array[String] = []
 	game.end_of_turn.connect(func(_card: CardData) -> void: phases.append("end"))
@@ -1801,6 +1809,7 @@ func test_end_turn_resolves_ai_attack_despite_player_camp_creatures() -> bool:
 	var camper: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var attacker: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	attacker.power = 1
+	attacker.toughness = 1
 	var attacks: Array[CardData] = []
 	game.attack_declared.connect(func(card: CardData) -> void: attacks.append(card))
 	var completions: Array[GameZone.e] = []
@@ -1988,7 +1997,7 @@ func test_card_badges_compact_hand_and_expanded_artwork() -> bool:
 	await _wait_for_formation_preview()
 	if not assert_test_true(card.is_small and not card.card_2d.cost_background.visible and not card.card_2d.power_background.visible, "Compact 3D cards must hide embedded cost and power"):
 		return false
-	if not assert_test_true(card.cost_badge.visible and not card.might_badge.visible and card.cost_value.text == str(data.goldCost), "Compact hand cards must show only their external cost badge"):
+	if not assert_test_true(card.cost_badge.visible and not card.stats_badge.visible and card.cost_value.text == str(data.goldCost), "Compact hand cards must show only their external cost badge"):
 		return false
 	if not assert_test_true(card.cost_badge.mesh is CylinderMesh and is_equal_approx(card.cost_badge.mesh.get_aabb().size.x, 0.1) and is_equal_approx(card.cost_badge.mesh.get_aabb().size.z, 0.1), "Cost badge must be circular with half the original rectangle's width"):
 		return false
@@ -2000,18 +2009,18 @@ func test_card_badges_compact_hand_and_expanded_artwork() -> bool:
 	if not assert_test_equal(card.sub_viewport.size_2d_override.x, card.sub_viewport.size_2d_override.y, "Square compact meshes must use square logical layouts so fitted artwork is not distorted"):
 		return false
 	await card.getAnimator().lift_and_scale().wait()
-	if not assert_test_true(card.cost_badge.visible and card.might_badge.visible and card.might_value.text == str(data.power), "Expanded hand cards retain their cost badge and show a single Might value"):
+	if not assert_test_true(card.cost_badge.visible and card.stats_badge.visible and card.power_value.text == str(data.power) and card.life_value.text == str(data.toughness) and card.life_value.visible, "Expanded hand cards must show power and toughness"):
 		return false
 	if not assert_test_false(card.card_2d.cost_background.visible or card.card_2d.power_background.visible, "Expanded 3D creatures must not duplicate the badges in the 2D texture"):
 		return false
 	var size: Vector2 = (card.card_representation.mesh as PlaneMesh).size
-	var badge_size: Vector2 = (card.might_badge.mesh as PlaneMesh).size
+	var badge_size: Vector2 = (card.stats_badge.mesh as PlaneMesh).size
 	var artwork_corner: Vector2 = (card.card_2d.card_art.get_rect().end / Vector2(card.sub_viewport.size_2d_override) - Vector2(0.5, 0.5)) * size
-	var badge_corner := Vector2(card.might_badge.position.x, card.might_badge.position.z) + badge_size / 2.0
-	if not assert_test_true(badge_corner.is_equal_approx(artwork_corner - Vector2(0.01, 0.01)), "Expanded Might badge must sit inside the artwork's bottom-right corner, not the card's bottom (got %s; art %s)" % [badge_corner, artwork_corner]):
+	var badge_corner := Vector2(card.stats_badge.position.x, card.stats_badge.position.z) + badge_size / 2.0
+	if not assert_test_true(badge_corner.is_equal_approx(artwork_corner - Vector2(0.01, 0.01)), "Expanded stat badge must sit inside the artwork's bottom-right corner, not the card's bottom (got %s; art %s)" % [badge_corner, artwork_corner]):
 		return false
 	await card.getAnimator().go_to_rest().wait()
-	return assert_test_false(card.might_badge.visible, "Collapsing a hand card hides its Might badge again")
+	return assert_test_false(card.stats_badge.visible, "Collapsing a hand card hides its stat badge again")
 
 func test_card_badges_follow_stats_zones_and_face_visibility() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -2021,22 +2030,23 @@ func test_card_badges_follow_stats_zones_and_face_visibility() -> bool:
 	if not assert_test_equal(card.cost_value.text, "12", "Cost badge must update when costs change"):
 		return false
 	data.power = 8
+	data.toughness = 8
 	await game.execute_move_card(data, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	data.receiveDamage(3)
-	if not assert_test_true(card.might_badge.visible and not card.cost_badge.visible and card.might_value.text == "8" and card.life_value.text == "5", "Camp creatures must show power and remaining life instead of cost"):
+	if not assert_test_true(card.stats_badge.visible and not card.cost_badge.visible and card.power_value.text == "8" and card.life_value.text == "5", "Camp creatures must show power and remaining life instead of cost"):
 		return false
 	data.heal(1)
 	if not assert_test_equal(card.life_value.text, "6", "Healing must update the life badge"):
 		return false
 	await game.execute_move_card(data, GameZone.e.COMBAT_PLAYER_1)
-	if not assert_test_true(card.might_badge.visible and card.might_value.text == "8" and card.life_value.text == "6", "Frontline creatures must retain their current life display"):
+	if not assert_test_true(card.stats_badge.visible and card.power_value.text == "8" and card.life_value.text == "6", "Frontline creatures must retain their current life display"):
 		return false
 	card.setFlip(false)
-	if not assert_test_false(card.cost_badge.visible or card.might_badge.visible, "Face-down cards must never leak cost or Might"):
+	if not assert_test_false(card.cost_badge.visible or card.stats_badge.visible, "Face-down cards must never leak cost or creature stats"):
 		return false
 	card.setFlip(true)
 	await game.execute_move_card(data, GameZone.e.HAND_PLAYER)
-	if not assert_test_true(card.cost_badge.visible and not card.might_badge.visible, "Returning to the compact hand must restore cost-only badges"):
+	if not assert_test_true(card.cost_badge.visible and not card.stats_badge.visible, "Returning to the compact hand must restore cost-only badges"):
 		return false
 	return true
 
@@ -2044,18 +2054,18 @@ func test_card_badges_opponent_creatures_and_noncreatures() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
 	var card: Card = game.game_view.get_card_view(data)
 	card.setFlip(true)
-	if not assert_test_true(card.might_badge.visible and not card.cost_badge.visible, "Opponent Camp creatures must have the same stat badges"):
+	if not assert_test_true(card.stats_badge.visible and not card.cost_badge.visible, "Opponent Camp creatures must have the same stat badges"):
 		return false
 	await game.execute_move_card(data, GameZone.e.COMBAT_OPPONENT_2)
-	if not assert_test_true(card.might_badge.visible, "Opponent frontline creatures must retain their stat badges"):
+	if not assert_test_true(card.stats_badge.visible, "Opponent frontline creatures must retain their stat badges"):
 		return false
 	data._types.assign([CardData.CardType.RELIC])
 	data.dirty_data.emit()
-	if not assert_test_false(card.might_badge.visible, "Noncreatures must not receive creature life badges"):
+	if not assert_test_false(card.stats_badge.visible, "Noncreatures must not receive creature life badges"):
 		return false
 	card.setFlip(false)
 	data.current_zone = GameZone.e.HAND_AGGRO
-	return assert_test_false(card.cost_badge.visible or card.might_badge.visible, "Face-down opponent hands must not reveal badges")
+	return assert_test_false(card.cost_badge.visible or card.stats_badge.visible, "Face-down opponent hands must not reveal badges")
 
 func test_art_fallback_and_replacement() -> bool:
 	var data := CardData.new()
@@ -2143,12 +2153,53 @@ func test_child_growup_updates_live_artwork_and_popup() -> bool:
 	popup.hide_popup()
 	return assert_test_equal(child.cardName, "Punglynd Child", "An artwork change must preserve card identity")
 
+func test_drengr_dynamic_power_display_tracks_allies() -> bool:
+	var drengr: CardData = createCardFromName("Punglynd Drengr", GameZone.e.COMBAT_PLAYER_1)
+	var ally: CardData = createCardFromName("Punglynd Merchant", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var view: Card = game.game_view.get_card_view(drengr)
+	if not assert_test_equal([view.power_value.text, view.life_value.text], ["3", "3"], "Unaccompanied Drengr must display printed stats"):
+		return false
+	await game.execute_move_card(ally, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([view.power_value.text, view.life_value.text], ["4", "3"], "Advancing an ally must update displayed power without changing life"):
+		return false
+	await game.execute_move_card(ally, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	return assert_test_equal([view.power_value.text, view.life_value.text], ["3", "3"], "Retreating an ally must remove the displayed bonus")
+
+func test_independent_power_toughness_display_and_bonuses() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data("Name:Display stats\nTypes:Creature\nPower:2\nToughness:5")
+	var data: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(data)
+	var standalone: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
+	game.add_child(standalone)
+	standalone.set_card(data)
+	if not assert_test_true(GameHelper.matchesAllCriteria(card, GameHelper.parseCriteria("Toughness.5+MinToughness.4+MaxToughness.6"), game.runtime), "View filtering must support toughness criteria"):
+		return false
+	if not assert_test_equal([card.power_value.text, card.life_value.text, standalone.power_label.text, standalone.toughness_label.text], ["2", "5", "2", "5"], "Displays must use power and toughness independently"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [data], "ToughnessBonus": 2, "Duration": "EndOfTurn"}, data, game)
+	standalone.update_display()
+	if not assert_test_equal([card.power_value.text, card.life_value.text, standalone.toughness_label.text], ["2", "7", "7"], "Toughness bonuses must automatically update life without changing power"):
+		return false
+	if not assert_test_equal(standalone.toughness_label.get_theme_color("font_color"), Color.GREEN, "Increased toughness must have its own green stat color"):
+		return false
+	data.receiveDamage(3)
+	if not assert_test_equal(card.life_value.text, "4", "Remaining life must use effective toughness minus marked damage"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [data], "PowerBonus": 10, "Duration": "EndOfTurn"}, data, game)
+	standalone.update_display()
+	if not assert_test_equal([card.power_value.text, card.life_value.text], ["12", "4"], "Power bonuses must not silently increase remaining life"):
+		return false
+	if not assert_test_true(standalone.power_label.get_rect().end.x <= standalone.stat_separator.position.x and standalone.stat_separator.get_rect().end.x <= standalone.toughness_label.position.x, "Multi-digit power and toughness labels must not overlap"):
+		return false
+	return assert_test_true(card.power_value.modulate == Color.GREEN and card.life_value.modulate == Color.RED, "Power and damaged life must keep independent colors")
+
 func test_modified_stat_colors_in_2d_and_3d() -> bool:
 	var template := CardData.new()
 	template.cardName = "Stat color fixture"
 	template.addType(CardData.CardType.CREATURE)
 	template.goldCost = 3
 	template._power = 5
+	template._toughness = 5
 	var data: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var card: Card = game.game_view.get_card_view(data)
 	var standalone: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
@@ -2157,6 +2208,7 @@ func test_modified_stat_colors_in_2d_and_3d() -> bool:
 	for difference: int in [-1, 1, 0]:
 		data.goldCost = 3 + difference
 		data.power = 5 + difference
+		data.toughness = 5 + difference
 		data.dirty_data.emit()
 		standalone.update_display()
 		var changed_color: Color = Color.RED if difference < 0 else Color.GREEN
@@ -2168,13 +2220,13 @@ func test_modified_stat_colors_in_2d_and_3d() -> bool:
 			return false
 		if not assert_test_equal(card.cost_value.modulate, Color(0.12, 0.08, 0.02) if difference == 0 else cost_color, "3D costs must be green when reduced and red when increased"):
 			return false
-		if not assert_test_equal(card.might_value.modulate, Color.WHITE if difference == 0 else changed_color, "3D power must compare against original power independently of life"):
+		if not assert_test_equal(card.power_value.modulate, Color.WHITE if difference == 0 else changed_color, "3D power must compare against original power independently of life"):
 			return false
 		if not assert_test_equal(card.life_value.modulate, Color.WHITE, "Full life must remain neutral relative to current power, including with buffs and debuffs"):
 			return false
 	CardModifier.modify_card(data, "power_boost", {"amount": 2}, "EndOfTurn")
 	data.receiveDamage(1)
-	if not assert_test_true(card.might_value.modulate == Color.GREEN and card.life_value.modulate == Color.RED, "Buffed power and damaged life must have independent colors"):
+	if not assert_test_true(card.power_value.modulate == Color.GREEN and card.life_value.modulate == Color.RED, "Buffed power and damaged life must have independent colors"):
 		return false
 	data.heal(1)
 	if not assert_test_equal(card.life_value.modulate, Color.WHITE, "Healing to current maximum life must restore neutral color"):
@@ -2344,6 +2396,7 @@ func test_combat_life_display_waits_for_strike_but_effect_damage_is_immediate() 
 	var attacker: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var defender: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
 	defender.power = 10
+	defender.toughness = 10
 	defender.dirty_data.emit()
 	var card: Card = game.game_view.get_card_view(defender)
 	var view: GameView = game.game_view
@@ -2388,6 +2441,7 @@ func test_cancelled_combat_clears_pending_life_display() -> bool:
 	var attacker: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var defender: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
 	defender.power = 10
+	defender.toughness = 10
 	var view: GameView = game.game_view
 	view.begin_combat()
 	view.record_combat_hit(attacker, defender)
@@ -2630,6 +2684,7 @@ func test_redirected_draws_animate_from_each_deck_together() -> bool:
 func test_mixed_event_types_have_separate_presentation_groups() -> bool:
 	var target: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	target._power = 10
+	target._toughness = 10
 	var texts: Array[String] = []
 	var timestamps: Array[int] = []
 	var observer: Callable = func(child: Node) -> void:
@@ -3039,6 +3094,7 @@ func test_container_visualizer_graveyard_selection() -> bool:
 	graveyard_creature.cardName = "GraveyardCreature"
 	graveyard_creature.goldCost = 0
 	graveyard_creature._power = 2
+	graveyard_creature._toughness = 2
 	graveyard_creature.addType(CardData.CardType.CREATURE)
 	graveyard_creature.playerControlled = true
 	graveyard_creature.playerOwned = true
@@ -3268,6 +3324,7 @@ func test_death_from_the_grave_targeting() -> bool:
 	gc_tpl.cardName = "TestGraveyardCreature"
 	gc_tpl.addType(CardData.CardType.CREATURE)
 	gc_tpl._power = 3
+	gc_tpl._toughness = 3
 	var gc = game.createCardData(gc_tpl, GameZone.e.GRAVEYARD_PLAYER, true)
 	createCardFromName("Goblin", GameZone.e.GRAVEYARD_PLAYER)
 
@@ -3275,6 +3332,7 @@ func test_death_from_the_grave_targeting() -> bool:
 	opp_tpl.cardName = "TestOpponentCreature"
 	opp_tpl.addType(CardData.CardType.CREATURE)
 	opp_tpl._power = 5  # Survives 3 damage
+	opp_tpl._toughness = 5  # Survives 3 damage
 	var opp = game.createCardData(opp_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	var spell_tpl = CardData.new()

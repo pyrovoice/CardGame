@@ -4,7 +4,7 @@ class_name CorruptedKeyword
 ## Handles all special effects for the Corrupted keyword.
 ##
 ## Effects fire in this order when Corrupted is applied to a creature:
-##   1. on_apply  — power boost (+1 per gold cost) + switch control to player
+##   1. on_apply  — +1/+1 per gold cost + switch control to player
 ##   2. On death  — add a random Punglynd_Corrupted card to the player's hand
 ##
 ## The "on combat received" effect is wired in CombatResolver after damage
@@ -25,10 +25,10 @@ func on_apply(card: CardData, game: MatchRuntime) -> void:
 
 	print("☠️ [CORRUPTED] Applying to: ", card.cardName)
 
-	# 1. Power boost: +1 might per gold cost
+	# 1. Grant +1/+1 per gold cost.
 	if card.goldCost > 0:
-		CardModifier.modify_card(card, "power_boost", {"amount": card.goldCost}, "Permanent")
-		print("  ⚔️  Power +", card.goldCost, " (cost ", card.goldCost, ")")
+		CardModifier.modify_card(card, "stats", {"power": card.goldCost, "toughness": card.goldCost}, "Permanent")
+		print("  ⚔️  +", card.goldCost, "/+", card.goldCost, " (cost ", card.goldCost, ")")
 
 	# 2. Switch control to the player
 	card.playerOwned       = !card.playerOwned

@@ -1,6 +1,7 @@
 Name:Grave Whisperer
 ManaCost:2
 Power:1
+Toughness:1
 Types:Creature Cultist
 K:Elusive
 T:Mode$ Strikes | ValidCard$ Card.Self | Execute$ TrigSteal

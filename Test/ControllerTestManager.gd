@@ -69,6 +69,7 @@ func _runtime_creature(runtime: MatchRuntime, card_name: String, zone: GameZone.
 	template.cardName = card_name
 	template.addType(CardData.CardType.CREATURE)
 	template._power = power
+	template._toughness = power
 	template.goldCost = cost
 	return runtime.createCardData(template, zone, player_side)
 
@@ -491,7 +492,7 @@ func test_match_runtime_activated_abilities_and_lifetime_without_scene() -> bool
 	var source: CardData = _runtime_creature(runtime, "Runtime pump", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var target: CardData = _runtime_creature(runtime, "Runtime pump target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var ability := ActivatedAbility.new(source, EffectType.Type.PUMP)
-	ability.effect_parameters = {"PowerBonus": 2, "Duration": "EndOfTurn"}
+	ability.effect_parameters = {"PowerBonus": 2, "ToughnessBonus": 2, "Duration": "EndOfTurn"}
 	ability.targeting_requirements = {"ValidTargets": "Creature"}
 	ability.activation_costs = [{"type": "PayMana", "amount": 1}]
 	ability.exhausts_on_use = true
@@ -973,6 +974,7 @@ func test_card_filter_explicit_pool_preserves_dialect_and_order() -> bool:
 	creature.addSubtype("Grown-up")
 	creature.goldCost = 2
 	creature._power = 4
+	creature._toughness = 4
 	creature.additionalCosts.append({"cost_type": "Replace"})
 	var token := CardData.new()
 	token.addType(CardData.CardType.CREATURE)
@@ -980,6 +982,7 @@ func test_card_filter_explicit_pool_preserves_dialect_and_order() -> bool:
 	token.isToken = true
 	token.playerControlled = false
 	token._power = 2
+	token._toughness = 2
 	var spell := CardData.new()
 	spell.addType(CardData.CardType.SPELL)
 	var pool: Array[CardData] = [creature, token, spell]
@@ -988,12 +991,12 @@ func test_card_filter_explicit_pool_preserves_dialect_and_order() -> bool:
 		{"filter": "Creature.Goblin.Grown-up", "expected": [creature]},
 		{"filter": "Card.Other+Creature", "expected": [token]},
 		{"filter": "Creature+OppCtrl+Token", "expected": [token]},
-		{"filter": "Creature+You Control+Cost.2+Might>3+HasReplace", "expected": [creature]},
+		{"filter": "Creature+You Control+Cost.2+Power>3+HasReplace", "expected": [creature]},
 		{"filter": "Creature+Opponent Control", "expected": [token]},
 		{"filter": "Instant/Sorcery/Spell", "expected": [spell]},
 		{"filter": "Spell/Creature.Goblin/Spell", "expected": [spell, creature, token]},
-		{"filter": "Creature+Might>4", "expected": []},
-		{"filter": "Creature+Might>invalid", "expected": []},
+		{"filter": "Creature+Power>4", "expected": []},
+		{"filter": "Creature+Power>invalid", "expected": []},
 		{"filter": "Cost", "expected": []},
 		{"filter": "MissingSubtype", "expected": []},
 		{"filter": "", "expected": pool}
@@ -1537,6 +1540,7 @@ func test_original_stats_survive_modification_and_copying() -> bool:
 	if not assert_test_equal([card.get_original_stat("power"), card.get_original_stat("goldCost")], [2, 1], "Original stats must come from the loaded definition"):
 		return false
 	card.power = 4
+	card.toughness = 4
 	card.goldCost = 0
 	card.durability = 1
 	card.capture_original_stats()
@@ -1662,6 +1666,7 @@ func test_giant_vs_one_small() -> bool:
 	giant_tpl.cardName = "Test Giant"
 	giant_tpl.addType(CardData.CardType.CREATURE)
 	giant_tpl._power = 3
+	giant_tpl._toughness = 3
 	giant_tpl.add_keyword("Giant")
 	var giant = game.createCardData(giant_tpl, GameZone.e.COMBAT_PLAYER_1, true)
 
@@ -1669,6 +1674,7 @@ func test_giant_vs_one_small() -> bool:
 	small_tpl.cardName = "Test Small"
 	small_tpl.addType(CardData.CardType.CREATURE)
 	small_tpl._power = 2
+	small_tpl._toughness = 2
 	var small = game.createCardData(small_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
@@ -1688,6 +1694,7 @@ func test_giant_vs_two_small() -> bool:
 	giant_tpl.cardName = "Test Giant"
 	giant_tpl.addType(CardData.CardType.CREATURE)
 	giant_tpl._power = 99
+	giant_tpl._toughness = 99
 	giant_tpl.add_keyword("Giant")
 	var giant = game.createCardData(giant_tpl, GameZone.e.COMBAT_PLAYER_1, true)
 
@@ -1695,12 +1702,14 @@ func test_giant_vs_two_small() -> bool:
 	small_a_tpl.cardName = "Test Small A"
 	small_a_tpl.addType(CardData.CardType.CREATURE)
 	small_a_tpl._power = 2
+	small_a_tpl._toughness = 2
 	var small_a = game.createCardData(small_a_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	var small_b_tpl = CardData.new()
 	small_b_tpl.cardName = "Test Small B"
 	small_b_tpl.addType(CardData.CardType.CREATURE)
 	small_b_tpl._power = 3
+	small_b_tpl._toughness = 3
 	var small_b = game.createCardData(small_b_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
@@ -1726,6 +1735,7 @@ func test_giant_vs_giant_and_small() -> bool:
 	player_giant_tpl.cardName = "Test Player Giant"
 	player_giant_tpl.addType(CardData.CardType.CREATURE)
 	player_giant_tpl._power = 5
+	player_giant_tpl._toughness = 5
 	player_giant_tpl.add_keyword("Giant")
 	var player_giant = game.createCardData(player_giant_tpl, GameZone.e.COMBAT_PLAYER_1, true)
 
@@ -1733,6 +1743,7 @@ func test_giant_vs_giant_and_small() -> bool:
 	player_small_tpl.cardName = "Test Player Small"
 	player_small_tpl.addType(CardData.CardType.CREATURE)
 	player_small_tpl._power = 2
+	player_small_tpl._toughness = 2
 	var player_small = game.createCardData(player_small_tpl, GameZone.e.COMBAT_PLAYER_1, true)
 
 	# Opponent: [Small (3), Giant (4)] -> Small occupies column 0, Giant occupies columns 1-2
@@ -1740,12 +1751,14 @@ func test_giant_vs_giant_and_small() -> bool:
 	opponent_small_tpl.cardName = "Test Opponent Small"
 	opponent_small_tpl.addType(CardData.CardType.CREATURE)
 	opponent_small_tpl._power = 3
+	opponent_small_tpl._toughness = 3
 	var opponent_small = game.createCardData(opponent_small_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	var opponent_giant_tpl = CardData.new()
 	opponent_giant_tpl.cardName = "Test Opponent Giant"
 	opponent_giant_tpl.addType(CardData.CardType.CREATURE)
 	opponent_giant_tpl._power = 4
+	opponent_giant_tpl._toughness = 4
 	opponent_giant_tpl.add_keyword("Giant")
 	var opponent_giant = game.createCardData(opponent_giant_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
@@ -1773,6 +1786,7 @@ func test_cast_discount_requires_empty_location() -> bool:
 	discount_tpl.addType(CardData.CardType.CREATURE)
 	discount_tpl.goldCost = 2
 	discount_tpl._power = 1
+	discount_tpl._toughness = 1
 	discount_tpl.additionalCosts.append({"cost_type": "CastDiscount", "amount": 1})
 	var discount_card = game.createCardData(discount_tpl, GameZone.e.HAND_PLAYER, true)
 
@@ -1782,6 +1796,7 @@ func test_cast_discount_requires_empty_location() -> bool:
 	occupant_tpl.cardName = "Test Occupant"
 	occupant_tpl.addType(CardData.CardType.CREATURE)
 	occupant_tpl._power = 1
+	occupant_tpl._toughness = 1
 	game.createCardData(occupant_tpl, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 
 	# Step 3: Set player gold to 1 - not enough for the base cost of 2, only enough with the discount
@@ -1846,6 +1861,7 @@ func test_cast_discount_applies_even_with_full_gold() -> bool:
 	discount_tpl.addType(CardData.CardType.CREATURE)
 	discount_tpl.goldCost = 2
 	discount_tpl._power = 1
+	discount_tpl._toughness = 1
 	discount_tpl.additionalCosts.append({"cost_type": "CastDiscount", "amount": 1})
 	var discount_card = game.createCardData(discount_tpl, GameZone.e.HAND_PLAYER, true)
 
@@ -1879,6 +1895,7 @@ func test_camp_to_combat_flow() -> bool:
 	player_tpl.addType(CardData.CardType.CREATURE)
 	player_tpl.goldCost = 0
 	player_tpl._power = 5
+	player_tpl._toughness = 5
 	var player_card = game.createCardData(player_tpl, GameZone.e.HAND_PLAYER, true)
 
 	await game.tryPlayCard(player_card, GameZone.e.COMBAT_PLAYER_1)
@@ -1893,6 +1910,7 @@ func test_camp_to_combat_flow() -> bool:
 	opponent_tpl.cardName = "Test Camp Defender"
 	opponent_tpl.addType(CardData.CardType.CREATURE)
 	opponent_tpl._power = 2
+	opponent_tpl._toughness = 2
 	var opponent_card = game.createCardData(opponent_tpl, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 
 	# Step 3: Start combat (first click) - the opponent's Camp creature should move into the fight
@@ -2379,11 +2397,154 @@ func test_legacy_tap_cost_preserves_other_costs_and_ability_exhaustion() -> bool
 			return false
 	return assert_test_equal(game.game_data.player_gold.value, 2, "Each repeated activation must still pay its gold cost")
 
+func test_power_and_toughness_are_independent_combat_stats() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data("Name:Independent stats\nTypes:Creature\nPower:7\nToughness:3")
+	if not assert_test_equal([template.power, template.toughness], [7, 3], "Parser must read independent base stats"):
+		return false
+	var card: CardData = game.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var enemy: CardData = createTestCard("Tough opponent", 0, 1)
+	enemy.toughness = 10
+	await game.execute_move_card(enemy, GameZone.e.COMBAT_OPPONENT_1)
+	await game.resolveCombatInZone(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([enemy.damage, card.damage, card.get_remaining_life()], [7, 1, 2], "Power must control strike damage while toughness controls remaining life"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [card], "NumDamage": 2}, enemy, game)
+	return assert_test_equal(card.current_zone, GameZone.e.GRAVEYARD_PLAYER, "Lethal damage must use toughness, not higher power")
+
+func test_stat_bonuses_and_expiry_are_independent() -> bool:
+	var card: CardData = createTestCard("Stat modifier fixture", 0, 3)
+	card.toughness = 6
+	await game.execute_move_card(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [card], "PowerBonus": 2, "Duration": "EndOfTurn"}, card, game)
+	if not assert_test_equal([card.power, card.toughness], [5, 6], "A power-only bonus must not grant life"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [card], "ToughnessBonus": 3, "Duration": "EndOfTurn"}, card, game)
+	if not assert_test_equal([card.power, card.toughness], [5, 9], "A toughness-only bonus must not increase damage"):
+		return false
+	card.damage = 4
+	var power_effect: TemporaryEffect = card.temporary_effects[0]
+	card.clear_temporary_effect(power_effect)
+	if not assert_test_equal([card.power, card.toughness, card.damage], [3, 9, 4], "Losing power must not consume marked damage"):
+		return false
+	var copy: CardData = CardLoaderAL.duplicateCardScript(card)
+	if not assert_test_equal([copy.power, copy.toughness, copy.get_original_stat("toughness")], [3, 6, 3], "Copying must preserve base stats and original toughness without modifiers"):
+		return false
+	await game.trigger_phase("EndOfTurn")
+	return assert_test_equal([card.power, card.toughness, card.damage], [3, 6, 1], "Expiring bonus toughness must consume only its own bonus damage")
+
+func test_clone_excludes_stat_modifiers_and_recalculates_continuous_bonus() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Clone fixture\nTypes:Creature\nPower:3\nToughness:5")
+	var source: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 2, "ToughnessBonus": 4, "Duration": "Permanent"
+	}, source, game)
+	source.damage = 2
+	var clone: CardData = game.createCardData(source, GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	if not assert_test_equal([clone.power, clone.toughness, clone.damage, clone.temporary_effects.size()], [3, 5, 0, 0], "Clones must omit stat bonuses, marked damage, and modifier records"):
+		return false
+	source.add_temporary_effect(TemporaryEffect.create_power_boost_effect(20, TemporaryEffect.Duration.CUSTOM, null, true))
+	source.add_temporary_effect(TemporaryEffect.create_toughness_boost_effect(30, TemporaryEffect.Duration.CUSTOM, null, true))
+	var replacement_clone: CardData = CardLoaderAL.duplicateCardScript(source)
+	if not assert_test_equal([replacement_clone.power, replacement_clone.toughness], [3, 5], "Replacement stat modifiers must not become cloned base stats"):
+		return false
+	var drengr: CardData = createCardFromName("Punglynd Drengr", GameZone.e.COMBAT_PLAYER_1)
+	createCardFromName("Punglynd Merchant", GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(drengr.power, 4, "Source Drengr must have a live conditional bonus"):
+		return false
+	var camp_clone: CardData = game.createCardData(drengr, GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	if not assert_test_equal([camp_clone.power, camp_clone.toughness], [3, 3], "Cloned Drengr must not bake in its source's frontline bonus"):
+		return false
+	await game.execute_move_card(camp_clone, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(camp_clone.power, 5, "Cloned Drengr must calculate its own bonus once from its new formation"):
+		return false
+	await game.execute_move_card(camp_clone, GameZone.e.LOCATION_3_PLAYER_CAMP)
+	return assert_test_equal(camp_clone.power, 3, "Retreat must remove the clone's entire conditional bonus")
+
+func test_weaken_toughness_formula_matches_literal_reduction() -> bool:
+	var remembered: CardData = createTestCard("Remembered toughness", 0, 3)
+	var target: CardData = createTestCard("Formula target", 0, 2)
+	target.toughness = 10
+	await game.execute_move_card(target, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var context := ResolutionContext.new()
+	context.remembered_cards = [remembered]
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.WEAKEN, {
+		"Targets": [target], "ToughnessBonus": "Card.Remembered.Toughness",
+		"Duration": "EndOfTurn", "ResolutionContext": context
+	}, remembered, game)
+	if not assert_test_true(result.success and target.toughness == 7 and target.power == 2, "Toughness-only formulas must execute rather than being skipped"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.WEAKEN, {
+		"Targets": [target], "ToughnessBonus": 3, "Duration": "EndOfTurn"
+	}, remembered, game)
+	if not assert_test_equal([target.power, target.toughness], [2, 4], "Literal and formula reductions must subtract the same amount"):
+		return false
+	var empty_context := ResolutionContext.new()
+	await EffectFactory.execute_effect(EffectType.Type.WEAKEN, {
+		"Targets": [target], "ToughnessBonus": "Card.Remembered.Toughness",
+		"Duration": "EndOfTurn", "ResolutionContext": empty_context
+	}, remembered, game)
+	return assert_test_equal(target.toughness, 4, "A formula resolving to zero must not reduce toughness")
+
+func test_toughness_parser_filters_and_formulas() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Toughness parser\nTypes:Creature\nPower:1\nToughness:7\n" +
+		"A:AB$ Pump | Target$ Self | ToughnessBonus$ 2 | Duration$ EndOfTurn\n" +
+		"T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ Bonus\n" +
+		"SVar:Bonus$ Pump | Target$ Self | PowerBonus$ 2 | ToughnessBonus$ 3 | Duration$ EndOfTurn")
+	var card: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_true(await game.runtime.abilities.activateAbility(card, card.activated_abilities[0], game.runtime), "Activated toughness-only bonuses must parse and execute"):
+		return false
+	if not assert_test_equal([card.power, card.toughness], [1, 9], "Activated bonus must only affect toughness"):
+		return false
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, card)
+	if not assert_test_equal([card.power, card.toughness], [3, 12], "Triggered effects must parse both bonuses"):
+		return false
+	for shared_helper: bool in [false, true]:
+		var valid_criteria: Dictionary = GameHelper.parseCriteria("Creature+Toughness.12+MinToughness.11+MaxToughness.13") if shared_helper else GameUtility.parseCriteria("Creature+Toughness.12+MinToughness.11+MaxToughness.13")
+		var invalid_criteria: Dictionary = GameHelper.parseCriteria("MaxToughness.10") if shared_helper else GameUtility.parseCriteria("MaxToughness.10")
+		var matches_valid: bool = GameUtility.matchesCardDataCriteria(card, valid_criteria)
+		var matches_invalid: bool = GameUtility.matchesCardDataCriteria(card, invalid_criteria)
+		if not assert_test_true(matches_valid, "Selection criteria must use effective toughness"):
+			return false
+		if not assert_test_false(matches_invalid, "Toughness filter must reject insufficient maximums"):
+			return false
+	var pool: Array[CardData] = [card]
+	if not assert_test_equal(CardFilter.select("Creature+Toughness>10", pool), pool, "Payment filters must support toughness thresholds"):
+		return false
+	if not assert_test_true(game.runtime.abilities.evaluateCondition("Self.Toughness>Self.Power", card, game.runtime), "Condition comparisons must support toughness"):
+		return false
+	var context := ResolutionContext.new()
+	context.remembered_cards = [card]
+	if not assert_test_equal(Effect.resolve_numeric("Card.Remembered.Toughness", context), 12, "Remembered formulas must use effective toughness"):
+		return false
+	return assert_test_true(KeywordManager.get_keyword_text("Offensive").is_empty() and KeywordManager.get_keyword_text("Defensive").is_empty(), "Retired keywords must no longer expose reminders")
+
+func test_drengr_dynamic_power_and_hersir_toughness() -> bool:
+	var drengr: CardData = createCardFromName("Punglynd Drengr", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var hersir: CardData = createCardFromName("Punglynd Hersir", GameZone.e.COMBAT_PLAYER_1)
+	var child: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_PLAYER_1)
+	child.isToken = true
+	var goblin: CardData = createCardFromName("goblin", GameZone.e.COMBAT_PLAYER_1)
+	goblin.isToken = true
+	createCardFromName("Punglynd Merchant", GameZone.e.COMBAT_PLAYER_2)
+	if not assert_test_equal([hersir.power, hersir.toughness, drengr.power], [2, 5, 3], "Defensive 3 must become printed toughness and Camp Drengr must have no attack bonus"):
+		return false
+	await game.execute_move_card(drengr, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([drengr.power, drengr.toughness], [5, 3], "Drengr must gain power for the non-token ally and Child, excluding other tokens and locations"):
+		return false
+	await game.execute_move_card(child, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_equal(drengr.power, 4, "Drengr power must update when an eligible ally leaves the frontline"):
+		return false
+	await game.execute_move_card(drengr, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	return assert_test_equal(drengr.power, 3, "Drengr's dynamic bonus must disappear on retreat")
+
 func test_losing_bonus_health_reduces_marked_damage() -> bool:
 	for marked: int in [0, 1, 2, 3]:
 		var card := CardData.new()
 		card._power = 2
-		var bonus: TemporaryEffect = TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
+		card._toughness = 2
+		var bonus: TemporaryEffect = TemporaryEffect.create_toughness_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
 		card.add_temporary_effect(bonus)
 		card.damage = marked
 		card.clear_temporary_effect(bonus)
@@ -2394,32 +2555,34 @@ func test_losing_bonus_health_reduces_marked_damage() -> bool:
 			return false
 	var stacked := CardData.new()
 	stacked._power = 3
-	var first: TemporaryEffect = TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
-	var second: TemporaryEffect = TemporaryEffect.create_power_boost_effect(3, TemporaryEffect.Duration.CUSTOM)
+	stacked._toughness = 3
+	var first: TemporaryEffect = TemporaryEffect.create_toughness_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
+	var second: TemporaryEffect = TemporaryEffect.create_toughness_boost_effect(3, TemporaryEffect.Duration.CUSTOM)
 	stacked.add_temporary_effect(first)
 	stacked.add_temporary_effect(second)
 	stacked.damage = 6
 	stacked.clear_temporary_effect(first)
-	if not assert_test_equal([stacked.power, stacked.damage], [6, 4], "Removing one stacked bonus must preserve the other bonus and its remaining damage"):
+	if not assert_test_equal([stacked.toughness, stacked.damage], [6, 4], "Removing one stacked bonus must preserve the other bonus and its remaining damage"):
 		return false
 	stacked.clear_temporary_effect(second)
-	return assert_test_equal([stacked.power, stacked.damage], [3, 1], "Each removed bonus must consume only its own lost health")
+	return assert_test_equal([stacked.toughness, stacked.damage], [3, 1], "Each removed bonus must consume only its own lost health")
 
 func test_bonus_health_removal_uses_effective_loss_not_modifier_amount() -> bool:
 	var card := CardData.new()
 	card._power = 3
-	var bonus: TemporaryEffect = TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
-	var override: TemporaryEffect = TemporaryEffect.create_power_boost_effect(7, TemporaryEffect.Duration.CUSTOM, null, true)
+	card._toughness = 3
+	var bonus: TemporaryEffect = TemporaryEffect.create_toughness_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN)
+	var override: TemporaryEffect = TemporaryEffect.create_toughness_boost_effect(7, TemporaryEffect.Duration.CUSTOM, null, true)
 	card.add_temporary_effect(bonus)
 	card.add_temporary_effect(override)
 	card.damage = 4
 	card.clear_temporary_effect(bonus)
-	if not assert_test_equal([card.power, card.damage], [7, 4], "Removing an overridden bonus must not consume damage when effective health did not fall"):
+	if not assert_test_equal([card.toughness, card.damage], [7, 4], "Removing an overridden bonus must not consume damage when effective health did not fall"):
 		return false
 	card.clear_temporary_effect(override)
 	if not assert_test_equal([card.power, card.damage], [3, 0], "Removing a replacement bonus must consume its actual effective health loss"):
 		return false
-	var penalty: TemporaryEffect = TemporaryEffect.create_power_boost_effect(-2, TemporaryEffect.Duration.END_OF_TURN)
+	var penalty: TemporaryEffect = TemporaryEffect.create_toughness_boost_effect(-2, TemporaryEffect.Duration.END_OF_TURN)
 	card.add_temporary_effect(penalty)
 	card.damage = 1
 	card.clear_temporary_effect(penalty)
@@ -2430,8 +2593,8 @@ func test_bonus_health_removal_uses_effective_loss_not_modifier_amount() -> bool
 
 func test_pointholder_bonus_expiry_preserves_survival_without_healing() -> bool:
 	var card: CardData = createCardFromName("Punglynd Pointholder", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [card], "PowerBonus": 2, "Duration": "EndOfTurn"}, card, game.runtime)
-	if not assert_test_equal(card.power, 4, "Pointholder must receive its temporary might through the normal Pump event"):
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [card], "PowerBonus": 2, "ToughnessBonus": 2, "Duration": "EndOfTurn"}, card, game.runtime)
+	if not assert_test_equal([card.power, card.toughness], [4, 4], "Pointholder must receive +2/+2 through the normal Pump event"):
 		return false
 	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [card], "NumDamage": 3}, card, game.runtime)
 	var healed: Array[CardData] = []
@@ -2555,7 +2718,7 @@ func test_growth_spell_pump() -> bool:
 		return false
 	
 	var temp_effects = target_creature.get_temporary_effects_by_duration(TemporaryEffect.Duration.END_OF_TURN)
-	if not assert_test_equal(temp_effects.size(), 1, "Should have 1 end-of-turn effect"):
+	if not assert_test_equal(temp_effects.size(), 2, "Should track independent power and toughness end-of-turn effects"):
 		return false
 	
 	# Step 7: Verify Growth spell went to graveyard
@@ -2620,7 +2783,7 @@ func test_punglynd_child_growup():
 	game.damage_dealt.connect(func(card: CardData, _context: Dictionary) -> void: damage_notices.append(card))
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	for card: CardData in [fighter, defender]:
-		if not assert_test_true("Grown-up" in card.subtypes, "Both frontlines must grow up after participating, even with zero might"):
+		if not assert_test_true("Grown-up" in card.subtypes, "Both frontlines must grow up after participating, even with zero power"):
 			return false
 		if not assert_test_equal(card.cardArt, grownup_art, "Both controllers' fighting Children must switch to grown-up artwork"):
 			return false
@@ -3306,6 +3469,7 @@ func test_elusive_position_swap() -> bool:
 	elusive_template.cardName = "Elusive Test Card"
 	elusive_template.addType(CardData.CardType.CREATURE)
 	elusive_template.power = 1
+	elusive_template.toughness = 1
 	elusive_template.goldCost = 1
 	elusive_template.text_box = "Elusive"  # Keyword will be parsed by game.createCardData
 	
@@ -3313,18 +3477,21 @@ func test_elusive_position_swap() -> bool:
 	regular_template_1.cardName = "Regular Card 1"
 	regular_template_1.addType(CardData.CardType.CREATURE)
 	regular_template_1.power = 2
+	regular_template_1.toughness = 2
 	regular_template_1.goldCost = 1
 	
 	var regular_template_2 = CardData.new()
 	regular_template_2.cardName = "Regular Card 2"
 	regular_template_2.addType(CardData.CardType.CREATURE)
 	regular_template_2.power = 3
+	regular_template_2.toughness = 3
 	regular_template_2.goldCost = 1
 	
 	var dummy_template = CardData.new()
 	dummy_template.cardName = "Dummy Card"
 	dummy_template.addType(CardData.CardType.CREATURE)
 	dummy_template.power = 1
+	dummy_template.toughness = 1
 	dummy_template.goldCost = 1
 	
 	# Step 2: Use game.createCardData to properly create cards with all abilities registered
@@ -4230,7 +4397,7 @@ func test_alternative_resolve() -> bool:
 		"Name:TestAlternativeResolveCard\n" +
 		"ManaCost:0\n" +
 		"Types:Creature\n" +
-		"Power:0\n" +
+		"Power:0\nToughness:0\n" +
 		"T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ ElderEffect\n" +
 		"SVar:ElderEffect$ AddType | ValidCard$ YouCtrl+Name<Punglynd Child>+!Grown-up | Types$ Grown-up | Duration$ Permanent | Choice$ Random | NumCard$ 1 | AlternativeResolve$ ElderFallback\n" +
 		"SVar:ElderFallback$ CreateToken | TokenScript$ Punglynd Child\n" +
@@ -4362,6 +4529,7 @@ func test_sub_ability_move_and_pump() -> bool:
 	gc_tpl.cardName = "TestGraveyardCreature"
 	gc_tpl.addType(CardData.CardType.CREATURE)
 	gc_tpl._power = 3
+	gc_tpl._toughness = 3
 	var gc = game.createCardData(gc_tpl, GameZone.e.GRAVEYARD_PLAYER, true)
 
 	# Opponent creature: power 5 (survives 3 damage)
@@ -4369,6 +4537,7 @@ func test_sub_ability_move_and_pump() -> bool:
 	opp_tpl.cardName = "TestOpponentCreature"
 	opp_tpl.addType(CardData.CardType.CREATURE)
 	opp_tpl._power = 5
+	opp_tpl._toughness = 5
 	var opp = game.createCardData(opp_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 	if not assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).has(gc),
@@ -4417,6 +4586,7 @@ func test_sub_ability_move_and_pump() -> bool:
 	gc2_tpl.cardName = "TestGraveyardCreature2"
 	gc2_tpl.addType(CardData.CardType.CREATURE)
 	gc2_tpl._power = 2
+	gc2_tpl._toughness = 2
 	var gc2 = game.createCardData(gc2_tpl, GameZone.e.GRAVEYARD_PLAYER, true)
 
 	setPlayerGold(1)
@@ -4718,7 +4888,7 @@ func _make_weaken_template() -> CardData:
 	var card_text: String = (
 		"Name:Test Weaken Golem\n" +
 		"Types:Creature Construct\n" +
-		"Power:2\n" +
+		"Power:2\nToughness:2\n" +
 		"T:Mode$ WouldFight | Execute$ WeakenOpponent\n" +
 		"SVar:WeakenOpponent$ Weaken | Affected$ Card.InFrontOfMe | TargetCondition$ Target.Power>Self.Power | Duration$ EndOfTurn\n"
 	)
@@ -4729,6 +4899,7 @@ func _make_weaken_opponent(power: int) -> CardData:
 	template.cardName = "Test Opponent Fighter"
 	template.addType(CardData.CardType.CREATURE)
 	template._power = power
+	template._toughness = power
 	return template
 
 func test_weaken_before_strike_power_boundary() -> bool:
@@ -4780,7 +4951,7 @@ func test_weaken_before_strike_location_and_duration() -> bool:
 
 func test_weaken_before_strike_columns_and_fixed_amount() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
-		"Name:Test Giant\nTypes:Creature\nPower:2\n" +
+		"Name:Test Giant\nTypes:Creature\nPower:2\nToughness:2\n" +
 		"T:Mode$ WouldFight | Execute$ WeakenOpponent\n" +
 		"SVar:WeakenOpponent$ Weaken | Affected$ Card.InFrontOfMe | Pow$ 2 | Duration$ EndOfTurn\n"
 	)
@@ -5073,7 +5244,7 @@ func test_state_checks_run_after_non_damage_effect_before_triggers() -> bool:
 	var observed_zones: Array[GameZone.e] = []
 	var callback: Callable = func(_value, _old): observed_zones.append(game.game_data.get_card_zone(target))
 	game.game_data.commander_gold.value_changed.connect(callback)
-	await EffectFactory.execute_effect(EffectType.Type.WEAKEN, {"Targets": [target], "PowerBonus": 3}, observer, game)
+	await EffectFactory.execute_effect(EffectType.Type.WEAKEN, {"Targets": [target], "PowerBonus": 3, "ToughnessBonus": 3}, observer, game)
 	game.game_data.commander_gold.value_changed.disconnect(callback)
 	if not assert_test_equal(game.game_data.get_card_zone(target), GameZone.e.GRAVEYARD_PLAYER, "Non-damage effects should automatically cause state-based deaths"):
 		return false
@@ -5270,6 +5441,7 @@ func _rest_scenario_creature(card_name: String, zone: GameZone.e, player_side: b
 	template.cardName = card_name
 	template.addType(CardData.CardType.CREATURE)
 	template._power = power
+	template._toughness = power
 	return game.createCardData(template, zone, player_side)
 
 func _rest_scenario_move_on_event(source: CardData, target: CardData, event: TriggeredAbility.GameEventType) -> TriggeredAbility:
@@ -5458,6 +5630,7 @@ func test_rest_heals_camp_creatures_on_both_sides() -> bool:
 	template.cardName = "Resting Creature"
 	template.addType(CardData.CardType.CREATURE)
 	template._power = 10
+	template._toughness = 10
 	var player: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var opponent: CardData = game.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var fighter: CardData = game.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
@@ -5466,6 +5639,7 @@ func test_rest_heals_camp_creatures_on_both_sides() -> bool:
 	relic_template.cardName = "Resting Relic"
 	relic_template.addType(CardData.CardType.RELIC)
 	relic_template._power = 10
+	relic_template._toughness = 10
 	var relic: CardData = game.createCardData(relic_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	for card: CardData in [player, opponent, fighter, other_location, relic]:
 		card.receiveDamage(2)
@@ -5483,6 +5657,7 @@ func test_rest_heals_camp_creatures_on_both_sides() -> bool:
 func test_rest_healing_uses_replacement_effect() -> bool:
 	var creature: CardData = _make_exhaustion_test_creature("Rest Heal Replacement")
 	creature.power = 10
+	creature.toughness = 10
 	creature.receiveDamage(3)
 	var effect: _RestHealReplacementEffect = _RestHealReplacementEffect.new(
 		creature, {"EventType": EffectType.Type.HEAL}, {})
@@ -6638,7 +6813,7 @@ func test_recycle_card_can_be_prevented_without_channeling() -> bool:
 
 func test_card_channeled_trigger_is_parsed_and_fires() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
-		"Name:Channel Observer\nTypes:Creature\nPower:1\n" +
+		"Name:Channel Observer\nTypes:Creature\nPower:1\nToughness:1\n" +
 		"T:Mode$ CardChanneled | ValidCard$ Card | Execute$ Gain\n" +
 		"SVar:Gain$ AddGold | Amount$ 2")
 	if not assert_test_equal(template.triggered_abilities.size(), 1, "CardChanneled trigger should parse"):
@@ -6658,7 +6833,7 @@ func test_card_channeled_trigger_is_parsed_and_fires() -> bool:
 func test_channel_and_recycle_unregister_card_abilities() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).clear()
 	var template: CardData = CardLoaderAL.parse_card_data(
-		"Name:Removed Observer\nTypes:Creature\nPower:1\n" +
+		"Name:Removed Observer\nTypes:Creature\nPower:1\nToughness:1\n" +
 		"T:Mode$ CardChanneled | TriggerZones$ Any | Execute$ Gain\n" +
 		"SVar:Gain$ AddGold | Amount$ 2")
 	var hand_card: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
@@ -6676,7 +6851,7 @@ func test_channel_and_recycle_unregister_card_abilities() -> bool:
 
 func test_channeled_card_can_trigger_before_cleanup() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
-		"Name:Channel Self\nTypes:Creature\nPower:1\n" +
+		"Name:Channel Self\nTypes:Creature\nPower:1\nToughness:1\n" +
 		"T:Mode$ CardChanneled | TriggerZones$ Hand | ValidCard$ Card.Self | Execute$ Gain\n" +
 		"SVar:Gain$ AddGold | Amount$ 2")
 	var card: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
@@ -7201,6 +7376,7 @@ func test_childbearer_redirects_damage_until_end_of_turn() -> bool:
 		return false
 	var source: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	source._power = 20
+	source._toughness = 20
 	var target: CardData = _rest_scenario_creature("Protected Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var other: CardData = _rest_scenario_creature("Other Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var selections := MatchSelections.CardPlaySelections.new()
@@ -7223,6 +7399,7 @@ func test_childbearer_redirects_damage_until_end_of_turn() -> bool:
 func test_childbearer_redirection_ends_when_target_leaves_play() -> bool:
 	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	source._power = 20
+	source._toughness = 20
 	var target: CardData = _rest_scenario_creature("Leaving Protected Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var selections := MatchSelections.CardPlaySelections.new()
 	selections.ability_targets.append(target)
@@ -7247,6 +7424,7 @@ func test_childbearer_rejects_invalid_ability_target() -> bool:
 func test_childbearer_redirection_ends_when_source_leaves_play() -> bool:
 	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	source._power = 20
+	source._toughness = 20
 	var target: CardData = _rest_scenario_creature("Protected Target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var selections := MatchSelections.CardPlaySelections.new()
 	selections.ability_targets.append(target)
@@ -8344,6 +8522,7 @@ func test_resting_branch_weaken_before_strike_power_boundary() -> bool:
 		golem_tpl.cardName = "Test Weaken Golem"
 		golem_tpl.addType(CardData.CardType.CREATURE)
 		golem_tpl._power = 2
+		golem_tpl._toughness = 2
 		var golem = game.createCardData(golem_tpl, GameZone.e.COMBAT_PLAYER_1, true)
 
 		var weaken_ability = TriggeredAbility.new(golem, TriggeredAbility.GameEventType.BEFORE_STRIKE, EffectType.Type.WEAKEN)
@@ -8359,6 +8538,7 @@ func test_resting_branch_weaken_before_strike_power_boundary() -> bool:
 		opponent_tpl.cardName = "Test Opponent Fighter"
 		opponent_tpl.addType(CardData.CardType.CREATURE)
 		opponent_tpl._power = scenario["opponent_power"]
+		opponent_tpl._toughness = scenario["opponent_power"]
 		game.createCardData(opponent_tpl, GameZone.e.COMBAT_OPPONENT_1, false)
 
 		await game.resolveCombatInZone(GameZone.e.COMBAT_PLAYER_1)
@@ -8403,34 +8583,34 @@ func test_inevitable_doom_countdown_and_activation() -> bool:
 		return false
 
 	var second_doom = createCardFromName("Inevitable Doom", GameZone.e.COMBAT_OPPONENT_1, false)
-	var high_might_creature = createCardDataForTest("Doom Cost Creature", 4, GameZone.e.COMBAT_PLAYER_1)
+	var high_power_creature = createCardDataForTest("Doom Cost Creature", 4, GameZone.e.COMBAT_PLAYER_1)
 	var raise_ability: ActivatedAbility = second_doom.activated_abilities[0]
 	if not assert_test_true(raise_ability.can_be_activated_by_any_player,
 			"Activator$ Any should be parsed for Inevitable Doom"):
 		return false
 	var selections := MatchSelections.CardPlaySelections.new()
-	selections.add_sacrifice_target(high_might_creature)
+	selections.add_sacrifice_target(high_power_creature)
 	var activated := await AbilityManagerAL.activateAbility(second_doom, raise_ability, game, selections)
 	if not assert_test_true(activated, "Inevitable Doom's SacHere ability should activate"):
 		return false
 	if not assert_test_equal(second_doom.countdown, 3,
 			"Sacrificing a 4-power creature should raise Countdown by 2"):
 		return false
-	if not assert_test_equal(game.game_data.get_card_zone(high_might_creature), GameZone.e.GRAVEYARD_PLAYER,
+	if not assert_test_equal(game.game_data.get_card_zone(high_power_creature), GameZone.e.GRAVEYARD_PLAYER,
 			"The selected creature should be sacrificed"):
 		return false
 
-	var low_might_creature = createCardDataForTest("Doom Low-Might Cost", 3, GameZone.e.COMBAT_PLAYER_1)
+	var low_power_creature = createCardDataForTest("Doom Low-Power Cost", 3, GameZone.e.COMBAT_PLAYER_1)
 	var token_creature = createCardDataForTest("Doom Token Cost", 7, GameZone.e.COMBAT_PLAYER_1)
 	token_creature.isToken = true
 	var low_power_selections := MatchSelections.CardPlaySelections.new()
-	low_power_selections.add_sacrifice_target(low_might_creature)
+	low_power_selections.add_sacrifice_target(low_power_creature)
 	activated = await AbilityManagerAL.activateAbility(second_doom, raise_ability, game, low_power_selections)
 	if not assert_test_true(activated, "Inevitable Doom should also activate with a lower-power creature"):
 		return false
 	if not assert_test_equal(second_doom.countdown, 4, "Sacrificing a 3-power creature should raise Countdown by 1"):
 		return false
-	if not assert_test_equal(game.game_data.get_card_zone(low_might_creature), GameZone.e.GRAVEYARD_PLAYER,
+	if not assert_test_equal(game.game_data.get_card_zone(low_power_creature), GameZone.e.GRAVEYARD_PLAYER,
 			"The low-power non-token creature should be sacrificed"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(token_creature), GameZone.e.COMBAT_PLAYER_1,
@@ -8450,12 +8630,12 @@ func test_inevitable_doom_countdown_and_activation() -> bool:
 	print("✅ Inevitable Doom countdown and activation test passed!")
 	return true
 
-func test_activated_alternative_cost_might_allows_token() -> bool:
-	"""Test a custom activated ability rejecting a weak token, then accepting it via its Might alternative."""
+func test_activated_alternative_cost_power_allows_token() -> bool:
+	"""Test a custom activated ability rejecting a weak token, then accepting it via its power alternative."""
 	var card_text = (
 		"Name:TestAlternativeCostSource\n" +
 		"Types:Relic\n" +
-		"AA:AB$ AddGold | Cost$ SacHere<1:Creature+NonToken> | Cost$ SacHere<1:Creature+Might>3> | Amount$ 1 | AlternativeAmount$ 2\n" +
+		"AA:AB$ AddGold | Cost$ SacHere<1:Creature+NonToken> | Cost$ SacHere<1:Creature+Power>3> | Amount$ 1 | AlternativeAmount$ 2\n" +
 		"CardText:Test alternative-cost card"
 	)
 	var source_template: CardData = CardLoaderAL.parse_card_data(card_text)
@@ -8478,8 +8658,10 @@ func test_activated_alternative_cost_might_allows_token() -> bool:
 		return false
 
 	token_creature.power = 4
+
+	token_creature.toughness = 4
 	activated = await AbilityManagerAL.activateAbility(source_card, ability, game, selections)
-	if not assert_test_true(activated, "A 4-power token should satisfy the alternative Might cost"):
+	if not assert_test_true(activated, "A 4-power token should satisfy the alternative power cost"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(token_creature), GameZone.e.GRAVEYARD_PLAYER,
 			"Successful activation should sacrifice the selected token"):
@@ -8532,6 +8714,7 @@ func createCardDataForTest(card_name: String, power: int, zone: GameZone.e) -> C
 	template.cardName = card_name
 	template.addType(CardData.CardType.CREATURE)
 	template._power = power
+	template._toughness = power
 	return game.createCardData(template, zone, true)
 
 func test_doom_sacrifice_covers_all_local_zones() -> bool:

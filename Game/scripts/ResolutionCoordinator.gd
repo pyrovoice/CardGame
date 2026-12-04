@@ -62,7 +62,7 @@ func request_state_checks() -> void:
 func _state_snapshot() -> Array:
 	var state: Array = [_game.game_data.player_life.value, _game.game_data.player_points.value]
 	for card: CardData in _game.game_data.get_cards_in_play():
-		state.append([card, card.current_zone, card.getDamage(), card.power])
+		state.append([card, card.current_zone, card.getDamage(), card.power, card.toughness])
 	return state
 
 func _settle_state_checks() -> void:

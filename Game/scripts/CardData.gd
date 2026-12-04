@@ -21,6 +21,17 @@ var _types: Array[CardType] = []
 #Goblin, Fire, Elemental... Can have up to 3
 var _subtypes: Array[String] = []
 var _power: int
+var _toughness: int
+var power: int:
+	get:
+		return _apply_modification_layers("power", _power)
+	set(value):
+		_power = value
+var toughness: int:
+	get:
+		return _apply_modification_layers("toughness", _toughness)
+	set(value):
+		_toughness = value
 var text_box: String
 # Abilities from the card textBox - split by type for clarity and type safety
 var triggered_abilities: Array[TriggeredAbility] = []
@@ -71,10 +82,13 @@ func getArt() -> Texture2D:
 
 func capture_original_stats() -> void:
 	if _original_stats.is_empty():
-		_original_stats = {"power": _power, "goldCost": goldCost, "durability": durability}
+		_original_stats = {"power": _power, "toughness": _toughness, "goldCost": goldCost, "durability": durability}
 
 func get_original_stat(stat: String) -> int:
-	return _original_stats.get(stat, _power if stat == "power" else get(stat))
+	return _original_stats.get(stat, get(stat))
+
+func get_remaining_life(deferred_damage: int = 0) -> int:
+	return maxi(0, int(self.toughness) - damage + deferred_damage)
 
 func receiveDamage(v: int):
 	damage += v
@@ -140,6 +154,9 @@ func _apply_modification_layers(property_name: String, base_value):
 	for effect in temporary_effects:
 		if effect.property_name == property_name and effect.modification_type == TemporaryEffect.ModificationType.ADDITIVE:
 			result = _apply_additive_effect(result, effect)
+	if result is int:
+		for ability: StaticAbility in static_abilities:
+			result += ability.stat_bonus(property_name)
 	
 	# Layer 2: Replacement effects (override everything)
 	for effect in temporary_effects:
@@ -183,12 +200,13 @@ func describe() -> String:
 	
 	var types_str = getTypesAsString()
 	
-	return "Card(name: %s, goldCost: %d, types: %s%s, power: %d%s%s, text: %s)" % [
+	return "Card(name: %s, goldCost: %d, types: %s%s, power/toughness: %d/%d%s%s, text: %s)" % [
 		cardName,
 		goldCost,
 		types_str,
 		subtypes_str,
 		self.power,  # Use property accessor to get modified value
+		self.toughness,
 		abilities_str,
 		additional_costs_str,
 		text_box
@@ -430,9 +448,9 @@ func get_temporary_effects_by_duration(duration: TemporaryEffect.Duration) -> Ar
 
 func clear_temporary_effect(effect: TemporaryEffect) -> void:
 	"""Remove a specific temporary effect from this card"""
-	var power_before: int = self.power
+	var toughness_before: int = self.toughness
 	temporary_effects.erase(effect)
-	var lost_bonus_health: int = maxi(0, power_before - int(self.power))
+	var lost_bonus_health: int = maxi(0, toughness_before - int(self.toughness))
 	damage = maxi(0, damage - lost_bonus_health)
 
 ## Ability management methods

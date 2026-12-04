@@ -21,6 +21,14 @@ static func modify_card(target_card_data: CardData, modification_type: String, m
 	- duration: "Permanent", "EndOfTurn", or "WhileSourceInPlay"
 	"""
 	match modification_type:
+		"stats":
+			var effect_duration: TemporaryEffect.Duration = _string_to_duration_enum(duration)
+			var power_change: int = modification_data.get("power", 0)
+			var toughness_change: int = modification_data.get("toughness", 0)
+			if power_change != 0:
+				target_card_data.add_temporary_effect(TemporaryEffect.create_power_boost_effect(power_change, effect_duration, target_card_data))
+			if toughness_change != 0:
+				target_card_data.add_temporary_effect(TemporaryEffect.create_toughness_boost_effect(toughness_change, effect_duration, target_card_data))
 		"keyword":
 			_apply_keyword_modification(target_card_data, modification_data.get("keyword", ""), duration, game_context)
 		

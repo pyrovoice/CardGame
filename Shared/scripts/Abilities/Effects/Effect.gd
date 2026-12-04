@@ -295,6 +295,10 @@ static func resolve_numeric(value, context: ResolutionContext = null) -> int:
 				if context and not context.remembered_cards.is_empty():
 					return context.remembered_cards[0].power
 				return 0
+			"Card.Remembered.Toughness":
+				if context and not context.remembered_cards.is_empty():
+					return context.remembered_cards[0].toughness
+				return 0
 		# Fall back to plain integer parse
 		if value.is_valid_int():
 			return int(value)

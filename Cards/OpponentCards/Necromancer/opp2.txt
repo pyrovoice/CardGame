@@ -1,4 +1,5 @@
 Name:Opp2
 Types:Creature
 Power:2
+Toughness:2
 ManaCost:2

@@ -6,6 +6,7 @@ class_name StaticAbility
 ## Note: Use ReplacementAbility for R: effects that modify how effects resolve
 
 var affected_cards: Array[WeakRef] = []  # Cards currently affected by this ability
+var _game_ref: WeakRef
 
 func _init(p_owner: CardData, p_effect: EffectType.Type):
 	super(p_owner)
@@ -14,14 +15,41 @@ func _init(p_owner: CardData, p_effect: EffectType.Type):
 func apply_to_game(host: Object):
 	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Apply this static ability to the game (for future continuous effects)"""
-	# Future: Apply continuous modifications to other cards
-	pass
+	_game_ref = weakref(game)
+	if not game.readiness_changed.is_connected(_refresh_display):
+		game.readiness_changed.connect(_refresh_display)
+	_refresh_display()
 
 func remove_from_game(host: Object):
 	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Remove this static ability from the game"""
-	# Future: Remove continuous modifications
-	pass
+	if game.readiness_changed.is_connected(_refresh_display):
+		game.readiness_changed.disconnect(_refresh_display)
+	_game_ref = null
+	_refresh_display()
+
+func _refresh_display() -> void:
+	var owner: CardData = get_owner()
+	if owner:
+		owner.dirty_data.emit()
+
+func stat_bonus(stat: String) -> int:
+	var parameter: String = "PowerBonus" if stat == "power" else "ToughnessBonus" if stat == "toughness" else ""
+	if parameter.is_empty() or not effect_parameters.has(parameter) or not _game_ref:
+		return 0
+	var game: MatchRuntime = _game_ref.get_ref() as MatchRuntime
+	var owner: CardData = get_owner()
+	if not game or not owner or not GameZone.is_combat_zone(owner.current_zone):
+		return 0
+	var count: int = 0
+	for card: CardData in game.game_data.get_cards_in_zone(owner.current_zone):
+		if card == owner or card.playerControlled != owner.playerControlled:
+			continue
+		for filter: String in effect_parameters["CountValid"].split("/"):
+			if GameUtility.matchesCardDataCriteria(card, GameUtility.parseCriteria(filter)):
+				count += 1
+				break
+	return count * int(effect_parameters[parameter])
 
 ## Conversion methods for backward compatibility
 

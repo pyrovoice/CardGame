@@ -1,4 +1,5 @@
 Name:goblin
 Types:Creature Goblin
 Power:1
+Toughness:1
 CardText:Token creature created by Goblin Pair.

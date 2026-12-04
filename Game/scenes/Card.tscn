@@ -39,7 +39,7 @@ top_radius = 0.05
 bottom_radius = 0.05
 height = 0.002
 
-[sub_resource type="PlaneMesh" id="PlaneMesh_might_badge"]
+[sub_resource type="PlaneMesh" id="PlaneMesh_stats_badge"]
 resource_local_to_scene = true
 size = Vector2(0.32, 0.15)
 
@@ -47,7 +47,7 @@ size = Vector2(0.32, 0.15)
 shading_mode = 0
 albedo_color = Color(0.85, 0.65, 0.17, 1)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_might_badge"]
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_stats_badge"]
 shading_mode = 0
 albedo_color = Color(0.28, 0.08, 0.07, 1)
 
@@ -110,12 +110,12 @@ outline_size = 4
 modulate = Color(0.12, 0.08, 0.02, 1)
 outline_modulate = Color(0.95, 0.8, 0.4, 1)
 
-[node name="MightBadge" type="MeshInstance3D" parent="CardRepresentation"]
+[node name="StatsBadge" type="MeshInstance3D" parent="CardRepresentation"]
 visible = false
-mesh = SubResource("PlaneMesh_might_badge")
-surface_material_override/0 = SubResource("StandardMaterial3D_might_badge")
+mesh = SubResource("PlaneMesh_stats_badge")
+surface_material_override/0 = SubResource("StandardMaterial3D_stats_badge")
 
-[node name="Value" type="Label3D" parent="CardRepresentation/MightBadge"]
+[node name="Value" type="Label3D" parent="CardRepresentation/StatsBadge"]
 position = Vector3(0, 0.003, 0)
 rotation = Vector3(-1.5707964, 0, 0)
 pixel_size = 0.002
@@ -125,7 +125,7 @@ outline_size = 6
 [node name="CardAnimator" type="Node" parent="."]
 script = ExtResource("4_wt28i")
 
-[node name="Separator" type="Label3D" parent="CardRepresentation/MightBadge"]
+[node name="Separator" type="Label3D" parent="CardRepresentation/StatsBadge"]
 position = Vector3(0, 0.003, 0)
 rotation = Vector3(-1.5707964, 0, 0)
 pixel_size = 0.002
@@ -133,7 +133,7 @@ font_size = 48
 outline_size = 6
 text = " / "
 
-[node name="Life" type="Label3D" parent="CardRepresentation/MightBadge"]
+[node name="Life" type="Label3D" parent="CardRepresentation/StatsBadge"]
 position = Vector3(0, 0.003, 0)
 rotation = Vector3(-1.5707964, 0, 0)
 pixel_size = 0.002

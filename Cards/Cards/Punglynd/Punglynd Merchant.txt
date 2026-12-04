@@ -4,6 +4,7 @@ Rarity:Uncommon
 ManaCost:2
 Types:Creature Punglynd
 Power:2
+Toughness:2
 AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature | ValidCardAlt$ Card.YouCtrl+Cost.1+Grown-up | AddReduction 1
 T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ MerchantDraft
 SVar:MerchantDraft$ Draft | Archetype$ Punglynd | Mandatory$ false | AlternativeResolve$ MerchantFallback | SubAbility$ MerchantRecycle

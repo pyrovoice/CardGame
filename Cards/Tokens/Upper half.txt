@@ -1,3 +1,4 @@
 Name:Upper half
 Types:Creature Zombie
 Power:1
+Toughness:1

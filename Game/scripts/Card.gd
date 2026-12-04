@@ -15,10 +15,10 @@ const SURFACE_SHADER: Shader = preload("res://Assets/shaders/card_surface.gdshad
 @onready var animator: CardAnimator = $CardAnimator
 @onready var cost_badge: MeshInstance3D = $CardRepresentation/CostBadge
 @onready var cost_value: Label3D = $CardRepresentation/CostBadge/Value
-@onready var might_badge: MeshInstance3D = $CardRepresentation/MightBadge
-@onready var might_value: Label3D = $CardRepresentation/MightBadge/Value
-@onready var might_separator: Label3D = $CardRepresentation/MightBadge/Separator
-@onready var life_value: Label3D = $CardRepresentation/MightBadge/Life
+@onready var stats_badge: MeshInstance3D = $CardRepresentation/StatsBadge
+@onready var power_value: Label3D = $CardRepresentation/StatsBadge/Value
+@onready var stats_separator: Label3D = $CardRepresentation/StatsBadge/Separator
+@onready var life_value: Label3D = $CardRepresentation/StatsBadge/Life
 
 # Card size state
 var is_small: bool = false
@@ -109,27 +109,27 @@ func _update_badges() -> void:
 	cost_badge.visible = face_up and in_hand
 	cost_value.text = str(cardData.goldCost)
 	cost_value.modulate = Card2D.stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color(0.12, 0.08, 0.02))
-	might_badge.visible = face_up and cardData.hasType(CardData.CardType.CREATURE) and (in_play or (in_hand and not is_small))
-	might_value.text = str(cardData.power)
-	might_value.modulate = Card2D.stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE)
-	var displayed_life: int = maxi(0, cardData.power - cardData.damage + pending_combat_damage)
+	stats_badge.visible = face_up and cardData.hasType(CardData.CardType.CREATURE) and (in_play or (in_hand and not is_small))
+	power_value.text = str(cardData.power)
+	power_value.modulate = Card2D.stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE)
+	var displayed_life: int = cardData.get_remaining_life(pending_combat_damage) if in_play else int(cardData.toughness)
 	life_value.text = str(displayed_life)
-	life_value.modulate = Card2D.stat_color(displayed_life, cardData.power, Color.WHITE)
-	might_separator.visible = in_play
-	life_value.visible = in_play
-	var badge_font: Font = might_value.font if might_value.font else ThemeDB.fallback_font
-	var text_width: float = badge_font.get_string_size(might_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, might_value.font_size).x * might_value.pixel_size
-	if in_play:
+	life_value.modulate = Card2D.stat_color(displayed_life, cardData.toughness if in_play else cardData.get_original_stat("toughness"), Color.WHITE)
+	stats_separator.visible = true
+	life_value.visible = true
+	var badge_font: Font = power_value.font if power_value.font else ThemeDB.fallback_font
+	var text_width: float = badge_font.get_string_size(power_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, power_value.font_size).x * power_value.pixel_size
+	if stats_badge.visible:
 		var power_width: float = text_width
-		var separator_width: float = badge_font.get_string_size(might_separator.text, HORIZONTAL_ALIGNMENT_LEFT, -1, might_separator.font_size).x * might_separator.pixel_size
+		var separator_width: float = badge_font.get_string_size(stats_separator.text, HORIZONTAL_ALIGNMENT_LEFT, -1, stats_separator.font_size).x * stats_separator.pixel_size
 		var life_width: float = badge_font.get_string_size(life_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, life_value.font_size).x * life_value.pixel_size
 		text_width += separator_width + life_width
-		might_value.position.x = -text_width / 2.0 + power_width / 2.0
-		might_separator.position.x = -text_width / 2.0 + power_width + separator_width / 2.0
+		power_value.position.x = -text_width / 2.0 + power_width / 2.0
+		stats_separator.position.x = -text_width / 2.0 + power_width + separator_width / 2.0
 		life_value.position.x = text_width / 2.0 - life_width / 2.0
 	else:
-		might_value.position.x = 0.0
-	var badge_mesh: PlaneMesh = might_badge.mesh as PlaneMesh
+		power_value.position.x = 0.0
+	var badge_mesh: PlaneMesh = stats_badge.mesh as PlaneMesh
 	badge_mesh.size.x = maxf(0.32 if in_play else 0.16, text_width + 0.04)
 	_update_badge_positions()
 
@@ -138,12 +138,12 @@ func _update_badge_positions() -> void:
 		return
 	var card_size: Vector2 = (card_representation.mesh as PlaneMesh).size
 	cost_badge.position = Vector3(-card_size.x / 2.0 + 0.025, 0.02, -card_size.y / 2.0 - 0.035)
-	var badge_size: Vector2 = (might_badge.mesh as PlaneMesh).size
+	var badge_size: Vector2 = (stats_badge.mesh as PlaneMesh).size
 	var corner: Vector2 = card_size / 2.0
 	if not is_small and cardData and GameZone.is_hand_zone(cardData.current_zone):
 		var art_corner: Vector2 = card_2d.card_art.get_global_rect().end
 		corner = (art_corner / Vector2(sub_viewport.size_2d_override) - Vector2(0.5, 0.5)) * card_size
-	might_badge.position = Vector3(corner.x - badge_size.x / 2.0 - 0.01, 0.02, corner.y - badge_size.y / 2.0 - 0.01)
+	stats_badge.position = Vector3(corner.x - badge_size.x / 2.0 - 0.01, 0.02, corner.y - badge_size.y / 2.0 - 0.01)
 
 func describe() -> String:
 	return objectID + cardData.describe()

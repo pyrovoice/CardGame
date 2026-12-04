@@ -4,9 +4,10 @@ Rarity:Common
 ManaCost:1
 Types:Creature Punglynd
 Power:0
-A:AB$ Pump | Cost$ Sac<1:Self> | ValidTargets$ Creature+Other | PowerBonus$ 2 | Duration$ EndOfTurn | Description$ Sacrifice me: Another target creature gains 2 power this turn.
+Toughness:0
+A:AB$ Pump | Cost$ Sac<1:Self> | ValidTargets$ Creature+Other | PowerBonus$ 2 | ToughnessBonus$ 2 | Duration$ EndOfTurn | Description$ Sacrifice me: Another target creature gets +2/+2 this turn.
 T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ ElderEffect
 SVar:ElderEffect$ AddType | ValidCard$ YouCtrl+Name<Punglynd Child>+!Grown-up | Types$ Grown-up | Duration$ Permanent | Choice$ Random | NumCard$ 1 | AlternativeResolve$ ElderFallback
 SVar:ElderFallback$ CreateToken | TokenScript$ Punglynd Child
 CardText: When I enter, if you control a non-grown-up Punglynd child, one of them randomly grows up. Otherwise, create a Punglynd child.
-Sacrifice me: Another target creature gains 2 power this turn.
+Sacrifice me: Another target creature gets +2/+2 this turn.

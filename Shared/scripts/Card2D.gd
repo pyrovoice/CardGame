@@ -9,6 +9,8 @@ class_name Card2D
 @onready var cost_label: Label = $Background/costBackground/CostLabel
 @onready var power_background: Control = $Background/PowerBackground
 @onready var power_label: Label = $Background/PowerBackground/PowerLabel
+@onready var toughness_label: Label = $Background/PowerBackground/ToughnessLabel
+@onready var stat_separator: Label = $Background/PowerBackground/Separator
 @onready var name_label: AutoSizeLabel = $Background/ColorRect/NameLabel
 @onready var _full_art_bottom: float = card_art.offset_bottom
 
@@ -81,18 +83,37 @@ func update_display():
 		power_background.visible = false
 	elif cardData.hasType(CardData.CardType.RELIC):
 		power_background.visible = true
+		toughness_label.hide()
+		stat_separator.hide()
 		power_label.text = str(cardData.durability)
 		power_label.add_theme_color_override("font_color", stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.BLACK))
 	else:
 		power_background.visible = true
+		toughness_label.show()
+		stat_separator.show()
 		power_label.text = str(cardData.power)
+		toughness_label.text = str(cardData.toughness)
 		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_original_stat("power"), Color.BLACK))
+		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_original_stat("toughness"), Color.BLACK))
+	_layout_stat_labels()
 	
 	_update_art()
 	
 	# Process text with keyword formatting
 	text_label.text = format_text_with_keywords(cardData)
 	display_changed.emit()
+
+func _layout_stat_labels() -> void:
+	var cursor: float = 4.0
+	for label: Label in [power_label, stat_separator, toughness_label]:
+		if not label.visible:
+			continue
+		var font: Font = label.get_theme_font("font")
+		var width: float = font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.get_theme_font_size("font_size")).x
+		label.position = Vector2(cursor, 3.0)
+		label.size = Vector2(width, 30.0)
+		cursor += width
+	power_background.size.x = maxf(34.0, cursor + 4.0)
 
 func _update_art() -> void:
 	var art: Texture2D = cardData.getArt()

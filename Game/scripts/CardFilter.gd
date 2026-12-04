@@ -44,11 +44,15 @@ static func select(filter: String, pool: Array[CardData], source: CardData = nul
 						else:
 							cards = []
 					_:
-						if key.begins_with("Might>"):
+						if key.begins_with("Power>") or key.begins_with("Toughness>"):
 							var threshold_text: String = key.substr(6)
+							var stat: String = "power"
+							if key.begins_with("Toughness>"):
+								stat = "toughness"
+								threshold_text = key.substr(10)
 							if threshold_text.is_valid_int():
 								var threshold: int = int(threshold_text)
-								cards = cards.filter(func(card: CardData) -> bool: return card.power > threshold)
+								cards = cards.filter(func(card: CardData) -> bool: return int(card.get(stat)) > threshold)
 							else:
 								cards = []
 						else:

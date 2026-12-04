@@ -68,6 +68,11 @@ static func create_power_boost_effect(power_change: int, effect_duration: Durati
 		effect.power_bonus = power_change
 	return effect
 
+static func create_toughness_boost_effect(toughness_change: int, effect_duration: Duration, source_data: CardData = null, is_replacement: bool = false) -> TemporaryEffect:
+	var effect: TemporaryEffect = create_power_boost_effect(toughness_change, effect_duration, source_data, is_replacement)
+	effect.property_name = "toughness"
+	return effect
+
 static func create_ability_effect(ability: Dictionary, effect_duration: Duration, source_data: CardData = null) -> TemporaryEffect:
 	"""Create a temporary ability grant effect (custom ability, not in EffectType yet)"""
 	# Using ADD_KEYWORD as placeholder since there's no ABILITY type yet
@@ -122,7 +127,7 @@ func get_description() -> String:
 			else:
 				desc = "Subtype: " + subtype_to_add
 		EffectType.Type.PUMP:
-			desc = "Power: " + ("+" if power_bonus >= 0 else "") + str(power_bonus)
+			desc = property_name.capitalize() + ": " + ("+" if power_bonus >= 0 else "") + str(power_bonus)
 		_:
 			desc = "Effect: " + EffectType.type_to_string(effect_type)
 	
@@ -147,7 +152,5 @@ func _get_duration_string() -> String:
 		Duration.CUSTOM:
 			return "custom duration"
 	return "unknown"
-
-
 
 

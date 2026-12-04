@@ -4,6 +4,8 @@ Rarity:Common
 ManaCost:3
 Types:Creature Punglynd
 Power:3
+Toughness:3
+S:AB$ Pump | PowerBonus$ 1 | CountValid$ Creature+NonToken/Creature+Name<Punglynd Child>
 AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature | ValidCardAlt$ Card.YouCtrl+Cost.1+Grown-up | AddReduction 1
 CardText:Replace 1-Cost. If the replaced creature was a Punglynd Grown-up, my cost is reduced by an additional 1.
-Offensive X, where X is the number of other non-token creature or Punglynd Child creature tokens attacking with me.
+While attacking, I get +X/+0, where X is the number of other non-token creatures or Punglynd Child creature tokens attacking with me.

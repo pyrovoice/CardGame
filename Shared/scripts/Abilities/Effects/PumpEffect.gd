@@ -1,7 +1,7 @@
 extends Effect
 class_name PumpEffect
 
-## Effect that increases/decreases a creature's power temporarily
+## Effect that independently modifies a creature's power and toughness.
 
 func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
 	# power_bonus, valid_targets, duration, and targets are already parsed by _parse_parameters()
@@ -18,7 +18,8 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 		print("⚠️ Target no longer exists")
 		return []
 		
-	print("✨ ", source_card_data.cardName if source_card_data else "Game", " pumps ", target_data.cardName, " by +", power_bonus, " power")
+	print("✨ ", source_card_data.cardName if source_card_data else "Game", " pumps ", target_data.cardName,
+		" by ", "%+d/%+d" % [power_bonus, resolve_numeric(parameters.get("ToughnessBonus", 0), ResolutionContext.from_parameters(parameters))])
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["Targets"] = [target_data]
 	event_params["PowerBonus"] = power_bonus
@@ -27,10 +28,11 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 	return [event]
 
 func validate_parameters(parameters: Dictionary) -> bool:
-	return parameters.has("PowerBonus")
+	return parameters.has("PowerBonus") or parameters.has("ToughnessBonus")
 
 func get_description(parameters: Dictionary) -> String:
-	var bonus = parameters.get("PowerBonus", 0)
+	var bonus: int = resolve_numeric(parameters.get("PowerBonus", 0), ResolutionContext.from_parameters(parameters))
 	var targets = parameters.get("ValidTargets", "Creature")
 	var sign = "+" if bonus >= 0 else ""
-	return "Give " + targets + " " + sign + str(bonus) + " power"
+	var toughness: int = resolve_numeric(parameters.get("ToughnessBonus", 0), ResolutionContext.from_parameters(parameters))
+	return "Give " + targets + " " + sign + str(bonus) + "/" + ("%+d" % toughness)

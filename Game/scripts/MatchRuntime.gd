@@ -489,10 +489,10 @@ func _apply_state_based_actions() -> void:
 	var dying_creatures: Array[CardData] = []
 	for card_data in cards_in_play_data:
 		var damage = card_data.getDamage()
-		var power = card_data.power
+		var toughness: int = card_data.toughness
 
-		if damage > 0 && damage >= power:
-			print("  💀 [SBA] ", card_data.cardName, " is dead (damage: ", damage, " >= power: ", power, ")")
+		if damage > 0 && damage >= toughness:
+			print("  💀 [SBA] ", card_data.cardName, " is dead (damage: ", damage, " >= toughness: ", toughness, ")")
 			dying_creatures.append(card_data)
 
 	# Phase 2: Process all deaths simultaneously (with replacement checks)

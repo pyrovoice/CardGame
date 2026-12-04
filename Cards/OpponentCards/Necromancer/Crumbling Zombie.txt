@@ -1,6 +1,7 @@
 Name:Crumbling Zombie
 ManaCost:2
 Power:2
+Toughness:2
 Types:Creature Zombie
 R:Event$ Death | ValidCard$ Card.Self | ActiveZones$ Battlefield | ReplaceWith$ SplitIntoHalves | Description$ If I would die, I split into Upper half and Lower half instead
 SVar:SplitIntoHalves$ CreateToken | TokenScript$ Upper half | SubAbility$ SplitLowerHalf

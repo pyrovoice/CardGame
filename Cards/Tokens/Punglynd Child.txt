@@ -2,6 +2,7 @@ Name:Punglynd Child
 Types:Creature Punglynd 
 ManaCost:1
 Power:0
+Toughness:0
 T:Mode$ Phase | Phase$ EndOfCombat | ValidCard$ Card.Self | Condition$ Self.Fought+ThisCombat | Execute$ TrigGrowup
 T:Mode$ SubtypeAdded | ValidCard$ Card.Self | Subtype$ Grown-up | Execute$ GrowupArt
 SVar:TrigGrowup$ AddType | Target$ Self | Types$ Grown-up | Duration$ Permanent

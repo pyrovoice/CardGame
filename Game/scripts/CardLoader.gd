@@ -67,7 +67,7 @@ func parse_card_data(card_text: String) -> CardData:
 				var value = parts[1].strip_edges()
 				
 				# Handle keys that can have multiple values (store as array)
-				if key in ["SVar", "T", "R", "AA", "A", "K", "E"]:
+				if key in ["SVar", "T", "R", "AA", "A", "K", "E", "S"]:
 					if not properties.has(key):
 						properties[key] = []
 					properties[key].append(value)
@@ -83,6 +83,8 @@ func parse_card_data(card_text: String) -> CardData:
 	
 	if "Power" in properties:
 		card_data.power = int(properties["Power"])
+	if "Toughness" in properties:
+		card_data.toughness = int(properties["Toughness"])
 	
 	if "Color" in properties:
 		var color_parts = properties["Color"].split(",")
@@ -239,6 +241,12 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Num"] = part.substr(5)
 		elif part.begins_with("Pow$"):
 			parameters["PowerBonus"] = int(part.substr(5))
+		elif part.begins_with("PowerBonus$"):
+			parameters["PowerBonus"] = part.substr(12).strip_edges()
+		elif part.begins_with("ToughnessBonus$"):
+			parameters["ToughnessBonus"] = part.substr(16).strip_edges()
+		elif part.begins_with("CountValid$"):
+			parameters["CountValid"] = part.substr(11).strip_edges()
 		elif part.begins_with("Pool$"):
 			parameters["Pool"] = part.substr(6)
 		elif part.begins_with("Type$"):
@@ -380,7 +388,17 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 	
 	# Second pass: parse triggered abilities and activated abilities
 	for key in properties.keys():
-		if key == "T":
+		if key == "S":
+			for line: String in properties[key]:
+				var parts: PackedStringArray = line.split(" | ")
+				var parameters: Dictionary = _parse_effect_parameters_from_parts(Array(parts).slice(1))
+				if parts[0] != "AB$ Pump" or not parameters.has("CountValid") or not (parameters.has("PowerBonus") or parameters.has("ToughnessBonus")):
+					push_error("Unsupported static stat ability: " + line)
+					continue
+				var ability := StaticAbility.new(card_data, EffectType.Type.PUMP)
+				ability.effect_parameters = parameters
+				abilities.append(ability)
+		elif key == "T":
 			var trigger_lines = properties[key]
 			# Handle both single string and array of strings
 			if typeof(trigger_lines) == TYPE_STRING:
@@ -807,6 +825,8 @@ func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, 
 			effect_parameters["Amount"] = part.substr(8)
 		elif part.begins_with("PowerBonus$"):
 			effect_parameters["PowerBonus"] = part.substr(12)
+		elif part.begins_with("ToughnessBonus$"):
+			effect_parameters["ToughnessBonus"] = part.substr(16)
 		elif part.begins_with("Description$"):
 			description = part.substr(13)
 		elif part.begins_with("Activator$"):
@@ -1384,7 +1404,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	# Copy basic properties
 	copy.cardName = original.cardName
 	copy.goldCost = original.goldCost
-	copy.power = original.power
+	copy._power = original._power
+	copy._toughness = original._toughness
 	copy.text_box = original.text_box
 	copy.colors = original.colors.duplicate()
 	copy.rarity = original.rarity

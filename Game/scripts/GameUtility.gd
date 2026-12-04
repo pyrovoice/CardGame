@@ -225,6 +225,9 @@ static func parseCriteria(filter_str: String) -> Dictionary:
 		"power": -1,        # Exact power, -1 = any
 		"power_min": -1,    # Minimum power, -1 = no min
 		"power_max": -1,    # Maximum power, -1 = no max
+		"toughness": -1,
+		"toughness_min": -1,
+		"toughness_max": -1,
 		"token": "",        # "Token", "NonToken", or ""
 		"name": ""          # Exact card name match (case-insensitive), or "" for any
 	}
@@ -264,6 +267,12 @@ static func process_filter_part(part: String, criteria: Dictionary) -> void:
 		criteria.power_min = int(part.substr(9))
 	elif part.begins_with("MaxPower."):
 		criteria.power_max = int(part.substr(9))
+	elif part.begins_with("Toughness."):
+		criteria.toughness = int(part.substr(10))
+	elif part.begins_with("MinToughness."):
+		criteria.toughness_min = int(part.substr(13))
+	elif part.begins_with("MaxToughness."):
+		criteria.toughness_max = int(part.substr(13))
 	elif part in ["Creature", "Spell", "Land", "Artifact", "Enchantment"]:
 		criteria.card_types.append(part)
 	elif part.begins_with("Name<") and part.ends_with(">"):
@@ -343,6 +352,12 @@ static func matchesCardDataCriteria(card_data: CardData, criteria: Dictionary) -
 	if criteria.power_min >= 0 and card_data.power < criteria.power_min:
 		return false
 	if criteria.power_max >= 0 and card_data.power > criteria.power_max:
+		return false
+	if criteria.toughness >= 0 and card_data.toughness != criteria.toughness:
+		return false
+	if criteria.toughness_min >= 0 and card_data.toughness < criteria.toughness_min:
+		return false
+	if criteria.toughness_max >= 0 and card_data.toughness > criteria.toughness_max:
 		return false
 	
 	return true

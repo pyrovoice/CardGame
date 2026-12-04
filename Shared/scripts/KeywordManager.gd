@@ -19,8 +19,6 @@ static func initialize_keywords():
 	keywords["Deathtouch"] = "Deathtouch is a key word with an effect"
 	keywords["Replace"] = "Play on top of another card to reduce my cost by the replaced card's cost."
 	keywords["Grown-up"] = "This creature is ready to be replaced! (no direct effect)"
-	keywords["Defensive"] = "This creature dies by receiving N additional damages than its might."
-	keywords["Offensive"] = "This creature deals N additional damages when attacking."
 	keywords["Dustaway"] = "If this card would leave the battlefield, it ceases to exist."
 	keywords["Countdown"] = "This card enters with 3 Countdown counter on it. At the beginning of each turn, remove a Countdown counter. When there is no Countdown counter left, sacrifice this card."
 	keywords["Elusive"] = "This creature is placed at the end of the combat queue when fighting at a location."

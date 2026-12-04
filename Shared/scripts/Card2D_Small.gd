@@ -34,7 +34,7 @@ func update_display():
 	if not power_label:
 		print("  - ❌ ERROR: power_label is null!")
 	else:
-		power_label.text = str(card.cardData.power)
+		power_label.text = "%d/%d" % [card.cardData.power, card.cardData.toughness]
 	
 	if card_art:
 		card_art.texture = card.cardData.getArt()

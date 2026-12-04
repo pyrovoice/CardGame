@@ -33,7 +33,8 @@ CardText:When I would fight a creature with more power than me, that creature fi
 - `Rarity`: `Common`, `Uncommon`, `Rare`, `Mythic`.
 - `Types`: Space-separated types (`Creature`, `Spell`, `Relic`, `Legendary`, `Token`) followed by subtypes (max 3), e.g. `Creature Construct`.
 - `ManaCost`: Gold cost integer.
-- `Power`: Integer (creatures).
+- `Power`: Integer combat damage (creatures).
+- `Toughness`: Integer maximum life (creatures), independent of power. Remaining life is toughness minus marked damage. Existing 0/0 creatures still require marked damage to die.
 - `Durability`: Integer - starting Relic durability. Any card with this set gets a universal `BeginningOfTurn` trigger (auto-attached, not written by the card author) that ticks it down by 1 **only while the card currently has the Relic type**, sacrificing it at 0.
 - `Countdown`: Integer - starting Countdown charge count. Any card with this set gets a universal `BeginningOfTurn` trigger (auto-attached) that ticks it down by 1 whenever `Countdown > 0`. When it reaches 0, the engine fires a `CountdownZero` event (**while the card is still in play**, so a `T:Mode$ CountdownZero` ability on the same card can reference its own zone/location) and then sacrifices the card.
 
@@ -50,6 +51,10 @@ Each can appear multiple times (parsed as an array):
 Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Execute$ EffectA & EffectB`) - this creates one `TriggeredAbility` per effect.
 
 ### Syntax Rules
+- `Pump` uses independent `PowerBonus$ N` and `ToughnessBonus$ N` parameters. Omitted bonuses are zero; +N/+N effects must specify both. Legacy `Pow$` means power only. `Weaken` subtracts these bonuses; with neither specified it removes the target's current power only.
+- `S:AB$ Pump | PowerBonus$ 1 | CountValid$ <filter>/<filter>` grants the source +1/+0 per other matching friendly creature in its combat row, dynamically. `ToughnessBonus$` is also supported. Each card is counted once across `/` alternatives; Camp and other locations do not count.
+- Filters support `Power>N` and `Toughness>N` in trigger/payment filters, and `Power.N`/`MinPower.N`/`MaxPower.N` and `Toughness.N`/`MinToughness.N`/`MaxToughness.N` in selection criteria. Comparisons support `Target.Toughness`/`Self.Toughness`; numeric remembered formulas support `Card.Remembered.Toughness`.
+- Offensive and Defensive are no longer keywords; encode their bonuses as power/toughness stats or explicit stat effects.
 - Parameters within a line are separated by ` | `.
 - Most parameters use `Key$ Value`; a few legacy ones use `Key ` (space, no `$`) - see Costs below.
 - Consult `Game/scripts/EffectType.gd` for the authoritative enum/string list, and `Game/scripts/CardLoader.gd` for how each prefix is actually parsed.

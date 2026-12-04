@@ -234,18 +234,18 @@ func _install_test_card_fixtures() -> Dictionary:
 	_remove_test_fixture_cards(CardLoaderAL.opponentCards, fixture_names_lower)
 
 	var fixture_texts: Array[String] = [
-		"Name:Goblin Kid\nManaCost:0\nTypes:Creature Goblin\nPower:1",
-		"Name:Goblin pair\nManaCost:1\nTypes:Creature Goblin\nPower:1\n" +
-		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ When CARDNAME enters, create a 1 power Goblin creature token at the same location.\n" +
+		"Name:Goblin Kid\nManaCost:0\nTypes:Creature Goblin\nPower:1\nToughness:1",
+		"Name:Goblin pair\nManaCost:1\nTypes:Creature Goblin\nPower:1\nToughness:1\n" +
+		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ When CARDNAME enters, create a 1/1 Goblin creature token at the same location.\n" +
 		"SVar:TrigToken$ CreateToken | TokenScript$ goblin\n" +
-		"CardText:When CARDNAME enters, create a 1 power Goblin creature token at the same location.",
-		"Name:Goblin Boss\nTypes:Legendary Creature Goblin\nPower:5\n" +
+		"CardText:When CARDNAME enters, create a 1/1 Goblin creature token at the same location.",
+		"Name:Goblin Boss\nTypes:Legendary Creature Goblin\nPower:5\nToughness:5\n" +
 		"CC:$ ControlPermanent | ValidCard$ Card.YouCtrl+Goblin | MinCount 4\n" +
 		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Goblin | Count 2\n" +
 		"CardText:Cast CARDNAME only if you control 4 or more Goblin permanents. As an additional cost to cast CARDNAME, sacrifice 2 Goblin permanents you control.",
 		"Name:Growth\nManaCost:1\nTypes:Spell\n" +
-		"E:$ Pump | ValidTgts$ Creature | Pow$ 3 | Duration$ EndOfTurn | SpellDescription$ Target creature gets +3 might this turn.",
-		"Name:Eyepatch the Pirate\nTypes:Creature Goblin\nPower:1\n" +
+		"E:$ Pump | ValidTgts$ Creature | PowerBonus$ 3 | ToughnessBonus$ 3 | Duration$ EndOfTurn | SpellDescription$ Target creature gets +3/+3 this turn.",
+		"Name:Eyepatch the Pirate\nTypes:Creature Goblin\nPower:1\nToughness:1\n" +
 		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Other+Goblin | ValidActivatingPlayer$ You | Execute$ PlayMe | TriggerZones$ Deck | TriggerDescription$ When a goblin enters play, if Eyepatch the Pirate is in your deck, play it for free.\n" +
 		"SVar:PlayMe$ Cast | Target$ Self\n" +
 		"CardText:When a goblin enters play, if Eyepatch the Pirate is in your deck, play it for free.",
@@ -304,12 +304,13 @@ func createTestCard(card_name: String, cost: int = 0, power: int = 0, types: Arr
 	card_data.cardName = card_name
 	card_data.goldCost = cost
 	card_data._power = power
+	card_data._toughness = power
 	card_data._types = types.duplicate()
 	return game.createCardData(card_data, GameZone.e.HAND_PLAYER, true)
 
 func create_replace_test_card() -> CardData:
 	var template: CardData = CardLoaderAL.parse_card_data(
-		"Name:Test Replace Creature\nManaCost:2\nTypes:Creature\nPower:2\n" +
+		"Name:Test Replace Creature\nManaCost:2\nTypes:Creature\nPower:2\nToughness:2\n" +
 		"AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature | ValidCardAlt$ Card.YouCtrl+Cost.1+Grown-up | AddReduction 1")
 	return game.createCardData(template, GameZone.e.HAND_PLAYER, true)
 
