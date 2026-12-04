@@ -50,7 +50,6 @@ var playerControlled: bool:
 var playerOwned: bool       # Whether this card is owned by the player
 var lieutenant_role: String = ""  # Which opponent Lieutenant owns this card ("aggro", "control", "combo"), empty if not applicable
 var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
-var isTapped: bool = false  # Track if the card is currently tapped
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
 var isToken = false
 var zone_revision: int = 0
@@ -65,6 +64,17 @@ var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 		command_state_changed.emit()
 var damage: int = 0  # Damage dealt to this card this turn
 var is_facedown: bool = true  # Whether the card is face-down
+var _original_stats: Dictionary[String, int] = {}
+
+func getArt() -> Texture2D:
+	return cardArt if cardArt != null else preload("res://icon.svg")
+
+func capture_original_stats() -> void:
+	if _original_stats.is_empty():
+		_original_stats = {"power": _power, "goldCost": goldCost, "durability": durability}
+
+func get_original_stat(stat: String) -> int:
+	return _original_stats.get(stat, _power if stat == "power" else get(stat))
 
 func receiveDamage(v: int):
 	damage += v
@@ -349,25 +359,6 @@ func reset_attack_tracking():
 func reset_turn_tracking():
 	"""Reset all turn-based tracking (movement, attacks, etc.) at start of turn"""
 	reset_attack_tracking()
-
-# Tap state methods
-func tap():
-	"""Tap this card"""
-	isTapped = true
-	emit_signal("dirty_data")
-
-func untap():
-	"""Untap this card"""
-	isTapped = false
-	emit_signal("dirty_data")
-
-func is_tapped() -> bool:
-	"""Check if this card is currently tapped"""
-	return isTapped
-
-func can_tap() -> bool:
-	"""Check if this card can be tapped (i.e., is not already tapped)"""
-	return not isTapped
 
 # Temporary effects tracking methods
 func add_temporary_effect(effect: TemporaryEffect):

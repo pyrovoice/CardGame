@@ -46,6 +46,7 @@ func capture(index: int, by_player: bool) -> void:
 	var lieutenant: LieutenantData = _data.get_lieutenant_data_by_role(_lieutenant_role(index))
 	if by_player:
 		_data.add_player_points(1)
+		_data.increase_danger_level()
 		location.player_capture_threshold.value += 5
 		if lieutenant:
 			lieutenant.reset_since_last_conquest()

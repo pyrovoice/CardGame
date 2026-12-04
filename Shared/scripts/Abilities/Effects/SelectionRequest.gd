@@ -11,6 +11,10 @@ class_name SelectionRequest
 ##   null   → player pressed Cancel / skipped
 ##   []     → player confirmed with no card selected  (binary "yes")
 ##   [...]  → player selected specific cards
+##
+## The runtime skips impossible card selections and automatically returns the
+## only legal target set. Optional selections retain the choice to decline.
+## Empty pools with confirm_text represent explicit confirm/cancel prompts.
 
 # ── Selection pool ────────────────────────────────────────────────────────────
 var pool: Array[CardData] = []       ## Cards the player may pick from (empty = binary confirm/cancel)

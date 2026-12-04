@@ -49,8 +49,16 @@ func queue_resolved_event(record: Dictionary) -> void:
 func flush_resolved_events() -> void:
 	await _game.game_view.flush_resolved_events()
 
+func defer_combat_damage(target: CardData, amount: int) -> void:
+	_game.game_view.defer_combat_damage(target, amount)
+
 func create_card(card: CardData, zone: GameZone.e) -> void:
 	_game.game_view.create_card_view(card, zone)
+
+func focus_combat_location(index: int) -> void:
+	if not _game.game_view.headless:
+		_game.game_view._refresh_end_turn_button()
+		_game.game_view.set_battlefield_focus(index)
 
 func destroy_card(card: CardData) -> void:
 	_game.game_view.destroy_card_view(card)
@@ -151,7 +159,7 @@ func location_damage(index: int, damage: int, by_player: bool) -> void:
 	var view: CombatZone = _game.game_view.get_combat_zones()[index]
 	queue_resolved_event({
 		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
-		"data": {"presentation": {"position": view.global_position,
+		"data": {"combat_damage": true, "presentation": {"position": view.global_position,
 			"text": "+" + str(damage) + " Capture", "color": Color.BLUE if by_player else Color.RED}}
 	})
 

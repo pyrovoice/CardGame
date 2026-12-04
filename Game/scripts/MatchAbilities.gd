@@ -129,10 +129,6 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		if not session.is_open:
 			return false
 
-	# Execute payment: tap card if needed
-	if payment_info.card_to_tap:
-		payment_info.card_to_tap.tap()
-
 	# Execute the ability effect using CardData (which persists even if Card is freed)
 	var effect_context: Dictionary = {
 		"SacrificedCards": payment_info.cards_to_sacrifice,

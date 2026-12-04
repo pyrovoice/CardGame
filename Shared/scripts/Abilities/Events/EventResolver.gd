@@ -22,6 +22,7 @@ const BUILTIN_RULES: Dictionary = {
 	EffectType.Type.SWITCH_POSITIONS: "res://Shared/scripts/Abilities/Events/Rules/SwitchPositionsRule.gd",
 	EffectType.Type.ADD_TYPE: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
 	EffectType.Type.ADD_KEYWORD: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
+	EffectType.Type.CHANGE_ART: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
 	EffectType.Type.REDUCE_COST: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
 	EffectType.Type.CREATE_CARD: "res://Shared/scripts/Abilities/Events/Rules/CreateCardsRule.gd",
 	EffectType.Type.DRAFT: "res://Shared/scripts/Abilities/Events/Rules/CreateCardsRule.gd",

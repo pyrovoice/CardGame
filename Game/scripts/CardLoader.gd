@@ -144,6 +144,7 @@ func parse_card_data(card_text: String) -> CardData:
 		var svar_effects_for_spell = _build_svar_effects(properties)
 		card_data.spell_effects = parse_spell_effects(properties, card_data, svar_effects_for_spell)
 	
+	card_data.capture_original_stats()
 	return card_data
 
 # Parse spell effects from card properties
@@ -246,6 +247,10 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Parameter"] = part.substr(11).strip_edges()
 		elif part.begins_with("Types$"):
 			parameters["Types"] = part.substr(7)
+		elif part.begins_with("KW$"):
+			parameters["KW"] = part.substr(4).strip_edges()
+		elif part.begins_with("Art$"):
+			parameters["Art"] = part.substr(5).strip_edges()
 		elif part.begins_with("Amount$"):
 			parameters["Amount"] = part.substr(8)
 		elif part.begins_with("Target$"):
@@ -484,6 +489,8 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 			trigger_conditions[TriggeredAbility.TriggerCondition.PHASE] = part.substr(7).strip_edges()
 		elif part.begins_with("Condition$"):
 			trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = part.substr(11)
+		elif part.begins_with("Subtype$"):
+			trigger_conditions[TriggeredAbility.TriggerCondition.SUBTYPE] = part.substr(8).strip_edges()
 		elif part.begins_with("Execute$"):
 			effect_name = part.substr(9)
 	
@@ -552,6 +559,8 @@ func parse_game_event_from_string(event_str: String) -> TriggeredAbility.GameEve
 func _convert_trigger_type_to_game_event(trigger_type: TriggerType.Type, conditions: Dictionary) -> TriggeredAbility.GameEventType:
 	"""Convert TriggerType.Type enum to TriggeredAbility.GameEventType"""
 	match trigger_type:
+		TriggerType.Type.SUBTYPE_ADDED:
+			return TriggeredAbility.GameEventType.SUBTYPE_ADDED
 		TriggerType.Type.CARD_ENTERS:
 			return TriggeredAbility.GameEventType.CARD_ENTERED_PLAY
 		TriggerType.Type.CARD_ATTACKS:
@@ -784,6 +793,10 @@ func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, 
 			target_conditions["ValidTargets"] = part.substr(14)
 		elif part.begins_with("KW$"):
 			effect_parameters["KW"] = part.substr(4)
+		elif part.begins_with("Art$"):
+			effect_parameters["Art"] = part.substr(5).strip_edges()
+		elif part.begins_with("Target$"):
+			effect_parameters["Target"] = part.substr(8).strip_edges()
 		elif part.begins_with("Duration$"):
 			effect_parameters["Duration"] = part.substr(10)
 		elif part.begins_with("NumTarget$"):
@@ -1032,13 +1045,12 @@ func parse_casting_conditions(properties: Dictionary) -> Array[String]:
 # Load a card from a text file
 func load_card_art(card_name: String) -> Texture2D:
 	"""Load card art texture for the given card name"""
-	var art_path = "res://Assets/CardArts/" + card_name + ".png"
-	
-	# Check if the file exists
-	if ResourceLoader.exists(art_path):
-		var texture = load(art_path) as Texture2D
-		if texture:
-			return texture
+	for extension: String in ["png", "jpeg", "jpg"]:
+		var art_path: String = "res://Assets/CardArts/" + card_name + "." + extension
+		if ResourceLoader.exists(art_path):
+			var texture: Texture2D = load(art_path) as Texture2D
+			if texture:
+				return texture
 	
 	return null
 
@@ -1378,6 +1390,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.rarity = original.rarity
 	copy.durability = original.durability
 	copy.countdown = original.countdown
+	copy._original_stats = original._original_stats.duplicate()
+	copy.capture_original_stats()
 	
 	# Deep copy types array
 	copy._types = original._types.duplicate()
@@ -1425,7 +1439,6 @@ func duplicateCardScript(original: CardData) -> CardData:
 	
 	# Don't copy runtime state (these should be fresh for new cards)
 	copy.hasAttackedThisTurn = false
-	copy.isTapped = false
 	var temp_effects: Array[TemporaryEffect] = []
 	copy.temporary_effects = temp_effects
 	

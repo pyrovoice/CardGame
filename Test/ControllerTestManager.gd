@@ -102,13 +102,10 @@ func test_match_runtime_player_actions_without_scene() -> bool:
 	var advance: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, card, GameZone.e.COMBAT_PLAYER_2)
 	if not assert_test_true(await runtime.player_actions.execute(advance), "Manual advance must execute entirely in the runtime"):
 		return false
-	if not assert_test_true(card.is_tapped() and card.hasAttackedThisTurn, "Advance must pay its tap and mark attack tracking"):
+	if not assert_test_true(card.hasAttackedThisTurn, "Advance must mark attack tracking"):
 		return false
 	var retreat: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.RETREAT, card, GameZone.e.LOCATION_2_PLAYER_CAMP)
-	if not assert_test_false(await runtime.player_actions.execute(retreat), "Tapped cards must not retreat"):
-		return false
-	card.untap()
-	if not assert_test_true(await runtime.player_actions.execute(retreat), "An untapped fighter must be able to retreat"):
+	if not assert_test_true(await runtime.player_actions.execute(retreat), "A fighter must be able to retreat immediately after advancing"):
 		return false
 	if not assert_test_equal(card.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Retreat must return the card to Camp"):
 		return false
@@ -146,7 +143,7 @@ func test_match_runtime_player_action_revalidation_without_scene() -> bool:
 	runtime.playerControlLock.removeLock(lock)
 	if not assert_test_false(locked_result, "Runtime actions must respect gameplay locks without a scene queue"):
 		return false
-	if not assert_test_false(card.is_tapped() or card.hasAttackedThisTurn, "Rejected movement must not pay costs or change turn tracking"):
+	if not assert_test_false(card.hasAttackedThisTurn, "Rejected movement must not change turn tracking"):
 		return false
 	runtime.data.add_card_to_zone(card, GameZone.e.LOCATION_2_PLAYER_CAMP)
 	if not assert_test_equal(runtime.player_actions.validate(advance), "Card moved", "The model gateway must revalidate the captured source revision"):
@@ -197,8 +194,8 @@ func test_match_runtime_concurrent_selection_isolation() -> bool:
 	var second := MatchRuntime.new(second_port)
 	var first_card: CardData = _runtime_creature(first, "First choice", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var second_card: CardData = _runtime_creature(second, "Second choice", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
-	var first_request: SelectionRequest = SelectionRequest.new().with_pool([first_card]).with_source_card(first_card)
-	var second_request: SelectionRequest = SelectionRequest.new().with_pool([second_card]).with_source_card(second_card)
+	var first_request: SelectionRequest = SelectionRequest.new().with_pool([first_card]).optional().with_source_card(first_card)
+	var second_request: SelectionRequest = SelectionRequest.new().with_pool([second_card]).optional().with_source_card(second_card)
 	var first_results: Array = []
 	var second_results: Array = []
 	_runtime_select_and_record(first, first_request, first_results)
@@ -380,7 +377,7 @@ func test_match_runtime_cost_selection_and_shutdown_without_scene() -> bool:
 	port.selected_cards = [sacrifice]
 	if not assert_test_true(await runtime.tryPlayCard(entrant), "Additional-cost selection must not require card views"):
 		return false
-	if not assert_test_true(port.request_seen.pool == [sacrifice] and sacrifice.current_zone == GameZone.e.GRAVEYARD_PLAYER, "The model pool must exclude opposing creatures and the chosen candidate must pay the cost"):
+	if not assert_test_true(port.request_seen == null and sacrifice.current_zone == GameZone.e.GRAVEYARD_PLAYER, "The sole eligible sacrifice must be paid without prompting"):
 		return false
 	_runtime_creature(runtime, "Runtime spell target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var spell: CardData = _runtime_damage_spell(runtime)
@@ -429,8 +426,8 @@ func _verify_runtime_sacrifice_filters(filters: Array[String]) -> bool:
 		var played: bool = await runtime.tryPlayCard(entrant)
 		if not assert_test_true(played, "Sacrifice casting must succeed with a legal choice for filter: " + filter):
 			return false
-		if not assert_test_true(port.request_seen != null and port.request_seen.pool == expected_pool,
-				"The actual cost prompt must contain exactly the eligible models for filter: " + filter):
+		if not assert_test_true((port.request_seen == null if expected_pool.size() == 1 else port.request_seen != null and port.request_seen.pool == expected_pool),
+				"Only non-forced sacrifice selections must prompt with eligible models for filter: " + filter):
 			return false
 		if not assert_test_equal([selected.current_zone, entrant.current_zone, runtime.data.player_gold.value],
 				[GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP, 2],
@@ -696,6 +693,37 @@ class _RuntimePresentation extends MatchPresentation:
 	func flush_resolved_events() -> void:
 		calls.append("flush")
 
+func test_card_choice_skips_forced_and_empty_but_preserves_decline() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var card := CardData.new()
+	if not assert_test_equal(await runtime.choose_card([], true, null), -1, "An empty choice must skip without a picker"):
+		return false
+	if not assert_test_equal(await runtime.choose_card([card], false, null), 0, "One mandatory choice must auto-select"):
+		return false
+	if not assert_test_true(port.calls.is_empty(), "Empty and forced choices must not reach the presentation"):
+		return false
+	port.selected_index = -1
+	if not assert_test_equal(await runtime.choose_card([card], true, null), -1, "A single optional choice must preserve the option to decline"):
+		return false
+	runtime.shutdown()
+	return assert_test_equal(port.calls, ["choice", "hidden"], "A meaningful optional choice must still use and clean up its picker")
+
+func test_unpayable_optional_recycle_runs_nonpayment_branch() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var before: int = game.game_data.player_gold.value
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.RECYCLE, {
+		"Num": 3, "Mandatory": false,
+		"alternativeResolve_effect_type": "AddGold",
+		"alternativeResolve_parameters": {"Amount": 2},
+		"subAbility_effect_type": "AddGold",
+		"subAbility_parameters": {"Amount": 10},
+		"subAbility_mode": "if_success",
+	}, source, game)
+	if not assert_test_true(result.success, "The non-payment fallback must resolve normally without an impossible prompt"):
+		return false
+	return assert_test_equal(game.game_data.player_gold.value, before + 2, "Unpayable Recycle must run only its non-payment branch")
+
 func test_match_runtime_state_and_prompt_lifecycle_without_scene() -> bool:
 	var port := _RuntimePresentation.new()
 	var runtime := MatchRuntime.new(port)
@@ -796,10 +824,10 @@ func test_match_runtime_shutdown_settles_suspended_prompt_without_scene() -> boo
 	return assert_test_false(selection_port.visible or selection_runtime.interactions.is_busy(), "Selection shutdown must release presentation before returning")
 
 func _runtime_wait_for_choice(runtime: MatchRuntime, results: Array) -> void:
-	results.append(await runtime.choose_card([], true, null))
+	results.append(await runtime.choose_card([CardData.new()], true, null))
 
 func _runtime_wait_for_selection(runtime: MatchRuntime, results: Array) -> void:
-	results.append(await runtime.select_cards(SelectionRequest.new().optional()))
+	results.append(await runtime.select_cards(SelectionRequest.new().optional().with_confirm_text("Confirm")))
 
 func test_match_runtime_scene_rules_use_injected_presentation_port() -> bool:
 	var port := _RuntimePresentation.new()
@@ -989,6 +1017,35 @@ func test_card_filter_game_facade_preserves_default_and_explicit_pools() -> bool
 		return false
 	return assert_test_true(game._matches_card_filter("Card.Other", [in_play], in_play).is_empty(), "Facade must forward source identity for Other")
 
+func test_danger_increases_only_on_player_conquest() -> bool:
+	var data: GameData = game.game_data
+	data.danger_level.value = 2
+	data.channeling_remaining.value = 0
+	var turn: int = data.current_turn.value
+	data.start_new_turn()
+	if not assert_test_equal([data.current_turn.value, data.channeling_remaining.value, data.danger_level.value], [turn + 1, 3, 2], "Starting a turn must reset uses without increasing danger"):
+		return false
+	var first: CombatLocationData = data.get_combat_location(0)
+	game.runtime.outcomes.apply_location_damage(0, first.player_capture_threshold.value - 1, true)
+	game.runtime.outcomes.check_captures()
+	if not assert_test_equal(data.danger_level.value, 2, "Partial capture progress must not raise danger"):
+		return false
+	game.runtime.outcomes.apply_location_damage(0, 1, true)
+	game.runtime.outcomes.check_captures()
+	if not assert_test_equal(data.danger_level.value, 3, "Player conquest must raise danger exactly once"):
+		return false
+	game.runtime.outcomes.check_captures()
+	if not assert_test_equal(data.danger_level.value, 3, "Rechecking a captured location must not duplicate danger"):
+		return false
+	var second: CombatLocationData = data.get_combat_location(1)
+	game.runtime.outcomes.apply_location_damage(1, second.opponent_capture_threshold.value, false)
+	game.runtime.outcomes.check_captures()
+	if not assert_test_equal(data.danger_level.value, 3, "Opponent conquest must not raise danger"):
+		return false
+	game.runtime.outcomes.apply_location_damage(0, first.player_capture_threshold.value, true)
+	game.runtime.outcomes.check_captures()
+	return assert_test_equal(data.danger_level.value, 4, "A later player reconquest must award one more danger")
+
 func test_battle_outcome_capture_threshold_priority_and_reset() -> bool:
 	var location: CombatLocationData = game.game_data.combatLocationDatas[1]
 	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("control")
@@ -1102,7 +1159,7 @@ func test_deck_coordinator_preserves_population_refill_thresholds_and_ownership(
 		return false
 	await game.execute_move_card(data.get_cards_in_zone(GameZone.e.DECK_PLAYER)[0], GameZone.e.GRAVEYARD_PLAYER)
 	game._refill_decks_at_end_of_turn()
-	if not assert_test_equal(data.danger_level.value, danger + 1, "Exact-threshold player refill must raise danger exactly once"):
+	if not assert_test_equal(data.danger_level.value, danger, "Player deck refill must not raise danger"):
 		return false
 	if not assert_test_equal(data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size(), 2, "Refill must append one regular copy"):
 		return false
@@ -1475,6 +1532,17 @@ func test_card_loader():
 	if not assert_test_equal(card.cardName, "Opp1", "Opponent card load issue"):
 		return false
 
+func test_original_stats_survive_modification_and_copying() -> bool:
+	var card: CardData = createCardFromName("Punglynd Pointholder", GameZone.e.HAND_PLAYER)
+	if not assert_test_equal([card.get_original_stat("power"), card.get_original_stat("goldCost")], [2, 1], "Original stats must come from the loaded definition"):
+		return false
+	card.power = 4
+	card.goldCost = 0
+	card.durability = 1
+	card.capture_original_stats()
+	var copy: CardData = CardLoaderAL.duplicateCardScript(card)
+	return assert_test_equal([copy.get_original_stat("power"), copy.get_original_stat("goldCost"), copy.get_original_stat("durability")], [2, 1, 3], "Copies must preserve original stats rather than snapshotting modified values")
+
 func test_card_creation_isolated_scripts():
 	var gob1 = CardLoaderAL.getCardByName("Goblin Kid")
 	var gob2 = CardLoaderAL.getCardByName("Goblin Kid")
@@ -1483,11 +1551,11 @@ func test_card_creation_isolated_scripts():
 	if not assert_test_not_null(gob2, "Second synthetic Goblin Kid fixture should load"):
 		return false
 	gob1.cardName = "ChangedName"
-	gob1.isTapped = true
+	gob1.damage = 1
 	if not assert_test_equal(gob2.cardName, "Goblin Kid", "Name isolation issue"):
 		return false
 		
-	if not assert_test_false(gob2.isTapped, "Value isolation issue"):
+	if not assert_test_equal(gob2.damage, 0, "Value isolation issue"):
 		return false
 	return true
 
@@ -1745,6 +1813,26 @@ func test_cast_discount_requires_empty_location() -> bool:
 	print("  ✅ Card successfully played at the empty location with the discount applied")
 
 	print("✅ CastDiscount location test passed!")
+	return true
+
+func test_pointholder_discount_counts_friendly_creatures_across_location() -> bool:
+	setPlayerGold(0)
+	var card: CardData = createCardFromName("Punglynd Pointholder", GameZone.e.HAND_PLAYER)
+	var camp: GameZone.e = GameZone.e.LOCATION_3_PLAYER_CAMP
+	var frontline: GameZone.e = GameZone.e.COMBAT_PLAYER_3
+	createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	createCardFromName("Goblin", GameZone.e.LOCATION_3_OPPONENT_CAMP, false)
+	for destination: GameZone.e in [camp, frontline]:
+		if not assert_test_equal(game.runtime.payment.calculateActualCost(card, [], destination), 0, "Other locations and opposing creatures must not prevent the discount"):
+			return false
+	var friendly: CardData = createCardFromName("Goblin", camp)
+	for occupied: GameZone.e in [camp, frontline]:
+		await game.execute_move_card(friendly, occupied)
+		for destination: GameZone.e in [camp, frontline]:
+			if not assert_test_equal(game.runtime.payment.calculateActualCost(card, [], destination), 1, "Friendly creatures in either Camp or frontline must prevent the discount"):
+				return false
+			if not assert_test_false(game.runtime.payment.canPayCard(card, destination), "An occupied location must remain unaffordable at zero gold"):
+				return false
 	return true
 
 func test_cast_discount_applies_even_with_full_gold() -> bool:
@@ -2251,93 +2339,45 @@ func test_activated_ability_parsing() -> bool:
 	print("✅ Activated ability parsing test passed!")
 	return true
 
-func test_tap_system() -> bool:
-	"""Test the tap/untap system for cards"""
-	
-	# Create a test creature (try Tap Test Creature first, fallback to any creature)
-	var test_card = createCardFromName("Punglynd Hersir", GameZone.e.HAND_PLAYER)
-	
-	# Add it to player base using proper game flow
-	await game.execute_move_card(test_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
-	await game.resolveStateBasedAction()
-	
-	# Test 1: Card should start untapped
-	if not assert_test_false(test_card.is_tapped(), "Card should start untapped"):
-		return false
-	if not assert_test_true(test_card.can_tap(), "Card should be able to tap initially"):
-		return false
-	
-	# Test 2: Test tapping manually
-	test_card.tap()
-	if not assert_test_true(test_card.is_tapped(), "Card should be tapped after tap()"):
-		return false
-	if not assert_test_false(test_card.can_tap(), "Card should not be able to tap when already tapped"):
-		return false
-	
-	# Test 3: Test untapping
-	test_card.untap()
-	if not assert_test_false(test_card.is_tapped(), "Card should be untapped after untap()"):
-		return false
-	if not assert_test_true(test_card.can_tap(), "Card should be able to tap after untapping"):
-		return false
-	
-	# Test 4: Test movement tapping (assuming we can move to combat)
-	var combat_zone = game.game_view.combat_zones[0] as CombatZone
-	
-	# Try to move card to combat zone (should tap it)
-	# After GridContainer3D refactor, we pass the CombatZone directly
-	await game.tryMoveCard(test_card, combat_zone)
-	
-	# Check data layer: card should be in combat zone
-	var card_zone = game.game_data.get_card_zone(test_card)
-	if assert_test_true(GameZone.is_combat_zone(card_zone), "Movement to combat should succeed (DATA LAYER)"):
-		if not assert_test_true(test_card.is_tapped(), "Card should be tapped after moving to combat"):
+func test_unit_movement_has_no_tap_cost() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	for attempt: int in range(3):
+		if not assert_test_true(await game._execute_manual_movement(card, GameZone.e.COMBAT_PLAYER_1, true), "Units can advance repeatedly without tapping"):
 			return false
-		
-		var initial_zone = card_zone
-		var initial_index = game.game_data.get_card_combat_index(test_card)
-		
-		# Try to move again (should fail because card is tapped)
-		await game.tryMoveCard(test_card, combat_zone)
-		var final_zone = game.game_data.get_card_zone(test_card)
-		var final_index = game.game_data.get_card_combat_index(test_card)
-		if not assert_test_equal(final_zone, initial_zone, "Card should remain in same zone (tapped cards can't move - DATA LAYER)"):
+		if not assert_test_true(await game._execute_manual_movement(card, GameZone.e.LOCATION_1_PLAYER_CAMP, false), "Units can immediately retreat without exhausting"):
 			return false
-		if not assert_test_equal(final_index, initial_index, "Card should remain at same index (tapped cards can't move - DATA LAYER)"):
-			return false
-	
-	# Test 5: Test activated ability with tap cost
-	# First untap the card
-	test_card.untap()
-	setPlayerGold(10)  # Give plenty of mana
-	
-	# Find activated abilities with tap cost
-	var tap_abilities = []
-	for ability in test_card.activated_abilities:
-		var costs = ability.activation_costs
-		for cost in costs:
-			if cost.get("type") == "Tap":
-				tap_abilities.append(ability)
-				break
-	
-	if tap_abilities.size() > 0:
-		var ability = tap_abilities[0]
-		
-		# Check if we can pay costs (should be true)
-		if assert_test_true(game.runtime.payment.canPayCosts(ability.activation_costs, test_card), "Should be able to pay tap costs when untapped"):
-			# Activate the ability
-			await AbilityManagerAL.activateAbility(test_card, ability, game)
-			
-			# Check that card is now tapped
-			if not assert_test_true(test_card.is_tapped(), "Card should be tapped after using tap ability"):
-				return false
-			
-			# Try to use ability again (should fail)
-			if not assert_test_false(game.runtime.payment.canPayCosts(ability.activation_costs, test_card), "Should not be able to pay tap costs when already tapped"):
-				return false
-	
-	print("✅ Tap system test passed!")
 	return true
+
+func test_legacy_tap_cost_preserves_other_costs_and_ability_exhaustion() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var ability := ActivatedAbility.new(card, EffectType.Type.ADD_GOLD)
+	ability.activation_costs.assign([{"type": "Tap", "target": "Self"}, {"type": "PayMana", "amount": 2}])
+	ability.effect_parameters = {"Amount": 1}
+	ability.exhausts_on_use = true
+	setPlayerGold(1)
+	if not assert_test_false(game.runtime.payment.canPayAnyActivationCost(ability, card), "Ignoring tap must not bypass the remaining gold cost"):
+		return false
+	setPlayerGold(5)
+	if not assert_test_true(await game.runtime.abilities.activateAbility(card, ability, game.runtime), "Legacy self-tap abilities must still activate"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, 4, "Activation must pay two gold and gain one"):
+		return false
+	if not assert_test_false(ability.is_available(), "Ability exhaustion must remain intact"):
+		return false
+	if not assert_test_false(await game.runtime.abilities.activateAbility(card, ability, game.runtime), "An exhausted ability must reject a second activation"):
+		return false
+	if not assert_test_equal(game.game_data.player_gold.value, 4, "Rejected activation must not spend any gold"):
+		return false
+	if not assert_test_true(await game._execute_manual_movement(card, GameZone.e.COMBAT_PLAYER_1, true), "Exhausted abilities must not exhaust the unit"):
+		return false
+	if not assert_test_true(await game._execute_manual_movement(card, GameZone.e.LOCATION_1_PLAYER_CAMP, false), "Using an ability must not prevent retreat"):
+		return false
+	ability.refresh()
+	ability.exhausts_on_use = false
+	for attempt: int in range(2):
+		if not assert_test_true(await game.runtime.abilities.activateAbility(card, ability, game.runtime), "A non-exhausting ability can activate repeatedly without unit untapping"):
+			return false
+	return assert_test_equal(game.game_data.player_gold.value, 2, "Each repeated activation must still pay its gold cost")
 
 func test_losing_bonus_health_reduces_marked_damage() -> bool:
 	for marked: int in [0, 1, 2, 3]:
@@ -2544,17 +2584,48 @@ func test_growth_spell_pump() -> bool:
 	print("✅ Growth spell pump effect test passed!")
 	return true
 
+func test_change_art_effect_targets_and_parameters() -> bool:
+	var effect: Effect = EffectFactory.create_effect(EffectType.Type.CHANGE_ART)
+	if not assert_test_false(effect.validate_parameters({}) or effect.validate_parameters({"Art": " "}) or effect.validate_parameters({"Art": 1}), "Artwork effects must reject missing, empty, and non-string image names"):
+		return false
+	var source: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var other: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var untouched: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var original_art: Texture2D = untouched.cardArt
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CHANGE_ART, {
+		"Art": "Punglynd Child grownup", "Targets": [source, other]
+	}, source, game)
+	if not assert_test_true(result.success and result.affected_cards == [source, other], "The reusable effect must report each changed target"):
+		return false
+	if not assert_test_true(source.cardArt == other.cardArt and source.cardArt != original_art and untouched.cardArt == original_art, "Artwork replacement must only affect selected instances"):
+		return false
+	if not assert_test_equal(source.power, 0, "Changing art must not change power"):
+		return false
+	var ability: ActivatedAbility = CardLoaderAL.parse_activated_ability(
+		"AB$ ChangeArt | Target$ Self | Art$ Punglynd Child", {}, source)
+	if not assert_test_true(await game.runtime.abilities.activateAbility(source, ability, game.runtime), "Activated ChangeArt abilities must parse and execute the same image parameter"):
+		return false
+	return assert_test_equal(source.cardArt, original_art, "An activated artwork effect must be able to restore another named image")
+
 func test_punglynd_child_growup():
 	var fighter: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_PLAYER_1)
 	var defender: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_OPPONENT_1, false)
 	var camper: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var other: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_PLAYER_2)
+	var original_art: Texture2D = camper.cardArt
+	var grownup_art: Texture2D = CardLoaderAL.load_card_art("Punglynd Child grownup")
+	if not assert_test_not_null(grownup_art, "The grown-up JPEG artwork must load by its extensionless name"):
+		return false
 	var damage_notices: Array[CardData] = []
 	game.damage_dealt.connect(func(card: CardData, _context: Dictionary) -> void: damage_notices.append(card))
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	for card: CardData in [fighter, defender]:
 		if not assert_test_true("Grown-up" in card.subtypes, "Both frontlines must grow up after participating, even with zero might"):
 			return false
+		if not assert_test_equal(card.cardArt, grownup_art, "Both controllers' fighting Children must switch to grown-up artwork"):
+			return false
+	if not assert_test_true(camper.cardArt == original_art and other.cardArt == original_art, "Uninvolved Children must keep their original artwork"):
+		return false
 	if not assert_test_equal([fighter.current_zone, defender.current_zone],
 			[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP],
 			"Fought must remain true for the ending combat after survivors return to Camp"):
@@ -2575,13 +2646,80 @@ func test_punglynd_child_growup():
 		return false
 	return assert_test_false(game.combat.did_fight(fighter), "Participation must be scoped to the ending combat, not sticky turn history")
 
-func test_elder_token_creation_uses_entry_and_death_location() -> bool:
+func test_child_art_trigger_filters_subtype_and_card() -> bool:
+	var first: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var other: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var opponent: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var original: Texture2D = first.getArt()
+	var grownup: Texture2D = CardLoaderAL.load_card_art("Punglynd Child grownup")
+	var notices: Array[Dictionary] = []
+	game.runtime.subtype_added.connect(func(card: CardData, context: Dictionary) -> void:
+		notices.append({"card": card, "subtype": context.get("subtype")}))
+	await EffectFactory.execute_effect(EffectType.Type.ADD_TYPE, {
+		"Targets": [first], "Types": "Scout", "Duration": "Permanent"
+	}, first, game)
+	await game.resolve_queue()
+	if not assert_test_equal(first.getArt(), original, "Adding another subtype must not grow the Child's artwork"):
+		return false
+	for child: CardData in [first, opponent]:
+		await EffectFactory.execute_effect(EffectType.Type.ADD_TYPE, {
+			"Targets": [child], "Types": "Grown-up", "Duration": "Permanent"
+		}, other, game)
+		await game.resolve_queue()
+		if not assert_test_equal(child.getArt(), grownup, "Any source adding Grown-up must trigger that Child's artwork for either controller"):
+			return false
+	if not assert_test_equal(other.getArt(), original, "The source and uninvolved Child must keep their original art"):
+		return false
+	if not assert_test_equal(notices.size(), 3, "Only actual subtype additions must emit notifications"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.ADD_TYPE, {
+		"Targets": [first], "Types": "Grown-up", "Duration": "Permanent"
+	}, first, game)
+	await game.resolve_queue()
+	return assert_test_equal(notices.size(), 3, "Adding an already present subtype must not emit a new addition event")
+
+func test_elder_growth_changes_only_the_selected_child_art() -> bool:
+	var first: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var second: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var opponent: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var original: Texture2D = first.getArt()
+	var grownup: Texture2D = CardLoaderAL.load_card_art("Punglynd Child grownup")
+	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_3_PLAYER_CAMP, null, false), "Elder must enter through real casting"):
+		return false
+	var grown_count: int = 0
+	for child: CardData in [first, second]:
+		var is_grown: bool = "Grown-up" in child.subtypes
+		grown_count += 1 if is_grown else 0
+		if not assert_test_equal(child.getArt(), grownup if is_grown else original, "Only the randomly grown Child must change artwork"):
+			return false
+	if not assert_test_equal(grown_count, 1, "Entry must grow exactly one friendly Child"):
+		return false
+	await game.execute_move_card(elder, GameZone.e.GRAVEYARD_PLAYER)
+	await game.resolve_queue()
+	grown_count = 0
+	for child: CardData in [first, second]:
+		var is_grown: bool = "Grown-up" in child.subtypes
+		grown_count += 1 if is_grown else 0
+		if not assert_test_equal(child.getArt(), grownup if is_grown else original, "Elder's death must not change Child artwork"):
+			return false
+	if not assert_test_equal(grown_count, 1, "Elder's death must not grow another Child"):
+		return false
+	if not assert_test_true(opponent.getArt() == original and not "Grown-up" in opponent.subtypes, "Elder must not grow an opposing Child"):
+		return false
+	var children: Array[CardData] = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.cardName == "Punglynd Child")
+	return assert_test_equal(children.size(), 3, "Successful growth must not create fallback tokens")
+
+func test_elder_creates_token_on_entry_but_not_death() -> bool:
 	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
 	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_2_PLAYER_CAMP, null, false), "Elder must really be played to the middle battlefield"):
 		return false
 	var children: Array[CardData] = game.game_data.get_cards_in_play().filter(
 		func(card: CardData) -> bool: return card.cardName == "Punglynd Child")
 	if not assert_test_equal(children.size(), 1, "Elder's actual entry fallback must create one child"):
+		return false
+	if not assert_test_true(not "Grown-up" in children[0].subtypes and children[0].getArt() == CardLoaderAL.load_card_art("Punglynd Child"), "Fallback must create an ordinary Child without grown-up artwork"):
 		return false
 	if not assert_test_equal(children[0].current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Entry token must appear beside Elder, not in the leftmost camp"):
 		return false
@@ -2591,9 +2729,7 @@ func test_elder_token_creation_uses_entry_and_death_location() -> bool:
 	await game.resolve_queue()
 	children.assign(game.game_data.get_cards_in_play().filter(
 		func(card: CardData) -> bool: return card.cardName == "Punglynd Child"))
-	if not assert_test_equal(children.size(), 1, "Elder's real death fallback must create a child"):
-		return false
-	return assert_test_equal(children[0].current_zone, GameZone.e.LOCATION_3_PLAYER_CAMP, "Death token must use Elder's latest battlefield, even after it entered the graveyard")
+	return assert_test_equal(children.size(), 0, "Elder's death must not create a fallback Child")
 
 func test_token_creation_defaults_follow_creator_for_both_sides() -> bool:
 	for player_side: bool in [true, false]:
@@ -2644,7 +2780,6 @@ func test_punglynd_child_does_not_grow_from_advance_then_retreat() -> bool:
 	var child: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await game.tryMoveCard(child, game.game_view.combat_zones[0])
 	await game.get_tree().process_frame
-	child.untap()
 	await game.tryMoveCard(child, game.game_view.combat_zones[0].ally_camp)
 	if not assert_test_true(child.hasAttackedThisTurn and child.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP, "The child must really advance then retreat before resolution"):
 		return false
@@ -2935,10 +3070,6 @@ func test_draw_ability_with_tap_and_sacrifice() -> bool:
 	var initial_hand_count = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()
 	var initial_base_count = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).size()
 	
-	# Verify the relic is untapped.
-	if not assert_test_false(warcamp_card.is_tapped(), "Relic should be untapped"):
-		return false
-	
 	# Step 8: Create pre-selection for the sacrifice (child token)
 	var selections = MatchSelections.CardPlaySelections.new()
 	selections.sacrifice_targets.push_back(child_card)
@@ -2946,10 +3077,6 @@ func test_draw_ability_with_tap_and_sacrifice() -> bool:
 	# Activate the ability with pre-selections
 	await AbilityManagerAL.activateAbility(warcamp_card, activated_ability, game, selections)
 	await test_runner.get_tree().process_frame
-	
-	# Verify the relic is now tapped.
-	if not assert_test_true(warcamp_card.is_tapped(), "Relic should be tapped after activation"):
-		return false
 	
 	# Step 10: Verify child was sacrificed (removed from play)
 	var cards_in_base = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
@@ -4410,7 +4537,7 @@ func test_recycle_spell_sub_ability() -> bool:
 
 func test_player_deck_refill_end_of_turn() -> bool:
 	"""Test that the player's deck refills only at end of turn (not before) and that
-	the refill raises the danger level."""
+	the turn and refill leave danger unchanged."""
 	print("=== Testing Player Deck Refill at End of Turn ===")
 
 	# Step 1: Build a small deck list (6 cards) and assign it as the player's deck
@@ -4453,20 +4580,19 @@ func test_player_deck_refill_end_of_turn() -> bool:
 	await game.onTurnStart()
 	await test_runner.get_tree().process_frame
 
-	# Step 7: Verify refill happened - remainder + a fresh full copy, minus the 3 cards drawn at new turn's start
+	# Three combat draws happen before refill; the next turn draws three more.
 	var deck_size_after_turn = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
-	var expected_deck_size = deck_size_after_draw + full_deck_size - 3
+	var expected_deck_size = deck_size_after_draw - 3 + full_deck_size - 3
 	if not assert_test_equal(deck_size_after_turn, expected_deck_size,
-			"Deck should have been refilled with a full extra copy (minus the 3 cards drawn for the new turn)"):
+			"Deck must account for combat draws before refill and turn-start draws afterward"):
 		return false
 	print("  ✅ Deck refilled: ", deck_size_after_turn, " cards")
 
-	# Step 8: Verify danger increased by 2: +1 for normal turn progression, +1 for the player's deck refill
 	var danger_after = game.game_data.danger_level.getValue()
-	if not assert_test_equal(danger_after, danger_before + 2,
-			"Danger should increase by 2 (turn progression + player deck refill)"):
+	if not assert_test_equal(danger_after, danger_before,
+			"Neither turn progression nor player deck refill should increase danger"):
 		return false
-	print("  ✅ Danger increased accordingly: ", danger_before, " -> ", danger_after)
+	print("  ✅ Danger stayed unchanged: ", danger_before, " -> ", danger_after)
 
 	print("✅ Player deck refill test passed!")
 	return true
@@ -4563,10 +4689,10 @@ func test_consumable_cards_match_start_and_refill() -> bool:
 	await test_runner.get_tree().process_frame
 
 	# Step 6: Verify refill occurred with regular cards only
-	# Deck should have: 4 remaining + 4 (1 copy of regular deck_cards) - 3 (drawn at new turn start) = 5 cards
+	# Four remaining - three combat draws + four refilled cards - three turn draws.
 	var deck_size_after_turn = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
-	if not assert_test_equal(deck_size_after_turn, 5,
-			"Deck should have 5 cards (4 remainder + 4 refilled regular cards - 3 drawn)"):
+	if not assert_test_equal(deck_size_after_turn, 2,
+			"Deck must account for three combat draws and three turn draws around the regular-card refill"):
 		return false
 	print("  ✅ Deck refilled to expected size without re-adding consumables")
 
@@ -5154,6 +5280,7 @@ func _rest_scenario_move_on_event(source: CardData, target: CardData, event: Tri
 	return ability
 
 func test_rest_damage_before_combat_resolution() -> bool:
+	_rest_scenario_creature("Combat Anchor", GameZone.e.COMBAT_PLAYER_1, true)
 	var survivor: CardData = _rest_scenario_creature("Camp Survivor", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var after_start: CardData = _rest_scenario_creature("Damaged After Start", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var killed: CardData = _rest_scenario_creature("Killed Before Resolution", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
@@ -7512,6 +7639,7 @@ func test_queued_cast_snapshots_target_slots_and_excludes_deferred_records() -> 
 
 func test_effect_cast_decline_leaves_spell_uncast() -> bool:
 	_rest_scenario_creature("Declined Spell Target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	_rest_scenario_creature("Alternative Spell Target", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
 	var spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var cancel: Callable = func(): game.selection_manager.call_deferred("cancel_selection")
 	game.selection_manager.selection_started.connect(cancel, CONNECT_ONE_SHOT)
@@ -8661,7 +8789,77 @@ func test_turn_coordinator_preserves_phase_order_and_lock_scope() -> bool:
 		return false
 	return assert_test_equal(game.game_data.current_turn.value, before + 1, "Opening-turn initialization must not increment the turn")
 
+func test_combat_completion_draws_once_before_end_of_combat() -> bool:
+	var drawn: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	var observations: Array[bool] = []
+	game.end_of_combat.connect(func(_card: CardData, _zone: GameZone.e) -> void:
+		observations.append(drawn.current_zone == GameZone.e.HAND_PLAYER))
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(drawn.current_zone, GameZone.e.HAND_PLAYER, "An empty completed combat must draw one player card"):
+		return false
+	if not assert_test_equal(observations, [true], "Combat draw must finish before end-of-combat abilities"):
+		return false
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_OPPONENT_1)
+	if not assert_test_equal(second.current_zone, GameZone.e.DECK_PLAYER, "Repeated resolution through the opposite-side alias must not draw twice"):
+		return false
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	return assert_test_equal(second.current_zone, GameZone.e.HAND_PLAYER, "A distinct completed location must award its own draw")
+
+func test_combat_draw_is_additional_to_turn_draw() -> bool:
+	for index: int in range(6):
+		createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	var before: int = game.game_data.current_turn.value
+	await game.onTurnStart()
+	if not assert_test_equal(game.game_data.current_turn.value, before + 1, "Resolving empty combats must not interrupt the next turn"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 6, "Three empty combat draws must be additional to the three turn-start draws"):
+		return false
+	return assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).is_empty(), "Every draw must use the normal player deck")
+
+func test_combat_draw_uses_draw_event_and_survives_empty_deck() -> bool:
+	var observer: CardData = _rest_scenario_creature("Combat Draw Observer", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var capture: _CaptureTriggerContextReplacement = _CaptureTriggerContextReplacement.new(observer, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	game.runtime.replacements.register_replacement_effect(capture)
+	var ability: TriggeredAbility = TriggeredAbility.new(observer, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
+	ability.exhausts_on_use = false
+	observer.triggered_abilities.append(ability)
+	ability.register_to_game(game)
+	createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_true(capture.contexts.size() == 1 and capture.contexts[0].get("cause") == "Combat", "Combat draw must fire ordinary draw triggers with its own cause"):
+		return false
+	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	game.runtime.replacements.unregister_replacement_effect(capture)
+	return assert_test_true(game.game_data.get_combat_location(1).isCombatResolved.value and capture.contexts.size() == 1, "An empty deck must still complete combat without a spurious card-drawn trigger")
+
+func test_combat_start_resolves_when_deployment_effects_remove_last_unit() -> bool:
+	var opponent: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var ability := TriggeredAbility.new(opponent, TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, EffectType.Type.DEAL_DAMAGE)
+	ability.trigger_conditions = {
+		TriggeredAbility.TriggerCondition.VALID_CARD: "Card.Self",
+		TriggeredAbility.TriggerCondition.DESTINATION: "Combat",
+	}
+	ability.effect_parameters = {"Target": "Self", "NumDamage": 100}
+	opponent.triggered_abilities.append(ability)
+	ability.register_to_game(game)
+	var drawn: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	var completions: Array[GameZone.e] = []
+	game.end_of_combat.connect(func(_card: CardData, zone: GameZone.e) -> void: completions.append(zone))
+	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(opponent.current_zone, GameZone.e.GRAVEYARD_OPPONENT, "Deployment effects and lethal damage must settle before checking for fighters"):
+		return false
+	if not assert_test_true(game.game_data.get_combat_location(0).isCombatResolved.value, "Combat emptied by deployment effects must automatically complete"):
+		return false
+	if not assert_test_equal(drawn.current_zone, GameZone.e.HAND_PLAYER, "Automatic completion must use the usual combat draw"):
+		return false
+	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal(completions, [GameZone.e.COMBAT_PLAYER_1], "Automatic completion must emit end of combat exactly once"):
+		return false
+	return assert_test_false(game.playerControlLock.isLocked(), "Automatic completion must release the combat lock")
+
 func test_combat_flow_resolution_is_idempotent_for_both_sides() -> bool:
+	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var completed: Array[GameZone.e] = []
 	game.end_of_combat.connect(func(_card: CardData, zone: GameZone.e) -> void: completed.append(zone))
 	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
@@ -8701,9 +8899,9 @@ func test_player_combat_and_turn_actions_wait_and_revalidate() -> bool:
 	await _wait_for_player_command(turn)
 	if not assert_test_equal(combat.status, PlayerCommand.Status.REJECTED, "A stale start must not silently become combat resolution"):
 		return false
-	if not assert_test_equal(turn.status, PlayerCommand.Status.COMPLETED, "The end-turn action must resolve after the rejected combat"):
+	if not assert_test_equal(turn.status, PlayerCommand.Status.REJECTED, "Queued end turn must revalidate and reject when combat started while waiting"):
 		return false
-	return assert_test_equal(game.game_data.current_turn.value, before + 1, "The queue must advance exactly one turn")
+	return assert_test_equal(game.game_data.current_turn.value, before, "An active combat must prevent queued turn advancement")
 
 func _wait_for_player_command(command: PlayerCommand) -> void:
 	for attempt: int in range(100):
@@ -8775,7 +8973,7 @@ func test_player_commands_queue_advance_retreat_and_channel() -> bool:
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(retreating), GameZone.e.LOCATION_2_PLAYER_CAMP, "Retreat must target the chosen camp"):
 		return false
-	if not assert_test_true(advancing.is_tapped() and retreating.is_tapped(), "Queued movement must still pay its tap cost"):
+	if not assert_test_true(game.runtime.player_actions.is_source_available(advancing) and game.runtime.player_actions.is_source_available(retreating), "Queued movement must leave both units available"):
 		return false
 	return assert_test_equal(game.game_data.get_card_zone(channelled), GameZone.e.UNKNOWN, "Queued channel must remove its card through normal channel rules")
 
@@ -8800,7 +8998,7 @@ func test_shutdown_during_end_turn_stops_turn_advance_and_releases_lock() -> boo
 	for location: CombatLocationData in game.game_data.combatLocationDatas:
 		location.isCombatResolved.value = true
 	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	source.tap()
+	source.hasAttackedThisTurn = true
 	var before: int = game.game_data.current_turn.value
 	var opponent_ends: Array[bool] = []
 	game.opponent_turn_ended.connect(func() -> void: opponent_ends.append(true))
@@ -8812,14 +9010,14 @@ func test_shutdown_during_end_turn_stops_turn_advance_and_releases_lock() -> boo
 		return false
 	if not assert_test_equal(game.game_data.current_turn.value, before, "A cancelled phase must not advance the turn"):
 		return false
-	if not assert_test_true(source.is_tapped(), "Cancellation must not untap cards for a new turn"):
+	if not assert_test_true(source.hasAttackedThisTurn, "Cancellation must not reset tracking for a new turn"):
 		return false
 	if not assert_test_true(opponent_ends.is_empty(), "Cancellation must not start or complete an opponent phase"):
 		return false
 	return assert_test_false(game.playerControlLock.isLocked(), "Cancelled turn must still release its lock")
 
 func test_shutdown_during_combat_stops_end_turn_and_remaining_locations() -> bool:
-	var source: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var later: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var before: int = game.game_data.current_turn.value
 	var attacks: Array[CardData] = []

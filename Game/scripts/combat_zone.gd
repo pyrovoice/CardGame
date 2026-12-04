@@ -91,6 +91,13 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 
 	if _resize_tween and _resize_tween.is_valid():
 		_resize_tween.kill()
+	if duration <= 0.0:
+		if floor_mesh.mesh is QuadMesh:
+			floor_mesh.mesh.size.x = target_mesh_width
+		if collision_shape.shape is BoxShape3D:
+			collision_shape.shape.size.x = target_collision_width
+		_set_grid_scale(scale_x)
+		return
 	_resize_tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 
 	if floor_mesh.mesh is QuadMesh:

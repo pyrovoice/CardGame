@@ -44,6 +44,8 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 		
 		EffectType.Type.ADD_TYPE:
 			return AddTypeEffect.new()
+		EffectType.Type.CHANGE_ART:
+			return preload("res://Shared/scripts/Abilities/Effects/ChangeArtEffect.gd").new()
 		
 		EffectType.Type.MOVE_CARD:
 			return MoveCardEffect.new()

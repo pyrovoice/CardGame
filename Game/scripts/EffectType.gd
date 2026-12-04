@@ -58,6 +58,7 @@ enum Type {
 	CHANNEL,
 	RECYCLE_CARD,
 	REDIRECT_DAMAGE,
+	CHANGE_ART,
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -85,6 +86,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "AddType"
 		Type.ADD_KEYWORD:
 			return "AddKeyword"
+		Type.CHANGE_ART:
+			return "ChangeArt"
 		Type.MOVE_CARD:
 			return "MoveCard"
 		Type.SWITCH_POSITIONS:
@@ -164,6 +167,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.ADD_TYPE
 		"AddKeyword", "PumpAll":  # PumpAll is alias for AddKeyword
 			return Type.ADD_KEYWORD
+		"ChangeArt":
+			return Type.CHANGE_ART
 		"MoveCard":
 			return Type.MOVE_CARD
 		"SwitchPositions":
@@ -223,7 +228,7 @@ static func is_valid_string(s: String) -> bool:
 static func get_all_strings() -> Array[String]:
 	return [
 		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType",
-		"AddKeyword", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "RedirectDamage", "Destroy", "Bounce", "Exile", "Mill",
+		"AddKeyword", "ChangeArt", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "RedirectDamage", "Destroy", "Bounce", "Exile", "Mill",
 		"Discard", "Search", "Shuffle"
 	]
 
@@ -246,7 +251,7 @@ static func is_spell_effect(effect_type: Type) -> bool:
 # Check if an effect type is a triggered ability effect
 static func is_triggered_effect(effect_type: Type) -> bool:
 	match effect_type:
-		Type.CREATE_TOKEN, Type.DRAW, Type.ADD_TYPE, Type.ADD_KEYWORD, Type.WEAKEN:
+		Type.CREATE_TOKEN, Type.DRAW, Type.ADD_TYPE, Type.ADD_KEYWORD, Type.CHANGE_ART, Type.WEAKEN:
 			return true
 		_:
 			return false

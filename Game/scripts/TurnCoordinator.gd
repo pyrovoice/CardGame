@@ -18,8 +18,7 @@ func _run_turn(skip_first_turn: bool) -> void:
 	if _game.is_gameplay_cancelled():
 		return
 	if not skip_first_turn:
-		await _game.combat.resolve_unresolved()
-		if _game.is_gameplay_cancelled():
+		if not await _game.combat.prepare_end_turn():
 			return
 		await trigger_phase("EndOfTurn")
 		if _game.is_gameplay_cancelled():
@@ -30,7 +29,6 @@ func _run_turn(skip_first_turn: bool) -> void:
 			return
 		_game.game_data.start_new_turn()
 		_game.reset_all_card_turn_tracking()
-		_game.untap_all_player_cards()
 		_game.game_data.reset_combat_resolution_flags()
 		await trigger_phase("BeginningOfTurn")
 		if _game.is_gameplay_cancelled():

@@ -47,6 +47,7 @@ enum GameEventType {
 	ON_REST,              # A creature rests in its location's camp
 	CARD_HEALED,          # A creature has damage removed by a healing effect
 	COUNTDOWN_REACHED_ZERO,  # A card's Countdown charge counter reached zero (fires before it's sacrificed)
+	SUBTYPE_ADDED,
 }
 
 enum TriggerCondition {
@@ -56,7 +57,8 @@ enum TriggerCondition {
 	VALID_ACTIVATING_PLAYER, # Filter for which player's actions trigger this
 	TRIGGER_ZONES,           # Zones where this ability is active
 	PHASE,                   # Phase condition for turn-based triggers
-	CONDITION                # Additional conditions for triggering
+	CONDITION,               # Additional conditions for triggering
+	SUBTYPE,
 }
 
 # Mapping from GameEventType to game.gd signal names
@@ -80,6 +82,7 @@ const EVENT_TO_SIGNAL = {
 	GameEventType.BEFORE_STRIKE: "before_strike",
 	GameEventType.CARD_HEALED: "card_healed",
 	GameEventType.COUNTDOWN_REACHED_ZERO: "countdown_reached_zero",
+	GameEventType.SUBTYPE_ADDED: "subtype_added",
 }
 
 var game_event_trigger: GameEventType
@@ -91,7 +94,7 @@ var one_shot: bool = false  # If true, ability auto-removes after triggering onc
 var cleanup_at_end_of_turn: bool = false  # If true, ability is removed at end of turn regardless
 
 func _event_callback() -> Callable:
-	if game_event_trigger in [GameEventType.CARD_DRAWN, GameEventType.CARD_HEALED, GameEventType.DAMAGE_DEALT]:
+	if game_event_trigger in [GameEventType.CARD_DRAWN, GameEventType.CARD_HEALED, GameEventType.DAMAGE_DEALT, GameEventType.SUBTYPE_ADDED]:
 		return _on_contextual_event
 	return _on_game_event
 
@@ -180,6 +183,9 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	
 	# Check if trigger conditions are met
 	if not _check_trigger_conditions(owner, event_card_data, game, from_zone, to_zone):
+		return
+	var subtype_filter: String = trigger_conditions.get(TriggerCondition.SUBTYPE, "")
+	if not subtype_filter.is_empty() and event_details.get("subtype", "") != subtype_filter:
 		return
 	
 	# Add to trigger queue with event context
@@ -275,6 +281,8 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 static func event_to_string(event: GameEventType) -> String:
 	"""Convert GameEventType to string"""
 	match event:
+		GameEventType.SUBTYPE_ADDED:
+			return "SubtypeAdded"
 		GameEventType.ATTACK_DECLARED:
 			return "AttackDeclared"
 		GameEventType.CARD_DIED:
@@ -312,6 +320,8 @@ static func event_to_string(event: GameEventType) -> String:
 static func string_to_event(event_str: String) -> GameEventType:
 	"""Convert string to GameEventType"""
 	match event_str:
+		"SubtypeAdded":
+			return GameEventType.SUBTYPE_ADDED
 		"AttackDeclared":
 			return GameEventType.ATTACK_DECLARED
 		"CardDied":

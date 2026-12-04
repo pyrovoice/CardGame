@@ -64,8 +64,10 @@ mesh = SubResource("PlaneMesh_020dk")
 skeleton = NodePath("")
 
 [node name="SubViewport" type="SubViewport" parent="CardRepresentation"]
-size = Vector2i(198, 267)
-render_target_update_mode = 4
+size = Vector2i(792, 1068)
+size_2d_override = Vector2i(198, 267)
+size_2d_override_stretch = true
+render_target_update_mode = 1
 
 [node name="Card2D" parent="CardRepresentation/SubViewport" instance=ExtResource("2_card2d")]
 
@@ -122,3 +124,18 @@ outline_size = 6
 
 [node name="CardAnimator" type="Node" parent="."]
 script = ExtResource("4_wt28i")
+
+[node name="Separator" type="Label3D" parent="CardRepresentation/MightBadge"]
+position = Vector3(0, 0.003, 0)
+rotation = Vector3(-1.5707964, 0, 0)
+pixel_size = 0.002
+font_size = 48
+outline_size = 6
+text = " / "
+
+[node name="Life" type="Label3D" parent="CardRepresentation/MightBadge"]
+position = Vector3(0, 0.003, 0)
+rotation = Vector3(-1.5707964, 0, 0)
+pixel_size = 0.002
+font_size = 48
+outline_size = 6

@@ -1,6 +1,10 @@
 extends Node3D
 class_name Card
 
+const TEXTURE_SIZE := Vector2i(792, 1068)
+const LAYOUT_SIZE_SMALL := Vector2i(198, 198)
+const LAYOUT_SIZE_BIG := Vector2i(198, 267)
+const SURFACE_SHADER: Shader = preload("res://Assets/shaders/card_surface.gdshader")
 
 @onready var card_representation: MeshInstance3D = $CardRepresentation
 @onready var sub_viewport: SubViewport = $CardRepresentation/SubViewport
@@ -13,9 +17,13 @@ class_name Card
 @onready var cost_value: Label3D = $CardRepresentation/CostBadge/Value
 @onready var might_badge: MeshInstance3D = $CardRepresentation/MightBadge
 @onready var might_value: Label3D = $CardRepresentation/MightBadge/Value
+@onready var might_separator: Label3D = $CardRepresentation/MightBadge/Separator
+@onready var life_value: Label3D = $CardRepresentation/MightBadge/Life
 
 # Card size state
 var is_small: bool = false
+var _texture_redraw_pending: bool = false
+var pending_combat_damage: int = 0
 
 var cardData: CardData
 var objectID
@@ -26,21 +34,17 @@ static func getNextID():
 	return objectUUID
 
 func _ready():
-	# Initially show the small card, hide the full card (cards start small by default)
-	# Create a unique material for this card instance
 	if sub_viewport and card_representation:
-		# Create a new material instance (not shared)
-		var material = StandardMaterial3D.new()
-		material.flags_unshaded = true
-		material.flags_do_not_receive_shadows = true
-		material.flags_transparent = true
-		material.albedo_color = Color.WHITE
-		material.albedo_texture = sub_viewport.get_texture()
-		# Apply the unique material to this card
+		sub_viewport.size = TEXTURE_SIZE
+		sub_viewport.size_2d_override_stretch = true
+		var material := ShaderMaterial.new()
+		material.shader = SURFACE_SHADER
+		material.set_shader_parameter("card_texture", sub_viewport.get_texture())
 		card_representation.set_surface_override_material(0, material)
 	card_representation.mesh.changed.connect(_update_badge_positions)
 	sub_viewport.size_changed.connect(_update_badge_positions)
 	card_2d.card_art.resized.connect(_update_badge_positions)
+	card_2d.display_changed.connect(_request_texture_redraw)
 
 func setData(_cardData: CardData) -> void:
 	if !_cardData:
@@ -69,6 +73,7 @@ func updateDisplay():
 		return
 	
 	# Update the 2D card display with current data
+	sub_viewport.size_2d_override = LAYOUT_SIZE_SMALL if is_small else LAYOUT_SIZE_BIG
 	if card_2d:
 		card_2d.hide_cost = true
 		card_2d.hide_power = is_small or cardData.hasType(CardData.CardType.CREATURE)
@@ -83,6 +88,19 @@ func updateDisplay():
 	else:
 		card_2d.show()
 	_update_badges()
+	_request_texture_redraw()
+
+func _request_texture_redraw() -> void:
+	if _texture_redraw_pending:
+		return
+	_texture_redraw_pending = true
+	_render_texture_once.call_deferred()
+
+func _render_texture_once() -> void:
+	_texture_redraw_pending = false
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
+	sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _update_badges() -> void:
 	var face_up: bool = not cardData.is_facedown
@@ -90,10 +108,29 @@ func _update_badges() -> void:
 	var in_play: bool = GameZone.is_in_play(cardData.current_zone)
 	cost_badge.visible = face_up and in_hand
 	cost_value.text = str(cardData.goldCost)
+	cost_value.modulate = Card2D.stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color(0.12, 0.08, 0.02))
 	might_badge.visible = face_up and cardData.hasType(CardData.CardType.CREATURE) and (in_play or (in_hand and not is_small))
-	might_value.text = "%d / %d" % [cardData.power, maxi(0, cardData.power - cardData.damage)] if in_play else str(cardData.power)
+	might_value.text = str(cardData.power)
+	might_value.modulate = Card2D.stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE)
+	var displayed_life: int = maxi(0, cardData.power - cardData.damage + pending_combat_damage)
+	life_value.text = str(displayed_life)
+	life_value.modulate = Card2D.stat_color(displayed_life, cardData.power, Color.WHITE)
+	might_separator.visible = in_play
+	life_value.visible = in_play
+	var badge_font: Font = might_value.font if might_value.font else ThemeDB.fallback_font
+	var text_width: float = badge_font.get_string_size(might_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, might_value.font_size).x * might_value.pixel_size
+	if in_play:
+		var power_width: float = text_width
+		var separator_width: float = badge_font.get_string_size(might_separator.text, HORIZONTAL_ALIGNMENT_LEFT, -1, might_separator.font_size).x * might_separator.pixel_size
+		var life_width: float = badge_font.get_string_size(life_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, life_value.font_size).x * life_value.pixel_size
+		text_width += separator_width + life_width
+		might_value.position.x = -text_width / 2.0 + power_width / 2.0
+		might_separator.position.x = -text_width / 2.0 + power_width + separator_width / 2.0
+		life_value.position.x = text_width / 2.0 - life_width / 2.0
+	else:
+		might_value.position.x = 0.0
 	var badge_mesh: PlaneMesh = might_badge.mesh as PlaneMesh
-	badge_mesh.size.x = maxf(0.32 if in_play else 0.16, might_value.text.length() * 0.055)
+	badge_mesh.size.x = maxf(0.32 if in_play else 0.16, text_width + 0.04)
 	_update_badge_positions()
 
 func _update_badge_positions() -> void:
@@ -105,7 +142,7 @@ func _update_badge_positions() -> void:
 	var corner: Vector2 = card_size / 2.0
 	if not is_small and cardData and GameZone.is_hand_zone(cardData.current_zone):
 		var art_corner: Vector2 = card_2d.card_art.get_global_rect().end
-		corner = (art_corner / Vector2(sub_viewport.size) - Vector2(0.5, 0.5)) * card_size
+		corner = (art_corner / Vector2(sub_viewport.size_2d_override) - Vector2(0.5, 0.5)) * card_size
 	might_badge.position = Vector3(corner.x - badge_size.x / 2.0 - 0.01, 0.02, corner.y - badge_size.y / 2.0 - 0.01)
 
 func describe() -> String:

@@ -4,7 +4,7 @@ class_name ActivatedAbility
 ## Activated ability that players manually trigger
 ## Handles activation costs and player-initiated effects
 
-var activation_costs: Array[Dictionary] = []  # Costs to activate (gold, sacrifice, tap, etc.)
+var activation_costs: Array[Dictionary] = []  # Gold/sacrifice costs; legacy self-tap entries are ignored.
 var game_ref: WeakRef  # Reference to game node (for the refresh-on-turn-start listener)
 var alternative_activation_costs: Array[Array] = []  # Mutually exclusive Cost$ branches after the first
 var can_be_activated_by_any_player: bool = false

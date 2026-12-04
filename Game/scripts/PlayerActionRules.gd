@@ -26,7 +26,7 @@ func is_source_available(card: CardData) -> bool:
 			or card not in _runtime.data.get_cards_in_zone(card.current_zone):
 		return false
 	if GameZone.is_in_play(card.current_zone):
-		return not card.is_tapped()
+		return true
 	return card.current_zone in [GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER]
 
 func validate(command: PlayerCommand, executing: bool = true) -> String:
@@ -35,6 +35,8 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 	if command.kind in [PlayerCommand.Kind.START_COMBAT, PlayerCommand.Kind.RESOLVE_COMBAT, PlayerCommand.Kind.END_TURN]:
 		if command.card != null:
 			return "Unexpected source card"
+		if command.kind == PlayerCommand.Kind.END_TURN and _runtime.combat.has_active_combat():
+			return "Resolve active combat before ending the turn"
 		if command.kind != PlayerCommand.Kind.END_TURN:
 			if not GameZone.is_combat_zone(command.destination):
 				return "Invalid combat location"
@@ -102,14 +104,11 @@ func execute(command: PlayerCommand) -> bool:
 		PlayerCommand.Kind.CHANNEL:
 			return await _runtime.channel_card(card)
 		PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT:
-			var was_tapped: bool = card.isTapped
 			var had_attacked: bool = card.hasAttackedThisTurn
-			card.tap()
 			if command.kind == PlayerCommand.Kind.ADVANCE:
 				card.hasAttackedThisTurn = true
 			var moved: bool = await _runtime.execute_move_card(card, command.destination)
 			if not moved:
-				card.isTapped = was_tapped
 				card.hasAttackedThisTurn = had_attacked
 				card.dirty_data.emit()
 			return moved

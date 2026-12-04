@@ -70,11 +70,8 @@ func canPayCosts(costs: Array[Dictionary], source_card_data: CardData) -> bool:
 
 			"Tap":
 				var target = cost.get("target", "")
-				if target == "Self":
-					# Check if the card can be tapped
-					if not source_card_data.can_tap():
-						return false
-				else:
+				# Legacy self-tap costs no longer restrict units.
+				if target != "Self":
 					print("❌ Unsupported tap target: ", target)
 					return false
 
@@ -209,13 +206,11 @@ func payCosts(costs: Array[Dictionary], source_card_data: CardData, pre_selectio
 			- success: bool - whether costs can be paid
 			- cards_to_sacrifice: Array[CardData] - cards that need to be sacrificed
 			- gold_to_pay: int - amount of gold to spend
-			- card_to_tap: CardData - card that needs to be tapped (if any)
 	"""
 	var result = {
 		"success": false,
 		"cards_to_sacrifice": [],
-		"gold_to_pay": 0,
-		"card_to_tap": null
+		"gold_to_pay": 0
 	}
 
 	if not current_game:
@@ -257,10 +252,7 @@ func payCosts(costs: Array[Dictionary], source_card_data: CardData, pre_selectio
 
 			"Tap":
 				var target = cost.get("target", "")
-				if target == "Self":
-					print("🔄 Need to tap ", source_card_data.cardName)
-					result.card_to_tap = source_card_data
-				else:
+				if target != "Self":
 					print("❌ Unsupported tap target: ", target)
 					return result
 
@@ -353,18 +345,17 @@ func _calculateReplaceReduction(cost_data: Dictionary, replacement_target_data: 
 	return reduction
 
 func _calculateCastDiscountReduction(cost_data: Dictionary, card_data: CardData, destination_zone: GameZone.e) -> int:
-	if destination_zone == GameZone.e.UNKNOWN or not GameZone.is_combat_zone(destination_zone):
+	if GameZone.location_index_of(destination_zone) < 0:
 		return 0
-	if not current_game or not _zoneHasNoCreatures(destination_zone):
+	if not current_game or not _location_has_no_friendly_creatures(destination_zone, card_data):
 		return 0
 	return int(cost_data.get("amount", 1))
 
-func _zoneHasNoCreatures(zone: GameZone.e) -> bool:
-	# Cards land in Camp by default - check the Camp for this location/side, not the active combat grid
-	var camp_zone = GameZone.camp_zone_for_combat(zone)
-	for c in current_game.game_data.get_cards_in_zone(camp_zone):
-		if c.hasType(CardData.CardType.CREATURE):
-			return false
+func _location_has_no_friendly_creatures(zone: GameZone.e, card_data: CardData) -> bool:
+	for location_zone: GameZone.e in GameZone.zones_at_location(GameZone.location_index_of(zone)):
+		for creature: CardData in current_game.game_data.get_cards_in_zone(location_zone):
+			if creature.playerControlled == card_data.playerControlled and creature.hasType(CardData.CardType.CREATURE):
+				return false
 	return true
 
 func hasCastDiscount(card_data: CardData) -> bool:

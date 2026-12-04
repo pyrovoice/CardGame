@@ -37,9 +37,12 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var target: CardData = event_targets[0]
 	applied_target = target
 	print("⚡ ", event.source.cardName if event.source else "Game", " deals ", damage, " damage to ", target.cardName)
+	var combat_damage: bool = event.parameters.get("Cause", "Effect") == "Combat"
+	if combat_damage:
+		game_context.presentation.defer_combat_damage(target, damage)
 	target.receiveDamage(damage)
 	applied_amount = damage
-	applied_data = {"amount": damage, "target": target}
+	applied_data = {"amount": damage, "target": target, "combat_damage": combat_damage}
 	applied_data["presentation"] = {"card": target, "text": "-" + str(damage), "color": Color.RED}
 	if damage > 0:
 		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, {

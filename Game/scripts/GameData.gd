@@ -128,7 +128,7 @@ func _init():
 			_cards_by_zone[zone] = zone_cards
 
 func increase_danger_level():
-	"""Increase the danger level by 1 each turn"""
+	"""Increase danger by 1 when the player conquers a location"""
 	danger_level.value += 1
 
 func damage_player(amount: float):
@@ -173,9 +173,8 @@ func get_gold_pool(card_data: CardData) -> SignalInt:
 	return lieutenant.gold if lieutenant else commander_gold
 
 func start_new_turn():
-	"""Start a new turn and increase danger level"""
+	"""Start a new turn and reset channeling uses"""
 	current_turn.value += 1
-	increase_danger_level()
 	# Reset channeling uses
 	channeling_remaining.value = 3
 

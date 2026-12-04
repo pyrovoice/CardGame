@@ -37,7 +37,45 @@ func resolve_unresolved() -> void:
 func start_zone(zone: GameZone.e) -> void:
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
 	await _start_zone(zone)
+	var index: int = GameZone.location_index_of(zone)
+	if not _game.is_gameplay_cancelled() and index >= 0:
+		await _game.resolveStateBasedAction()
+		if not _game.is_gameplay_cancelled():
+			var has_fighters: bool = false
+			for player_side: bool in [true, false]:
+				for card: CardData in _game.game_data.get_cards_in_zone(GameZone.combat_zone_for(index, player_side)):
+					if card.hasType(CardData.CardType.CREATURE):
+						has_fighters = true
+			if not has_fighters:
+				await resolve_zone(zone)
 	_game.playerControlLock.removeLock(lock)
+
+func has_active_combat() -> bool:
+	for location: CombatLocationData in _game.game_data.combatLocationDatas:
+		if location.isCombatStarted and not location.isCombatResolved.value:
+			return true
+	return false
+
+func prepare_end_turn() -> bool:
+	if has_active_combat():
+		return false
+	for index: int in range(_game.game_data.combatLocationDatas.size()):
+		if _game.is_gameplay_cancelled():
+			return false
+		var location: CombatLocationData = _game.game_data.get_combat_location(index)
+		if location.isCombatResolved.value:
+			continue
+		var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
+		await start_zone(player_zone)
+		if _game.is_gameplay_cancelled():
+			return false
+		if location.isCombatResolved.value:
+			continue
+		for card: CardData in _game.game_data.get_cards_in_zone(player_zone):
+			if card.hasType(CardData.CardType.CREATURE):
+				return false
+		await resolve_zone(player_zone)
+	return not _game.is_gameplay_cancelled()
 
 func _start_zone(zone: GameZone.e) -> void:
 	if _game.is_gameplay_cancelled():
@@ -46,9 +84,10 @@ func _start_zone(zone: GameZone.e) -> void:
 	if index < 0:
 		return
 	var location: CombatLocationData = _game.game_data.get_combat_location(index)
-	if location.isCombatStarted:
+	if location.isCombatStarted or location.isCombatResolved.value:
 		return
 	location.isCombatStarted = true
+	_game.presentation.focus_combat_location(index)
 	_game.game_data.lock_combat_positions(index)
 	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
 	var combat: GameZone.e = GameZone.combat_zone_for(index, false)
@@ -80,6 +119,7 @@ func resolve_zone(zone: GameZone.e) -> void:
 		_game.playerControlLock.removeLock(lock)
 		return
 	location.isCombatResolved.value = true
+	await _game.drawCard(1, true, "Combat")
 	if not _game.is_gameplay_cancelled():
 		var previous_participants: Array[CardData] = _ending_participants
 		var previous_zone: GameZone.e = _ending_zone

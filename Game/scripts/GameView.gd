@@ -55,6 +55,7 @@ var _pending_card_layouts: Dictionary[int, Node3D] = {}
 var _collecting_combat: bool = false
 var _combat_hits: Array[Dictionary] = []
 var _combat_presentations: Array[Dictionary] = []
+var _deferred_combat_damage: Dictionary[CardData, int] = {}
 var _blocking_playbacks: Dictionary[CardAnimator.Playback, bool] = {}
 var _pending_commands: Dictionary[CardData, PlayerCommand] = {}
 var _pending_labels: Dictionary[CardData, Label3D] = {}
@@ -67,6 +68,7 @@ func _process(_delta: float) -> void:
 	if not _formation_previews_ready or headless:
 		return
 	var game: Game = get_parent() as Game
+	_refresh_end_turn_button()
 	if game.is_gameplay_cancelled() or game.playerControlLock.isLocked() or game.interactions.is_busy() \
 			or game.runtime.resolution.effect_depth > 0 or game.runtime.resolution.event_batch_depth > 0 \
 			or game.runtime.resolution.is_checking_state or game.runtime.resolution.is_resolving_triggers \
@@ -192,7 +194,7 @@ func restore_player_card_layout(card: CardData) -> void:
 		var positions: Dictionary = container.get_card_positions()
 		if positions.has(card_view):
 			card_view.setPositionWithoutMovingRepresentation(positions[card_view], false)
-	card_view.getAnimator().go_to_rest(0.15, CardAnimator.Priority.LAYOUT)
+	card_view.getAnimator().go_to_rest()
 
 func show_command_rejection(command: PlayerCommand) -> void:
 	print("Player command rejected: ", command.reason)
@@ -240,6 +242,8 @@ func setup(is_headless: bool = false) -> void:
 	if not data.combat_positions_changed.is_connected(_on_combat_positions_changed):
 		data.combat_positions_changed.connect(_on_combat_positions_changed)
 	for zone: CombatZone in combat_zones:
+		var completion_callback: Callable = func(_resolved: bool) -> void: _refresh_end_turn_button()
+		data.get_combat_location(combat_zones.find(zone)).isCombatResolved.value_changed.connect(completion_callback)
 		zone.ally_side.combat_column_provider = data.get_combat_column
 		zone.opponent_side.combat_column_provider = data.get_combat_column
 		zone.opponent_camp.position_provider = _opponent_preview_position.bind(combat_zones.find(zone))
@@ -258,6 +262,7 @@ func setup(is_headless: bool = false) -> void:
 		if not hand.layout_changed.is_connected(callback):
 			hand.layout_changed.connect(callback)
 	_formation_previews_ready = true
+	set_battlefield_focus(-1, 0.0)
 
 func _on_combat_positions_changed(zone: GameZone.e) -> void:
 	var location: CombatZone = combat_zones[GameZone.location_index_of(zone)]
@@ -473,7 +478,7 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 			combat_zone.place_in_camp(card)
 			card.card_representation.global_position = visual_start
 
-			var tween = card.getAnimator().go_to_rest(duration, CardAnimator.Priority.GAMEPLAY)
+			var tween = card.getAnimator().settle_to_slot(duration)
 			await tween.wait()
 			return
 		else:
@@ -634,7 +639,7 @@ func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, target
 	card.card_representation.global_position = visual_start
 	
 	# Animate representation to slot with a visible duration
-	var tween = card.getAnimator().go_to_rest(0.15, CardAnimator.Priority.GAMEPLAY)
+	var tween = card.getAnimator().settle_to_slot()
 	await tween.wait()
 
 ## Animate card back to base from combat
@@ -691,6 +696,9 @@ func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable
 	_apply_buttons_top()
 
 func _dispatch_main_action() -> void:
+	_refresh_end_turn_button()
+	if main_action_button.disabled:
+		return
 	if not _btn_stack.is_empty():
 		var cfg = _btn_stack.back().get("main", null)
 		if cfg and cfg.get("callback", Callable()).is_valid():
@@ -730,6 +738,11 @@ func _apply_buttons_top() -> void:
 	var entry = _btn_stack.back()
 	_configure_button(main_action_button, entry.get("main", null))
 	_configure_button(secondary_action_button, entry.get("secondary", null))
+	_refresh_end_turn_button()
+
+func _refresh_end_turn_button() -> void:
+	if _btn_stack.size() == 1:
+		main_action_button.disabled = (get_parent() as Game).combat.has_active_combat()
 
 func _configure_button(btn: Button, config) -> void:
 	if config == null:
@@ -971,6 +984,37 @@ func record_combat_hit(source: CardData, target: CardData) -> void:
 		return
 	_combat_hits.append({"source": source, "target": target})
 
+func defer_combat_damage(target: CardData, amount: int) -> void:
+	if not _collecting_combat or headless:
+		return
+	_deferred_combat_damage[target] = _deferred_combat_damage.get(target, 0) + amount
+	var view: Card = get_card_view(target)
+	if is_instance_valid(view):
+		view.pending_combat_damage += amount
+
+func _reveal_combat_damage(records: Array[Dictionary]) -> void:
+	for record: Dictionary in records:
+		var data: Dictionary = record.get("data", {})
+		if not data.get("combat_damage", false):
+			continue
+		var target: CardData = data.get("target")
+		if not _deferred_combat_damage.has(target):
+			continue
+		var remaining: int = maxi(0, _deferred_combat_damage[target] - int(data.get("amount", 0)))
+		_deferred_combat_damage[target] = remaining
+		var view: Card = get_card_view(target)
+		if is_instance_valid(view):
+			view.pending_combat_damage = remaining
+			view.updateDisplay()
+
+func _clear_deferred_combat_damage() -> void:
+	for target: CardData in _deferred_combat_damage:
+		var view: Card = get_card_view(target)
+		if is_instance_valid(view):
+			view.pending_combat_damage = 0
+			view.updateDisplay()
+	_deferred_combat_damage.clear()
+
 func _compile_combat_clashes(hits: Array[Dictionary]) -> Array[Array]:
 	var clashes: Array[Array] = []
 	for hit: Dictionary in hits:
@@ -996,11 +1040,13 @@ func on_combat_finished() -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = (get_parent() as Game).interactions.cancellation_scope()
 	for clash: Array in clashes:
 		if cancellation.is_cancelled():
+			_clear_deferred_combat_damage()
 			_playing_combat = false
 			blocking_presentation_changed.emit()
 			return
 		await _present_combat_clash(clash, hits)
 		if cancellation.is_cancelled():
+			_clear_deferred_combat_damage()
 			_playing_combat = false
 			blocking_presentation_changed.emit()
 			return
@@ -1009,9 +1055,12 @@ func on_combat_finished() -> void:
 			if record.get("source") in clash or record.get("data", {}).get("target") in clash:
 				outcomes.append(record)
 				records.erase(record)
+		_reveal_combat_damage(outcomes)
 		await present_resolved_events(outcomes)
 	if not cancellation.is_cancelled():
+		_reveal_combat_damage(records)
 		await present_resolved_events(records)
+	_clear_deferred_combat_damage()
 	_playing_combat = false
 	blocking_presentation_changed.emit()
 
@@ -1040,7 +1089,7 @@ func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void
 func queue_resolved_event(record: Dictionary) -> void:
 	var data: Dictionary = record.get("data", {})
 	if record.get("success", false) and (data.get("deck_to_hand", false) or data.has("presentation")):
-		if _collecting_combat and record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+		if _collecting_combat and record.get("event_type") == EffectType.Type.DEAL_DAMAGE and data.get("combat_damage", false):
 			_combat_presentations.append(record)
 		else:
 			_pending_presentations.append(record)
@@ -1180,7 +1229,7 @@ func show_admin_console() -> void:
 func get_combat_zones() -> Array[CombatZone]:
 	return combat_zones
 
-func set_battlefield_focus(index: int) -> void:
+func set_battlefield_focus(index: int, duration: float = _FOCUS_TWEEN_DURATION) -> void:
 	"""Move combat zones to focused or wide layout.
 	index: 0-2 = focus that zone; -1 = wide view showing all three.
 	All positions share the middle zone's y/z (see _reference_zone_position) and only differ by x-offset.
@@ -1188,24 +1237,32 @@ func set_battlefield_focus(index: int) -> void:
 	if combat_zones.is_empty():
 		return
 
-	var tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
+	var tween: Tween = null
+	if duration > 0.0:
+		tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 
 	if index == -1:
 		# Wide view: shrink all zones to a third of their width and tile them edge-to-edge
 		# so location 1/2/3 each occupy the left/middle/right third of the screen.
 		var wide_spacing := combat_zones[1].get_compact_width()
 		for i in range(combat_zones.size()):
-			combat_zones[i].set_compact(true, _FOCUS_TWEEN_DURATION)
+			combat_zones[i].set_compact(true, duration)
 			var offset := (i - 1) * wide_spacing
 			var target := _reference_zone_position + Vector3(offset, 0.0, 0.0)
-			tween.tween_property(combat_zones[i], "position", target, _FOCUS_TWEEN_DURATION)
+			if tween:
+				tween.tween_property(combat_zones[i], "position", target, duration)
+			else:
+				combat_zones[i].position = target
 	else:
 		# Focused zone goes to the reference position at full size; others offset by their distance from focused index
 		for i in range(combat_zones.size()):
-			combat_zones[i].set_compact(false, _FOCUS_TWEEN_DURATION)
+			combat_zones[i].set_compact(false, duration)
 			var offset := (i - index) * _FOCUS_SPACING
 			var target := _reference_zone_position + Vector3(offset, 0.0, 0.0)
-			tween.tween_property(combat_zones[i], "position", target, _FOCUS_TWEEN_DURATION)
+			if tween:
+				tween.tween_property(combat_zones[i], "position", target, duration)
+			else:
+				combat_zones[i].position = target
 
 ## Get alternative cast choice control
 func get_alternative_cast_choice() -> Control:

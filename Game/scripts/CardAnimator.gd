@@ -20,7 +20,7 @@ signal drag_ended(card: Card)
 signal gameplay_started(animation: Playback)
 
 enum AnimationState { IDLE, ANIMATING, PLAYER_CONTROLLED }
-enum Priority { HOVER, LAYOUT, GAMEPLAY }
+enum Priority { REST, HOVER, LAYOUT, GAMEPLAY }
 
 class Playback extends RefCounted:
 	enum Status { RUNNING, COMPLETED, CANCELLED, REJECTED }
@@ -50,6 +50,7 @@ func _start_animation(priority: Priority, animation_name: String) -> Playback:
 	var animation := Playback.new()
 	if (current_state == AnimationState.PLAYER_CONTROLLED and priority < Priority.GAMEPLAY) or (
 		current_animation and current_animation.status == Playback.Status.RUNNING and priority < current_animation_priority
+		and not (priority == Priority.REST and current_animation_priority == Priority.HOVER)
 	):
 		animation.finish(Playback.Status.REJECTED)
 		return animation
@@ -65,7 +66,7 @@ func _start_animation(priority: Priority, animation_name: String) -> Playback:
 	current_tween = tween
 	current_animation_priority = priority
 	_current_animation_name = animation_name
-	current_state = AnimationState.ANIMATING
+	current_state = AnimationState.IDLE if priority == Priority.REST else AnimationState.ANIMATING
 	tween.finished.connect(_complete_animation.bind(animation))
 	# Resume cancelled waiters only after the replacement is registered and configured.
 	if previous:
@@ -155,11 +156,17 @@ func slide_to_position(target_pos: Vector3, duration: float = 0.3) -> Playback:
 		tween.tween_property(card, "position", target_pos, duration)
 	return animation
 
-func go_to_rest(duration: float = 0.15, priority: Priority = Priority.HOVER) -> Playback:
-	var animation: Playback = _start_animation(priority, "go_to_rest")
+func go_to_rest(duration: float = 0.15) -> Playback:
+	return _return_to_slot(duration, Priority.REST, "go_to_rest")
+
+func settle_to_slot(duration: float = 0.15) -> Playback:
+	return _return_to_slot(duration, Priority.GAMEPLAY, "settle_to_slot")
+
+func _return_to_slot(duration: float, priority: Priority, animation_name: String) -> Playback:
+	var animation: Playback = _start_animation(priority, animation_name)
 	if animation.tween:
 		var tween: Tween = animation.tween
-		tween.set_ease(Tween.EASE_IN_OUT)
+		tween.set_ease(Tween.EASE_OUT)
 		tween.set_trans(Tween.TRANS_CUBIC)
 		tween.tween_property(card.card_representation, "position", Vector3.ZERO, duration)
 		make_small()
@@ -212,7 +219,7 @@ func lift_and_scale() -> Playback:
 			var correction := Vector2(
 				maxf(screen.position.x - bounds.position.x, 0) - maxf(bounds.end.x - screen.end.x, 0),
 				maxf(screen.position.y - bounds.position.y, 0) - maxf(bounds.end.y - screen.end.y, 0))
-			world_target = camera.project_position(screen_target + correction, depth)
+			world_target = camera.project_position(screen_target + correction + Vector2(0, 150), depth)
 		target_pos = card.to_local(world_target)
 		tween.tween_property(card.card_representation, "position", target_pos, 0.1)
 		if card.is_small:
@@ -257,10 +264,6 @@ func _perform_flip_animation():
 # To swap states, update the BIG constants (SMALL is always the baseline).
 const CARD_MESH_SIZE_SMALL        := Vector2(0.55, 0.55)
 const CARD_MESH_SIZE_BIG          := Vector2(0.825, 1.335)  # 0.55*1.5, 0.89*1.5
-const CARD_VIEWPORT_SIZE_SMALL    := Vector2i(198, 198)
-const CARD_VIEWPORT_SIZE_BIG      := Vector2i(198, 267)
-const CARD_2D_POS_SMALL           := Vector2(0, 0)
-const CARD_2D_POS_BIG             := Vector2(0, 0)
 const CARD_COLLISION_SIZE_SMALL   := Vector3(0.54, 0.01, 0.6)  # Matches BoxShape3D_card in Card.tscn
 const CARD_COLLISION_SIZE_BIG     := Vector3(0.54, 0.01, 0.915)
 const CARD_HIGHLIGHT_SCALE_SMALL  := Vector3(1.05, 1, 0.65)
@@ -284,8 +287,6 @@ func make_small() -> Tween:
 	card.highlight_mesh.scale = CARD_HIGHLIGHT_SCALE_SMALL
 	var t = _setup_size_tween()
 	t.tween_property(card.card_representation.mesh, "size", CARD_MESH_SIZE_SMALL, makeSmallTime)
-	t.tween_property(card.sub_viewport, "size", CARD_VIEWPORT_SIZE_SMALL, makeSmallTime)
-	t.tween_property(card.card_2d, "position", CARD_2D_POS_SMALL, makeSmallTime)
 	t.tween_callback(func(): (card.collision_shape_3d.shape as BoxShape3D).size = CARD_COLLISION_SIZE_SMALL)
 	return t
 
@@ -296,8 +297,6 @@ func make_big() -> Tween:
 	card.updateDisplay()
 	var t = _setup_size_tween()
 	t.tween_property(card.card_representation.mesh, "size", CARD_MESH_SIZE_BIG, makeBigTime)
-	t.tween_property(card.sub_viewport, "size", CARD_VIEWPORT_SIZE_BIG, makeBigTime)
-	t.tween_property(card.card_2d, "position", CARD_2D_POS_BIG, makeBigTime)
 	t.finished.connect(func():
 		(card.collision_shape_3d.shape as BoxShape3D).size = CARD_COLLISION_SIZE_BIG
 		card.highlight_mesh.scale = CARD_HIGHLIGHT_SCALE_BIG

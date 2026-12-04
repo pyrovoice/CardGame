@@ -72,8 +72,10 @@ Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Exec
 | `CardHealed` | Damage is removed by a healing event |
 | `CardChanneled` | A card is channeled from the player's hand |
 | `CountdownZero` | This card's own `Countdown` counter just reached 0 (fires before it's sacrificed) |
+| `SubtypeAdded` | An `AddType` effect adds a subtype the card did not already have; filter with `ValidCard$` and `Subtype$` |
 
 Common trigger conditions (all optional):
+- `Subtype$` - exact added subtype for `Mode$ SubtypeAdded`, e.g. `Grown-up`. Trigger definitions do not add visible rules text; only `CardText:` is displayed.
 - `ValidCard$` - filter string (see Filter Syntax below); `Card.Self` restricts to the card's own copy.
 - `Origin$` / `Destination$` - zone filter strings (`Battlefield`, `Hand`, `Graveyard`, `Deck`, `Combat`) for zone-change triggers.
 - `TriggerZones$` - which zones the ability is "live" in (defaults to `Battlefield`, i.e. battlefield + combat zones).
@@ -136,9 +138,11 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 `SVar:<Name>$ <EffectTypeString> | param1$ value1 | param2$ value2`
 
 ### Implemented effect types (valid as `Execute$`/`ReplaceWith$`/`AB$` targets)
-`DealDamage`, `RedirectDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `Channel`, `ReduceCost`, `RaiseCountdown`.
+`DealDamage`, `RedirectDamage`, `Heal`, `Pump`, `Weaken`, `Destroy`, `Draw`, `CreateToken`, `CreateCard`, `Cast`, `CreateDelayedEffect`, `AddType`, `AddKeyword` (alias `PumpAll`), `ChangeArt`, `MoveCard`, `SwitchPositions`, `Sacrifice`, `RemoveCardFromPlay`, `Draft`, `AddGold`, `Recycle`, `Channel`, `ReduceCost`, `RaiseCountdown`.
 
 `RedirectDamage` selects one creature for an activated ability; damage to it is redirected to the activating card until end of turn, or until either card leaves play. Use `ValidTargets$ Creature` and `Duration$ EndOfTurn`.
+
+`ChangeArt` permanently changes the selected cards' artwork without changing their identity or stats. Use `Target$ Self` or normal target/affected parameters and `Art$ <image name>` (without extension). Images are loaded from `Assets/CardArts/`, trying `.png`, `.jpeg`, then `.jpg`. Example: `SVar:GrowupArt$ ChangeArt | Target$ Self | Art$ Punglynd Child grownup`.
 
 `Channel` uses selected targets, `Defined$ Self`, or `Affected$ Card.Remembered`; only cards in the player's hand can be channeled, and each successful channel consumes a use and grants one gold. `RecycleCard` is the internal per-card event emitted by `Recycle`, not a standalone graveyard selection instruction.
 

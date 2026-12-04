@@ -18,6 +18,7 @@ signal opponent_turn_ended()  # Fires after the opponent AI completes its main p
 signal before_strike(card_data: CardData, zone: GameZone.e)
 signal card_rested(card_data: CardData)  # A creature rests in its location's camp
 signal card_healed(card_data: CardData, event_context: Dictionary)
+signal subtype_added(card_data: CardData, event_context: Dictionary)
 signal damage_dealt(card_data: CardData, event_context: Dictionary)
 signal countdown_reached_zero(card_data: CardData)  # A Countdown card's charge counter reached zero
 
@@ -96,6 +97,10 @@ func choose_card(items: Array[CardData], dismissible: bool, source: CardData) ->
 		_present_choice.bind(items, dismissible), source, interactions.current())
 
 func _present_choice(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int:
+	if not session.is_open or items.is_empty():
+		return -1
+	if items.size() == 1 and not dismissible:
+		return 0
 	return await presentation.choose_card(session, items, dismissible)
 
 ## Legacy selection result: null means no selection. Retain the interaction's
@@ -111,6 +116,18 @@ func _present_selection(session: InteractionCoordinator.Session, request: Select
 	await presentation.flush_resolved_events()
 	if not session.is_open:
 		return null
+	if not request.preselected.is_empty():
+		return request.preselected.duplicate()
+	# An empty-pool confirmation is still a genuine pay/decline choice.
+	if not request.pool.is_empty() or request.confirm_text.is_empty():
+		var minimum: int = 0 if request.is_optional else request.effective_min()
+		var maximum: int = request.effective_max()
+		if request.pool.size() < minimum:
+			return null
+		if maximum == 0 or request.pool.is_empty():
+			return []
+		if minimum == maximum and request.pool.size() == minimum:
+			return request.pool.duplicate()
 	return await presentation.select_cards(session, request)
 
 func shutdown() -> void:
@@ -263,7 +280,7 @@ func check_effect_condition(condition: String, source_card_data: CardData) -> bo
 	"""Check if an effect condition is met (Controller method)
 
 	Args:
-		condition: Condition string (e.g., "IfAlive", "IfTapped")
+		condition: Condition string (e.g., "IfAlive")
 		source_card_data: The card executing the effect
 
 	Returns:
@@ -442,13 +459,6 @@ func reset_all_card_turn_tracking():
 		card_data.reset_turn_tracking()
 
 
-func untap_all_player_cards():
-	for card_data in _get_all_player_card_data():
-		if card_data.is_tapped():
-			card_data.untap()
-			print("🔄 Untapped ", card_data.cardName)
-
-
 func _get_all_player_card_data() -> Array[CardData]:
 	"""Get all CardData for cards the player controls in play (MVC pattern - queries GameData)"""
 	var all_cards: Array[CardData] = []
@@ -509,6 +519,8 @@ func _apply_state_based_actions() -> void:
 
 func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data, event_context: Dictionary = {}) -> void:
 	match event_type:
+		TriggeredAbility.GameEventType.SUBTYPE_ADDED:
+			subtype_added.emit(card_data, event_context.duplicate(true))
 		TriggeredAbility.GameEventType.CARD_ENTERED_PLAY:
 			card_entered_play.emit(card_data)
 		TriggeredAbility.GameEventType.CARD_DIED:

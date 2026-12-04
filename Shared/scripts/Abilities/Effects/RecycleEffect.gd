@@ -19,14 +19,10 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	
 	print("🔍 [RECYCLE CAN_EXECUTE] mandatory=", mandatory, ", num_cards=", num_cards)
 	
-	# Use parsed instance variables
-	if not mandatory:
-		print("🔍 [RECYCLE CAN_EXECUTE] Optional recycle, returning true")
-		return true  # Optional recycle can always start — player decides at runtime
 	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
 	var graveyard_size = game_context.game_data.get_cards_in_zone(graveyard_zone).size()
 	var result = graveyard_size >= num_cards
-	print("🔍 [RECYCLE CAN_EXECUTE] Mandatory recycle: graveyard_size=", graveyard_size, ", num_cards=", num_cards, ", result=", result)
+	print("🔍 [RECYCLE CAN_EXECUTE] graveyard_size=", graveyard_size, ", num_cards=", num_cards, ", result=", result)
 	return result
 
 func declare_selections(parameters: Dictionary, _source_card_data: CardData, _game_context: MatchRuntime) -> Array:

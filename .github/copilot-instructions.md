@@ -4,6 +4,7 @@
 
 - **Concise Explanations**: Provide only essential information to understand the subject. Skip narration of actions being performed.
 - **No Documentation Files**: Do not create markdown files to document changes or summarize work unless explicitly requested.
+- **README Is User-Maintained**: Do not modify README files unless explicitly requested. Do not use them for agent notes, change summaries, or automatic documentation updates; this also applies when following development or verification skills.
 - **Current Checkout Is Authoritative**: Before editing, inspect the current files and branch state relevant to the task. After a branch switch, pull, or rebase, never assume code described in earlier chat history is present in the checkout.
 - **Preserve Existing Work**: Treat staged and unstaged changes as user work. Do not revert or overwrite them unless explicitly asked.
 - **Test Validation**: Running the test suite is always permitted; validate relevant changes without asking for additional permission.

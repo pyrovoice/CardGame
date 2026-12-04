@@ -56,6 +56,9 @@ var card_rested: Signal:
 var card_healed: Signal:
 	get:
 		return runtime.card_healed
+var subtype_added: Signal:
+	get:
+		return runtime.subtype_added
 var damage_dealt: Signal:
 	get:
 		return runtime.damage_dealt
@@ -440,8 +443,6 @@ func resolve_combat_for_zone(combat_zone_enum: GameZone.e):
 func reset_all_card_turn_tracking():
 	return runtime.reset_all_card_turn_tracking()
 
-func untap_all_player_cards():
-	return runtime.untap_all_player_cards()
 
 func _get_all_player_card_data() -> Array[CardData]:
 	return runtime._get_all_player_card_data()
@@ -755,16 +756,6 @@ func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: MatchSelec
 func getControllerCards(playerSide = true) -> Array[Card]:
 	"""Get all cards the player currently controls (in play)"""
 	return GameUtility.getControllerCards(self, playerSide)
-
-func can_card_move(card_data: CardData) -> bool:
-	if card_data.is_tapped():
-		print("⚠️ Cannot move card - already tapped: ", card_data.cardName)
-		# Show visual feedback if card view exists
-		var card: Card = game_view.get_card_view(card_data)
-		if card:
-			game_view.show_floating_text(card.global_position, "Tapped", Color.ORANGE, self)
-		return false
-	return true
 
 func exchange_card_positions_in_combat(card1_data: CardData, card2_data: CardData) -> bool:
 	return combat.exchange_positions(card1_data, card2_data)

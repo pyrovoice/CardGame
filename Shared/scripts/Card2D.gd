@@ -17,6 +17,10 @@ var scroll_tween: Tween  # For animated text scrolling
 var hide_cost: bool = false
 var hide_power: bool = false
 var compact_art: bool = false
+const ART_FADE_DURATION: float = 0.3
+var art_fade_tween: Tween
+var _previous_art: TextureRect
+var _art_initialized: bool = false
 
 # Base modulate controlled externally (HighlightManager for 3D cards,
 # or set_selectable/set_selected for 2D-only containers).
@@ -30,12 +34,24 @@ var is_selected: bool = false
 
 signal card_clicked(card: Card2D)
 signal card_right_clicked(card_data: CardData)
+signal display_changed
+
+static func stat_color(value: int, original: int, neutral: Color) -> Color:
+	if value < original:
+		return Color.RED
+	if value > original:
+		return Color.GREEN
+	return neutral
 
 func _ready():
 	gui_input.connect(_on_gui_input)
+	text_label.get_v_scroll_bar().value_changed.connect(_on_scroll_changed)
 	update_display()
 
 func set_card(data: CardData):
+	if cardData != data:
+		_finish_art_fade()
+		_art_initialized = false
 	cardData = data
 	# If we're already ready, update immediately; otherwise wait for _ready
 	if name_label: # If onready vars are available, we can update now
@@ -54,6 +70,7 @@ func update_display():
 	name_label.text = cardData.cardName
 	cost_background.visible = not hide_cost
 	cost_label.text = str(cardData.goldCost)
+	cost_label.add_theme_color_override("font_color", stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color.BLACK))
 	type_label.text = cardData.getFullTypeString()
 	type_label.visible = not compact_art
 	text_label.visible = not compact_art
@@ -65,16 +82,66 @@ func update_display():
 	elif cardData.hasType(CardData.CardType.RELIC):
 		power_background.visible = true
 		power_label.text = str(cardData.durability)
+		power_label.add_theme_color_override("font_color", stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.BLACK))
 	else:
 		power_background.visible = true
 		power_label.text = str(cardData.power)
+		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_original_stat("power"), Color.BLACK))
 	
-	# Set card art if available
-	if cardData.cardArt:
-		card_art.texture = cardData.cardArt
+	_update_art()
 	
 	# Process text with keyword formatting
 	text_label.text = format_text_with_keywords(cardData)
+	display_changed.emit()
+
+func _update_art() -> void:
+	var art: Texture2D = cardData.getArt()
+	if _previous_art:
+		_sync_previous_art_layout()
+	if _art_initialized and card_art.texture == art:
+		return
+	var old_texture: Texture2D = card_art.texture
+	var animate: bool = _art_initialized and old_texture != null
+	_finish_art_fade()
+	card_art.texture = art
+	_art_initialized = true
+	if not animate:
+		return
+	_previous_art = TextureRect.new()
+	_previous_art.texture = old_texture
+	_previous_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_previous_art.texture_filter = card_art.texture_filter
+	_previous_art.expand_mode = card_art.expand_mode
+	background.add_child(_previous_art)
+	background.move_child(_previous_art, card_art.get_index())
+	_sync_previous_art_layout()
+	_set_art_fade(0.0)
+	art_fade_tween = create_tween()
+	art_fade_tween.tween_method(_set_art_fade, 0.0, 1.0, ART_FADE_DURATION)
+	art_fade_tween.tween_callback(_finish_art_fade)
+
+func _sync_previous_art_layout() -> void:
+	_previous_art.position = card_art.position
+	_previous_art.size = card_art.size
+	_previous_art.stretch_mode = card_art.stretch_mode
+
+func _set_art_fade(progress: float) -> void:
+	card_art.self_modulate.a = progress
+	if _previous_art:
+		_previous_art.self_modulate.a = 1.0 - progress
+	display_changed.emit()
+
+func _finish_art_fade() -> void:
+	if art_fade_tween and art_fade_tween.is_valid():
+		art_fade_tween.kill()
+	art_fade_tween = null
+	if _previous_art:
+		_previous_art.hide()
+		_previous_art.queue_free()
+		_previous_art = null
+	if is_instance_valid(card_art):
+		card_art.self_modulate.a = 1.0
+	display_changed.emit()
 
 func format_text_with_keywords(data: CardData) -> String:
 	var formatted_text = ""
@@ -114,15 +181,22 @@ func _on_gui_input(event: InputEvent):
 
 func _on_mouse_entered():
 	modulate = base_modulate.lightened(0.12)
+	display_changed.emit()
 
 func _on_mouse_exited():
 	modulate = base_modulate
+	display_changed.emit()
 
 func set_base_modulate(color: Color) -> void:
 	"""Set the base modulate color. HighlightManager calls this for 3D cards;
 	hover will always brighten/restore relative to this value."""
 	base_modulate = color
-	modulate = color
+	if modulate != color:
+		modulate = color
+		display_changed.emit()
+
+func _on_scroll_changed(_value: float) -> void:
+	display_changed.emit()
 
 func set_selectable(value: bool) -> void:
 	"""Used by CardContainerVizualizer (2D-only). Updates base_modulate."""

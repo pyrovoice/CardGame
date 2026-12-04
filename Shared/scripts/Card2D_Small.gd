@@ -36,10 +36,8 @@ func update_display():
 	else:
 		power_label.text = str(card.cardData.power)
 	
-	# Set card art if available
 	if card_art:
-		if card.cardData.cardArt:
-			card_art.texture = card.cardData.cardArt
+		card_art.texture = card.cardData.getArt()
 	else:
 		print("  - ❌ ERROR: card_art is null!")
 		

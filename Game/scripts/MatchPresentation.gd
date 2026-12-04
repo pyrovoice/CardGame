@@ -42,6 +42,9 @@ func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _or
 func refresh_highlights() -> void:
 	pass
 
+func focus_combat_location(_index: int) -> void:
+	pass
+
 func begin_combat() -> void:
 	pass
 
@@ -49,6 +52,9 @@ func finish_combat() -> void:
 	pass
 
 func record_combat_hit(_attacker: CardData, _target: CardData) -> void:
+	pass
+
+func defer_combat_damage(_target: CardData, _amount: int) -> void:
 	pass
 
 func exchange_positions(_first: CardData, _second: CardData, _first_index: int, _second_index: int) -> void:

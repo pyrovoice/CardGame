@@ -31,7 +31,6 @@ static func build_default_opponent_deck() -> Array[CardData]:
 func refill_at_end_of_turn() -> void:
 	if _game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size() <= _game.game_data.playerDeckList.deck_cards.size():
 		replenish(GameZone.e.DECK_PLAYER)
-		_game.game_data.increase_danger_level()
 	if _game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).size() <= _game.game_data.opponentDeckList.deck_cards.size():
 		replenish(GameZone.e.DECK_OPPONENT)
 	for lieutenant: LieutenantData in _game.game_data.lieutenant_datas:
