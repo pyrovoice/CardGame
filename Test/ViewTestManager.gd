@@ -40,6 +40,7 @@ func runTests():
 func test_initial_battlefield_layout_matches_global_view() -> bool:
 	var view: GameView = game.game_view
 	var initial_transforms: Array[Transform3D] = []
+	var initial_world_bases: Array[Basis] = []
 	for index: int in range(view.combat_zones.size()):
 		var zone: CombatZone = view.combat_zones[index]
 		if not assert_test_true(zone.is_compact, "Every location must start in compact overview mode"):
@@ -49,18 +50,231 @@ func test_initial_battlefield_layout_matches_global_view() -> bool:
 			return false
 		if not assert_test_true(is_equal_approx((zone.floor_mesh.mesh as QuadMesh).size.x, zone.get_compact_width()), "Initial overview floors must have compact width"):
 			return false
+		if not assert_test_true(is_equal_approx((zone.collision_shape.shape as BoxShape3D).size.x,
+				zone._base_collision_size.x * CombatZone.COMPACT_WIDTH_SCALE),
+				"Initial overview collisions must have compact width"):
+			return false
 		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
 			initial_transforms.append(grid.transform)
+			initial_world_bases.append(grid.global_transform.basis)
+			if not assert_test_true(is_equal_approx(grid.position.x, CombatZone.COMPACT_GRID_X),
+					"Every combat/camp grid must share the compact local x anchor in wide view"):
+				return false
 	view.set_battlefield_focus(1)
 	await game.get_tree().create_timer(0.4).timeout
+	if not _assert_battlefield_grid_geometry(view, initial_transforms, initial_world_bases, false, "Focused view"):
+		return false
+	if not _assert_battlefield_zone_widths(view, false, "Focused view"):
+		return false
 	view.set_battlefield_focus(-1)
 	await game.get_tree().create_timer(0.4).timeout
+	return _assert_battlefield_grid_geometry(view, initial_transforms, initial_world_bases, true,
+		"Returning to wide view") and _assert_battlefield_zone_widths(view, true, "Returning to wide view")
+
+func _assert_battlefield_grid_geometry(
+	view: GameView,
+	expected_transforms: Array[Transform3D],
+	expected_world_bases: Array[Basis],
+	compact: bool,
+	stage: String
+) -> bool:
 	var grid_index: int = 0
 	for zone: CombatZone in view.combat_zones:
 		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
-			if not assert_test_true(grid.transform.is_equal_approx(initial_transforms[grid_index]), "Startup grid layouts must match returning to global view with key 4"):
+			var expected_transform: Transform3D = expected_transforms[grid_index]
+			expected_transform.origin.x = CombatZone.COMPACT_GRID_X if compact else float(zone._authored_grid_x[grid])
+			if not assert_test_true(grid.transform.is_equal_approx(expected_transform),
+					"%s must use the correct local grid x while preserving its authored y/z and basis" % stage):
+				return false
+			if not assert_test_true(grid.global_transform.basis.is_equal_approx(expected_world_bases[grid_index]),
+					"%s must preserve each combat/camp grid's world size" % stage):
+				return false
+			if not assert_test_true(is_equal_approx(grid.spacing, 0.6),
+					"%s must preserve normal card spacing in every combat/camp grid" % stage):
+				return false
+			if not assert_test_true(grid.global_position.is_equal_approx(zone.to_global(expected_transform.origin)),
+					"%s must position each grid at the expected origin relative to its zone" % stage):
 				return false
 			grid_index += 1
+	return true
+
+func _assert_battlefield_resize_intermediate(view: GameView, target_compact: bool, stage: String) -> bool:
+	var reference_progress: float = -1.0
+	for zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			var start_x: float = float(zone._authored_grid_x[grid]) if target_compact else CombatZone.COMPACT_GRID_X
+			var target_x: float = CombatZone.COMPACT_GRID_X if target_compact else float(zone._authored_grid_x[grid])
+			var progress: float = (grid.position.x - start_x) / (target_x - start_x)
+			if not assert_test_true(progress > 0.02 and progress < 0.98,
+					"%s must move each grid between authored and compact x" % stage):
+				return false
+			if not assert_test_true(is_equal_approx(grid.spacing, 0.6),
+					"%s must not change card spacing" % stage):
+				return false
+			if reference_progress < 0.0:
+				reference_progress = progress
+			elif not assert_test_true(abs(progress - reference_progress) < 0.15,
+					"%s must synchronize all twelve grid animations" % stage):
+				return false
+
+		var floor_start: float = zone._base_mesh_size.x * (CombatZone.COMPACT_WIDTH_SCALE if not target_compact else 1.0)
+		var floor_target: float = zone._base_mesh_size.x * (1.0 if not target_compact else CombatZone.COMPACT_WIDTH_SCALE)
+		var floor_progress: float = ((zone.floor_mesh.mesh as QuadMesh).size.x - floor_start) / (floor_target - floor_start)
+		var collision_start: float = zone._base_collision_size.x * (CombatZone.COMPACT_WIDTH_SCALE if not target_compact else 1.0)
+		var collision_target: float = zone._base_collision_size.x * (1.0 if not target_compact else CombatZone.COMPACT_WIDTH_SCALE)
+		var collision_progress: float = ((zone.collision_shape.shape as BoxShape3D).size.x - collision_start) / (collision_target - collision_start)
+		if not assert_test_true(floor_progress > 0.02 and floor_progress < 0.98
+				and collision_progress > 0.02 and collision_progress < 0.98,
+				"%s must animate floor and collision widths during grid motion" % stage):
+			return false
+		if not assert_test_true(abs(floor_progress - reference_progress) < 0.2
+				and abs(collision_progress - reference_progress) < 0.2,
+				"%s must synchronize grids, floors, and collisions" % stage):
+			return false
+	return true
+
+func _assert_battlefield_zone_positions(view: GameView, focus_index: int, stage: String) -> bool:
+	for index: int in range(view.combat_zones.size()):
+		var offset: float = (index - 1) * view.combat_zones[1].get_compact_width() \
+			if focus_index == -1 else (index - focus_index) * GameView._FOCUS_SPACING
+		var expected: Vector3 = view._reference_zone_position + Vector3(offset, 0.0, 0.0)
+		if not assert_test_true(view.combat_zones[index].position.is_equal_approx(expected),
+				"%s must leave each location at its requested layout position" % stage):
+			return false
+	return true
+
+func _assert_battlefield_zone_widths(view: GameView, compact: bool, stage: String) -> bool:
+	for zone: CombatZone in view.combat_zones:
+		var floor_width: float = (zone.floor_mesh.mesh as QuadMesh).size.x
+		var collision_width: float = (zone.collision_shape.shape as BoxShape3D).size.x
+		var compact_floor_width: float = zone._base_mesh_size.x * CombatZone.COMPACT_WIDTH_SCALE
+		var compact_collision_width: float = zone._base_collision_size.x * CombatZone.COMPACT_WIDTH_SCALE
+		if compact:
+			if not assert_test_true(is_equal_approx(floor_width, compact_floor_width),
+					"%s must keep the floor narrowed in wide view" % stage):
+				return false
+			if not assert_test_true(is_equal_approx(collision_width, compact_collision_width),
+					"%s must keep collision narrowed in wide view" % stage):
+				return false
+		else:
+			if not assert_test_true(is_equal_approx(floor_width, zone._base_mesh_size.x),
+					"%s must restore the focused floor width" % stage):
+				return false
+			if not assert_test_true(is_equal_approx(collision_width, zone._base_collision_size.x),
+					"%s must restore focused collision width" % stage):
+				return false
+	return true
+
+func _assert_battlefield_card_sizes(cards: Array[Card], expected_bases: Array[Basis], stage: String) -> bool:
+	for index: int in range(cards.size()):
+		if not assert_test_true(cards[index].card_representation.global_transform.basis.is_equal_approx(expected_bases[index]),
+				"%s must not change combat/camp card world size" % stage):
+			return false
+		if not assert_test_true(is_equal_approx(cards[index].scale.x, cards[index].cardData.get_combat_size()),
+				"%s must preserve each card's combat size" % stage):
+			return false
+	return true
+
+func test_battlefield_grids_keep_focused_geometry_through_animated_focus() -> bool:
+	var view: GameView = game.game_view
+	var cards: Array[Card] = []
+	for player_side: bool in [true, false]:
+		for zone: GameZone.e in [GameZone.combat_zone_for(1, player_side), GameZone.camp_zone_for(1, player_side)]:
+			var data: CardData = createCardFromName("Goblin", zone, player_side)
+			var card: Card = view.get_card_view(data)
+			if not assert_test_not_null(card, "Each combat and camp card must have a view"):
+				return false
+			cards.append(card)
+	await game.get_tree().create_timer(0.3).timeout
+	var initial_card_bases: Array[Basis] = []
+	for card: Card in cards:
+		initial_card_bases.append(card.card_representation.global_transform.basis)
+	var authored_local_transforms: Array[Transform3D] = []
+	var initial_world_bases: Array[Basis] = []
+	for zone: CombatZone in view.combat_zones:
+		if not assert_test_true(zone.is_compact, "Battlefield must initialize in wide view"):
+			return false
+		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			var authored_transform: Transform3D = grid.transform
+			authored_transform.origin.x = float(zone._authored_grid_x[grid])
+			authored_local_transforms.append(authored_transform)
+			initial_world_bases.append(grid.global_transform.basis)
+
+	if not _assert_battlefield_zone_widths(view, true, "Initial wide view"):
+		return false
+	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, "Initial wide view"):
+		return false
+
+	for focus_index: int in range(view.combat_zones.size()):
+		view.set_battlefield_focus(focus_index)
+		await game.get_tree().create_timer(0.12).timeout
+		var stage: String = "Animated transition to focus %d" % focus_index
+		if not _assert_battlefield_resize_intermediate(view, false, stage):
+			return false
+		if not _assert_battlefield_card_sizes(cards, initial_card_bases, stage):
+			return false
+		await game.get_tree().create_timer(0.28).timeout
+		stage = "Focused view %d" % focus_index
+		if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, false, stage):
+			return false
+		if not _assert_battlefield_zone_widths(view, false, stage):
+			return false
+		if not _assert_battlefield_card_sizes(cards, initial_card_bases, stage):
+			return false
+
+		view.set_battlefield_focus(-1)
+		await game.get_tree().create_timer(0.12).timeout
+		stage = "Animated return to wide view from focus %d" % focus_index
+		if not _assert_battlefield_resize_intermediate(view, true, stage):
+			return false
+		if not _assert_battlefield_card_sizes(cards, initial_card_bases, stage):
+			return false
+		await game.get_tree().create_timer(0.28).timeout
+		stage = "Wide view after focus %d" % focus_index
+		if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, stage):
+			return false
+		if not _assert_battlefield_zone_widths(view, true, stage):
+			return false
+		if not _assert_battlefield_card_sizes(cards, initial_card_bases, stage):
+			return false
+
+	# Interrupt an in-flight transition and verify the replacement tween settles cleanly.
+	view.set_battlefield_focus(0)
+	await game.get_tree().create_timer(0.12).timeout
+	if not _assert_battlefield_resize_intermediate(view, false, "Interrupted focus transition"):
+		return false
+	view.set_battlefield_focus(-1)
+	await game.get_tree().create_timer(0.4).timeout
+	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, "After interrupted transition"):
+		return false
+	if not _assert_battlefield_zone_widths(view, true, "After interrupted transition"):
+		return false
+
+	# A zero-duration change must snap immediately and cancel the active transition.
+	view.set_battlefield_focus(0)
+	await game.get_tree().create_timer(0.12).timeout
+	view.set_battlefield_focus(2, 0.0)
+	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, false, "Instant focused snap"):
+		return false
+	if not _assert_battlefield_zone_widths(view, false, "Instant focused snap"):
+		return false
+	if not _assert_battlefield_zone_positions(view, 2, "Instant focused snap"):
+		return false
+	await game.get_tree().create_timer(0.4).timeout
+	if not _assert_battlefield_zone_positions(view, 2, "After instant focused snap"):
+		return false
+	view.set_battlefield_focus(-1, 0.0)
+	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, "Instant wide snap"):
+		return false
+	if not _assert_battlefield_zone_widths(view, true, "Instant wide snap"):
+		return false
+	if not _assert_battlefield_zone_positions(view, -1, "Instant wide snap"):
+		return false
+	await game.get_tree().create_timer(0.4).timeout
+	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, "After instant snap"):
+		return false
+	if not _assert_battlefield_zone_positions(view, -1, "After instant wide snap"):
+		return false
 	return true
 
 func _wait_for_formation_preview() -> void:

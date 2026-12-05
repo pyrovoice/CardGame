@@ -19,15 +19,16 @@ signal grid_transforms_changed
 @onready var floor_mesh: MeshInstance3D = $combatZone
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
 
-## Overview mode narrows the floor and fits the card grids inside it without distorting cards.
+## Overview mode narrows the floor and moves card grids to a shared local x anchor.
 const COMPACT_WIDTH_SCALE := 1.0 / 3.0
+const COMPACT_GRID_X := -0.605
 const _DEFAULT_RESIZE_DURATION := 0.35
 
 var is_compact: bool = false
 var _base_mesh_size: Vector2
 var _base_collision_size: Vector3
-var _base_grid_transforms: Dictionary[Node3D, Transform3D] = {}
 var _resize_tween: Tween = null
+var _authored_grid_x: Dictionary[GridContainer3D, float] = {}
 var location_data: CombatLocationData
 
 func bind_location(data: CombatLocationData) -> void:
@@ -79,9 +80,9 @@ func set_location_highlight(active: bool) -> void:
 		floor_mesh.material_override = null
 
 func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> void:
-	"""Smoothly shrink (or restore) this zone's floor, collision width and card grids for the overview.
-	Safe to call every time set_battlefield_focus() runs - no-ops if already in that state."""
-	if compact == is_compact:
+	"""Smoothly shrink (or restore) this zone's floor and collision width for the overview.
+	Grid positions animate in sync; a zero duration also snaps an in-progress transition."""
+	if compact == is_compact and duration > 0.0:
 		return
 	is_compact = compact
 
@@ -91,12 +92,16 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 
 	if _resize_tween and _resize_tween.is_valid():
 		_resize_tween.kill()
+	_resize_tween = null
+	var starting_grid_x: Dictionary[GridContainer3D, float] = {}
+	for grid: GridContainer3D in _authored_grid_x:
+		starting_grid_x[grid] = grid.position.x
 	if duration <= 0.0:
+		_set_grid_positions(1.0, starting_grid_x, compact)
 		if floor_mesh.mesh is QuadMesh:
 			floor_mesh.mesh.size.x = target_mesh_width
 		if collision_shape.shape is BoxShape3D:
 			collision_shape.shape.size.x = target_collision_width
-		_set_grid_scale(scale_x)
 		return
 	_resize_tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 
@@ -105,17 +110,12 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 
 	if collision_shape.shape is BoxShape3D:
 		_resize_tween.tween_property(collision_shape.shape, "size:x", target_collision_width, duration)
+	_resize_tween.tween_method(_set_grid_positions.bind(starting_grid_x, compact), 0.0, 1.0, duration)
 
-	var current_scale: float = opponent_side.scale.x / _base_grid_transforms[opponent_side].basis.get_scale().x
-	_resize_tween.tween_method(_set_grid_scale, current_scale, scale_x, duration)
-
-func _set_grid_scale(value: float) -> void:
-	for grid: Node3D in _base_grid_transforms:
-		var base_transform: Transform3D = _base_grid_transforms[grid]
-		grid.position.x = base_transform.origin.x * value
-		grid.scale = base_transform.basis.get_scale() * value
-	# Projected Camp positions depend on both grids, so update them only after
-	# every grid has its new transform, within the same resize tween step.
+func _set_grid_positions(progress: float, starting_grid_x: Dictionary[GridContainer3D, float], compact: bool) -> void:
+	for grid: GridContainer3D in _authored_grid_x:
+		var target_x: float = COMPACT_GRID_X if compact else _authored_grid_x[grid]
+		grid.position.x = lerpf(starting_grid_x[grid], target_x, progress)
 	grid_transforms_changed.emit()
 
 func get_compact_width() -> float:
@@ -132,8 +132,8 @@ func _ready() -> void:
 		collision_shape.shape = collision_shape.shape.duplicate()
 		_base_collision_size = (collision_shape.shape as BoxShape3D).size
 
-	for grid: Node3D in [ally_side, opponent_side, ally_camp, opponent_camp]:
-		_base_grid_transforms[grid] = grid.transform
+	for grid: GridContainer3D in [ally_side, opponent_side, ally_camp, opponent_camp]:
+		_authored_grid_x[grid] = grid.position.x
 
 	# Connect to child changes for both sides
 	ally_side.child_entered_tree.connect(_on_child_change)

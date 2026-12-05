@@ -216,6 +216,7 @@ var current_viewing_container: CardContainer = null
 # so wide/focused layouts always match wherever the zones actually start, instead of a
 # hardcoded value that can drift out of sync with the scene.
 var _reference_zone_position: Vector3 = Vector3.ZERO
+var _focus_tween: Tween = null
 const _FOCUSED_SCALE := Vector3(1.0, 1.0, 1.0)
 const _FOCUS_TWEEN_DURATION := 0.35
 const _FOCUS_SPACING := 6.5
@@ -1237,9 +1238,13 @@ func set_battlefield_focus(index: int, duration: float = _FOCUS_TWEEN_DURATION) 
 	if combat_zones.is_empty():
 		return
 
+	if _focus_tween and _focus_tween.is_valid():
+		_focus_tween.kill()
+	_focus_tween = null
 	var tween: Tween = null
 	if duration > 0.0:
 		tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
+		_focus_tween = tween
 
 	if index == -1:
 		# Wide view: shrink all zones to a third of their width and tile them edge-to-edge
