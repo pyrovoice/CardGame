@@ -1,4 +1,4 @@
-[gd_scene load_steps=5 format=3 uid="uid://i36vftw0aqxr"]
+[gd_scene format=3 uid="uid://i36vftw0aqxr"]
 
 [ext_resource type="Script" uid="uid://cv3r68msk8vnu" path="res://Shared/scripts/Card2D_Small.gd" id="1_card2d_small"]
 [ext_resource type="Texture2D" uid="uid://bvhgqh6fy2vbd" path="res://icon.svg" id="2_icon"]
@@ -6,13 +6,13 @@
 
 [sub_resource type="MeshTexture" id="MeshTexture_small"]
 
-[node name="Card2D_Small" type="Control"]
+[node name="Card2D_Small" type="Control" unique_id=445882716]
 custom_minimum_size = Vector2(150, 150)
 layout_mode = 3
 anchors_preset = 0
 script = ExtResource("1_card2d_small")
 
-[node name="Background" type="NinePatchRect" parent="."]
+[node name="Background" type="NinePatchRect" parent="." unique_id=1013710213]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -21,33 +21,34 @@ grow_horizontal = 2
 grow_vertical = 2
 texture = SubResource("MeshTexture_small")
 
-[node name="CardArt" type="TextureRect" parent="Background"]
+[node name="CardArt" type="TextureRect" parent="Background" unique_id=1317755574]
 texture_filter = 4
 layout_mode = 1
 anchors_preset = -1
-anchor_right = 1.0
+anchor_top = 0.133
+anchor_right = 1.0070001
 anchor_bottom = 1.0
-offset_left = 7.0
-offset_top = 17.0
-offset_right = -8.0
-offset_bottom = 2.0
+offset_left = -1.0
+offset_top = 0.049999237
+offset_right = -0.05001831
+offset_bottom = 24.0
 grow_horizontal = 2
 grow_vertical = 2
 texture = ExtResource("2_icon")
 expand_mode = 4
 stretch_mode = 5
 
-[node name="CardName" type="Label" parent="Background"]
+[node name="CardName" type="Label" parent="Background" unique_id=228371182]
 layout_mode = 0
 offset_left = 1.0
 offset_right = 299.0
 offset_bottom = 39.0
 scale = Vector2(0.5, 0.5)
 theme_override_colors/font_color = Color(0, 0, 0, 1)
-theme_override_font_sizes/font_size = 32
+theme_override_font_sizes/font_size = 36
 text = "Card Name"
 
-[node name="powerBackground" type="NinePatchRect" parent="Background"]
+[node name="powerBackground" type="NinePatchRect" parent="Background" unique_id=2006354466]
 layout_mode = 1
 anchors_preset = 3
 anchor_left = 1.0
@@ -60,7 +61,7 @@ grow_horizontal = 0
 grow_vertical = 0
 texture = ExtResource("3_pl6ll")
 
-[node name="PowerLabel" type="Label" parent="Background/powerBackground"]
+[node name="PowerLabel" type="Label" parent="Background/powerBackground" unique_id=1089873595]
 layout_mode = 1
 anchors_preset = -1
 anchor_left = 0.077
@@ -81,7 +82,7 @@ horizontal_alignment = 1
 vertical_alignment = 1
 metadata/_edit_use_anchors_ = true
 
-[node name="bgc" type="NinePatchRect" parent="Background"]
+[node name="bgc" type="NinePatchRect" parent="Background" unique_id=573776781]
 layout_mode = 1
 anchors_preset = 3
 anchor_left = 1.0
@@ -96,7 +97,7 @@ grow_horizontal = 0
 grow_vertical = 0
 texture = ExtResource("3_pl6ll")
 
-[node name="damageLabel" type="Label" parent="Background/bgc"]
+[node name="damageLabel" type="Label" parent="Background/bgc" unique_id=1168454178]
 layout_mode = 1
 anchors_preset = -1
 anchor_left = 0.077

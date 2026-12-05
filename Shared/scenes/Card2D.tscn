@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3 uid="uid://d3lfyqqnp8p75"]
+[gd_scene format=3 uid="uid://d3lfyqqnp8p75"]
 
 [ext_resource type="Script" uid="uid://ci3bqdvknwjrq" path="res://Shared/scripts/Card2D.gd" id="1_card2d"]
 [ext_resource type="Texture2D" uid="uid://cjd50rcaq4yb3" path="res://Assets/Images/card_background_thin.png" id="2_fan0f"]
@@ -10,14 +10,14 @@
 
 [sub_resource type="MeshTexture" id="MeshTexture_q3asr"]
 
-[node name="Card2D" type="Control"]
+[node name="Card2D" type="Control" unique_id=1791965784]
 custom_minimum_size = Vector2(198, 267)
 layout_mode = 3
 anchors_preset = 0
 mouse_default_cursor_shape = 2
 script = ExtResource("1_card2d")
 
-[node name="Background" type="NinePatchRect" parent="."]
+[node name="Background" type="NinePatchRect" parent="." unique_id=1557199957]
 clip_contents = true
 layout_mode = 1
 anchors_preset = 15
@@ -27,7 +27,7 @@ grow_horizontal = 2
 grow_vertical = 2
 texture = SubResource("MeshTexture_q3asr")
 
-[node name="CardBorder" type="TextureRect" parent="Background"]
+[node name="CardBorder" type="TextureRect" parent="Background" unique_id=38540089]
 texture_filter = 4
 layout_mode = 1
 anchors_preset = 15
@@ -39,7 +39,7 @@ mouse_filter = 2
 texture = ExtResource("2_fan0f")
 expand_mode = 1
 
-[node name="CardArt" type="TextureRect" parent="Background"]
+[node name="CardArt" type="TextureRect" parent="Background" unique_id=1502361229]
 texture_filter = 4
 layout_mode = 1
 anchors_preset = 8
@@ -58,22 +58,21 @@ texture = ExtResource("2_icon")
 expand_mode = 2
 stretch_mode = 6
 
-[node name="ColorRect" type="ColorRect" parent="Background"]
+[node name="ColorRect" type="ColorRect" parent="Background" unique_id=1003065749]
 layout_mode = 0
 offset_left = 3.0
 offset_top = 3.0
 offset_right = 195.0
 offset_bottom = 24.0
 
-[node name="NameLabel" type="Label" parent="Background/ColorRect"]
+[node name="NameLabel" type="Label" parent="Background/ColorRect" unique_id=575171896]
 clip_contents = true
 layout_mode = 1
-offset_left = 35.0
-offset_right = 328.0
+offset_right = 384.0
 offset_bottom = 44.0
 scale = Vector2(0.5, 0.5)
 theme_override_colors/font_color = Color(0, 0, 0, 1)
-theme_override_font_sizes/font_size = 30
+theme_override_font_sizes/font_size = 34
 text = "Punglynd childbearer"
 horizontal_alignment = 1
 vertical_alignment = 1
@@ -83,7 +82,7 @@ script = ExtResource("5_cd6va")
 max_font_size = 30
 metadata/_custom_type_script = "uid://ccg1dce1grnid"
 
-[node name="costBackground" type="TextureRect" parent="Background"]
+[node name="costBackground" type="TextureRect" parent="Background" unique_id=1041291710]
 texture_filter = 4
 layout_mode = 1
 anchors_preset = 8
@@ -91,10 +90,10 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -106.0
-offset_top = -137.5
-offset_right = -58.0
-offset_bottom = -94.5
+offset_left = -102.0
+offset_top = -23.5
+offset_right = -54.0
+offset_bottom = 19.5
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
@@ -102,7 +101,7 @@ texture = ExtResource("4_tgpg6")
 expand_mode = 2
 stretch_mode = 5
 
-[node name="CostLabel" type="Label" parent="Background/costBackground"]
+[node name="CostLabel" type="Label" parent="Background/costBackground" unique_id=1243953071]
 layout_mode = 1
 anchors_preset = 8
 anchor_left = 0.5
@@ -122,7 +121,7 @@ text = "5"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="TypeLabel" type="Label" parent="Background"]
+[node name="TypeLabel" type="Label" parent="Background" unique_id=1347613886]
 layout_mode = 1
 anchors_preset = 6
 anchor_left = 1.0
@@ -145,7 +144,7 @@ script = ExtResource("5_cd6va")
 max_font_size = 26
 metadata/_custom_type_script = "uid://ccg1dce1grnid"
 
-[node name="TextLabel" type="RichTextLabel" parent="Background"]
+[node name="TextLabel" type="RichTextLabel" parent="Background" unique_id=1624721610]
 layout_mode = 1
 anchors_preset = 7
 anchor_left = 0.5
@@ -170,40 +169,45 @@ text = "[color=#705E05][outline_size=4]Haste[/outline_size][/color][p][/p]Other 
 [p][/p]Other Goblin creatures you control get +1/+1 and have haste."
 autowrap_mode = 2
 
-[node name="PowerBackground" type="TextureRect" parent="Background"]
+[node name="PowerBackground" type="TextureRect" parent="Background" unique_id=1683307400]
 modulate = Color(1, 0.357326, 0.290208, 1)
 layout_mode = 0
-offset_top = 102.0
-offset_right = 65.0
-offset_bottom = 138.0
+offset_left = 128.0
+offset_top = 113.0
+offset_right = 193.0
+offset_bottom = 149.0
 texture = ExtResource("6_tgpg6")
 expand_mode = 1
 
-[node name="PowerLabel" type="Label" parent="Background/PowerBackground"]
+[node name="PowerLabel" type="Label" parent="Background/PowerBackground" unique_id=892949488]
 layout_mode = 0
+offset_left = 8.0
+offset_top = 3.0
+offset_right = 22.0
+offset_bottom = 33.0
 theme_override_colors/font_color = Color(0, 0, 0, 1)
 theme_override_font_sizes/font_size = 24
 text = "3"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Separator" type="Label" parent="Background/PowerBackground"]
+[node name="Separator" type="Label" parent="Background/PowerBackground" unique_id=1396156339]
 layout_mode = 0
 offset_left = 25.0
-offset_top = 3.0
+offset_top = -10.0
 offset_right = 45.0
-offset_bottom = 62.0
+offset_bottom = 49.0
 theme_override_colors/font_color = Color(0, 0, 0, 1)
 theme_override_font_sizes/font_size = 24
 text = "/"
 vertical_alignment = 1
 
-[node name="ToughnessLabel" type="Label" parent="Background/PowerBackground"]
+[node name="ToughnessLabel" type="Label" parent="Background/PowerBackground" unique_id=375596016]
 layout_mode = 0
-offset_left = 39.0
-offset_top = 3.0
-offset_right = 81.0
-offset_bottom = 62.0
+offset_left = 23.0
+offset_top = -11.0
+offset_right = 65.0
+offset_bottom = 48.0
 theme_override_colors/font_color = Color(0, 0, 0, 1)
 theme_override_font_sizes/font_size = 24
 text = "3"
