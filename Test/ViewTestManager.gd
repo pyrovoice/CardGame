@@ -1212,11 +1212,14 @@ func test_initial_battlefield_layout_matches_global_view() -> bool:
 	var view: GameView = game.game_view
 	var initial_transforms: Array[Transform3D] = []
 	var initial_world_bases: Array[Basis] = []
+	if not assert_test_true(view.combat_zones[1].position.is_equal_approx(Vector3(-0.112, -0.001, 0.5769086)),
+			"Initial overview must center the middle location at the intended battlefield center"):
+		return false
 	for index: int in range(view.combat_zones.size()):
 		var zone: CombatZone = view.combat_zones[index]
 		if not assert_test_true(zone.is_compact, "Every location must start in compact overview mode"):
 			return false
-		var expected: Vector3 = view._reference_zone_position + Vector3((index - 1) * zone.get_compact_width(), 0, 0)
+		var expected: Vector3 = view.battlefield_center + Vector3((index - 1) * zone.get_compact_width(), 0, 0)
 		if not assert_test_true(zone.position.is_equal_approx(expected), "Initial overview locations must tile at compact-width spacing"):
 			return false
 		if not assert_test_true(is_equal_approx((zone.floor_mesh.mesh as QuadMesh).size.x, zone.get_compact_width()), "Initial overview floors must have compact width"):
@@ -1308,9 +1311,10 @@ func _assert_battlefield_zone_positions(view: GameView, focus_index: int, stage:
 	for index: int in range(view.combat_zones.size()):
 		var offset: float = (index - 1) * view.combat_zones[1].get_compact_width() \
 			if focus_index == -1 else (index - focus_index) * GameView._FOCUS_SPACING
-		var expected: Vector3 = view._reference_zone_position + Vector3(offset, 0.0, 0.0)
+		var expected: Vector3 = view.battlefield_center + Vector3(offset, 0.0, 0.0)
 		if not assert_test_true(view.combat_zones[index].position.is_equal_approx(expected),
-				"%s must leave each location at its requested layout position" % stage):
+				"%s must position location %d at %s relative to the battlefield center, got %s" \
+				% [stage, index, expected, view.combat_zones[index].position]):
 			return false
 	return true
 
@@ -1373,6 +1377,8 @@ func test_battlefield_grids_keep_focused_geometry_through_animated_focus() -> bo
 
 	if not _assert_battlefield_zone_widths(view, true, "Initial wide view"):
 		return false
+	if not _assert_battlefield_zone_positions(view, -1, "Initial wide view"):
+		return false
 	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, "Initial wide view"):
 		return false
 
@@ -1386,11 +1392,16 @@ func test_battlefield_grids_keep_focused_geometry_through_animated_focus() -> bo
 			return false
 		await game.get_tree().create_timer(0.28).timeout
 		stage = "Focused view %d" % focus_index
+		if not _assert_battlefield_zone_positions(view, focus_index, stage):
+			return false
 		if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, false, stage):
 			return false
 		if not _assert_battlefield_zone_widths(view, false, stage):
 			return false
 		if not _assert_battlefield_card_sizes(cards, initial_card_bases, stage):
+			return false
+		view.set_battlefield_focus(focus_index, 0.0)
+		if not _assert_battlefield_zone_positions(view, focus_index, "Repeated focus %d" % focus_index):
 			return false
 
 		view.set_battlefield_focus(-1)
@@ -1402,6 +1413,8 @@ func test_battlefield_grids_keep_focused_geometry_through_animated_focus() -> bo
 			return false
 		await game.get_tree().create_timer(0.28).timeout
 		stage = "Wide view after focus %d" % focus_index
+		if not _assert_battlefield_zone_positions(view, -1, stage):
+			return false
 		if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, stage):
 			return false
 		if not _assert_battlefield_zone_widths(view, true, stage):
@@ -1419,6 +1432,8 @@ func test_battlefield_grids_keep_focused_geometry_through_animated_focus() -> bo
 	if not _assert_battlefield_grid_geometry(view, authored_local_transforms, initial_world_bases, true, "After interrupted transition"):
 		return false
 	if not _assert_battlefield_zone_widths(view, true, "After interrupted transition"):
+		return false
+	if not _assert_battlefield_zone_positions(view, -1, "After interrupted transition"):
 		return false
 
 	# A zero-duration change must snap immediately and cancel the active transition.
@@ -3548,10 +3563,11 @@ func test_lieutenant_grouped_draw_icons_increment_on_each_arrival() -> bool:
 		cards.append(createCardFromName("Goblin", deck, false))
 	var results: Array = []
 	_start_lieutenant_draw_for_view_test(2, "aggro", results)
-	if not assert_test_true(view._pending_lieutenant_draws.size() == 2 and results.is_empty(), "Both real draws must remain pending until their icons arrive"):
+	if not assert_test_true(view._pending_lieutenant_draws.size() == 2 and results.size() == 1 and results[0]["cards"].size() == 2 and not view.has_blocking_presentation(), "A real grouped draw must return without blocking while both icons remain pending"):
 		return false
 	var anchor: MeshInstance3D = view.combat_zones[0].get_lieutenant_hand_count()
 	var label: Label3D = view.combat_zones[0].lieutenant_hand_count_label
+	var source: Deck = view.get_zone_container(deck) as Deck
 	var icons: Array[MeshInstance3D] = []
 	var playbacks: Array[CardAnimator.Playback] = []
 	for card: CardData in cards:
@@ -3562,22 +3578,33 @@ func test_lieutenant_grouped_draw_icons_increment_on_each_arrival() -> bool:
 			return false
 		playbacks.back().tween.pause()
 		playbacks.back().tween.set_speed_scale(1.0)
+		if not assert_test_true(icons.back().global_position.is_equal_approx(source.cover.to_global(Vector3(0, 0.005, 0))) and icons.back().global_transform.basis.is_equal_approx(source.cover.global_transform.basis), "Each icon must start above its rotated source cover with the cover orientation"):
+			return false
 	var material: StandardMaterial3D = anchor.mesh.surface_get_material(0) as StandardMaterial3D
 	var first_mat: StandardMaterial3D = icons[0].material_override as StandardMaterial3D
 	var second_mat: StandardMaterial3D = icons[1].material_override as StandardMaterial3D
 	if not assert_test_true(icons[0].mesh == anchor.mesh and icons[1].mesh == anchor.mesh and first_mat != material and second_mat != material and first_mat != second_mat and first_mat.albedo_texture == material.albedo_texture and second_mat.albedo_texture == material.albedo_texture and first_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA, "Draw icons must share the counter mesh and texture but use independent transparent materials"):
 		return false
 	var start: Vector3 = icons[0].position
-	playbacks[0].tween.custom_step(0.15)
-	playbacks[1].tween.custom_step(0.15)
-	if not assert_test_true(label.text == str(before) and icons[0].position.distance_to(anchor.position) < start.distance_to(anchor.position) and first_mat.albedo_color.a < second_mat.albedo_color.a and second_mat.albedo_color.a < 1.0, "Icons must slide and fade with a stagger while both counts remain pending"):
+	playbacks[0].tween.custom_step(0.2)
+	playbacks[1].tween.custom_step(0.2)
+	if not assert_test_true(label.text == str(before) and icons[0].position.is_equal_approx(start.lerp(anchor.position, 0.5)) and icons[1].position.is_equal_approx(start.lerp(anchor.position, 0.25)) and absf(first_mat.albedo_color.a - 0.5) < 0.001 and absf(second_mat.albedo_color.a - 0.75) < 0.001, "Icons must move and fade toward their own hand anchor over 0.4 seconds with a 0.1 second stagger"):
 		return false
-	playbacks[0].tween.custom_step(0.16)
-	if not assert_test_true(label.text == str(before + 1) and results.is_empty(), "The first arrival must increment once without waiting for the second"):
+	playbacks[0].tween.custom_step(0.19)
+	playbacks[1].tween.custom_step(0.19)
+	if not assert_test_true(label.text == str(before) and playbacks[0].status == CardAnimator.Playback.Status.RUNNING and icons[0].position.is_equal_approx(start.lerp(anchor.position, 0.975)) and absf(first_mat.albedo_color.a - 0.025) < 0.001, "The first icon must still be moving and fading just before 0.4 seconds"):
 		return false
-	playbacks[1].tween.custom_step(0.26)
+	playbacks[0].tween.custom_step(0.02)
+	if not assert_test_true(label.text == str(before + 1) and view._pending_lieutenant_draws.size() == 1 and results.size() == 1 and icons[0].transform.is_equal_approx(anchor.transform) and absf(first_mat.albedo_color.a) < 0.001, "The first icon must reach the hand transform and fade out, incrementing independently of the second"):
+		return false
+	playbacks[1].tween.custom_step(0.1)
+	if not assert_test_true(label.text == str(before + 1) and playbacks[1].status == CardAnimator.Playback.Status.RUNNING and icons[1].position.is_equal_approx(start.lerp(anchor.position, 0.975)) and absf(second_mat.albedo_color.a - 0.025) < 0.001, "The staggered icon must still be pending just before its own arrival"):
+		return false
+	playbacks[1].tween.custom_step(0.02)
+	if not assert_test_true(icons[1].transform.is_equal_approx(anchor.transform) and absf(second_mat.albedo_color.a) < 0.001, "The staggered icon must also reach the hand transform and fade out"):
+		return false
 	await game.get_tree().process_frame
-	if not assert_test_true(label.text == str(before + 2) and results.size() == 1 and results[0]["cards"].size() == 2 and view._pending_lieutenant_draws.is_empty(), "Both arrivals must settle the draw and count the real cards"):
+	if not assert_test_true(label.text == str(before + 2) and results.size() == 1 and results[0]["cards"].size() == 2 and view._pending_lieutenant_draws.is_empty(), "Both arrivals must count the real cards without changing the already returned result"):
 		return false
 	return assert_test_true(not is_instance_valid(icons[0]) and not is_instance_valid(icons[1]), "Finished icons must be freed")
 
@@ -3600,7 +3627,12 @@ func test_lieutenant_draw_removal_redraw_revision_and_reset() -> bool:
 	var old_icon: MeshInstance3D = old["icon"]
 	var old_playback: CardAnimator.Playback = old["playback"]
 	old_playback.tween.pause()
+	if not assert_test_true(old_done == [true] and not view.has_blocking_presentation(), "Presentation must return while the original icon is pending"):
+		return false
 	game.game_data.move_card(card, deck)
+	await game.get_tree().process_frame
+	if not assert_test_true(not view._pending_lieutenant_draws.has(card) and old_playback.status == CardAnimator.Playback.Status.CANCELLED and not is_instance_valid(old_icon) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "Removing a pending card must cancel and free its icon without incrementing the hand"):
+		return false
 	game.game_data.move_card(card, hand, -1, -1, true)
 	var new_revision: int = card.zone_revision
 	var stale_done: Array = []
@@ -3613,37 +3645,49 @@ func test_lieutenant_draw_removal_redraw_revision_and_reset() -> bool:
 	var new_playback: CardAnimator.Playback = view._pending_lieutenant_draws[card]["playback"]
 	var new_icon: MeshInstance3D = view._pending_lieutenant_draws[card]["icon"]
 	new_playback.tween.pause()
+	new_playback.tween.set_speed_scale(1.0)
+	var source: Deck = view.get_zone_container(deck) as Deck
+	var anchor: MeshInstance3D = view.combat_zones[1].get_lieutenant_hand_count()
+	if not assert_test_true(new_done == [true] and not view.has_blocking_presentation() and new_icon.global_position.is_equal_approx(source.cover.to_global(Vector3(0, 0.005, 0))) and new_icon.global_transform.basis.is_equal_approx(source.cover.global_transform.basis), "The redrawn icon must be nonblocking and start at its own source cover"):
+		return false
+	var start: Vector3 = new_icon.position
+	new_playback.tween.custom_step(0.2)
+	if not assert_test_true(new_icon.position.is_equal_approx(start.lerp(anchor.position, 0.5)) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "The redrawn icon must travel toward the control hand without counting early"):
+		return false
 	game.game_data.reset_game()
 	await game.get_tree().process_frame
-	if not assert_test_true(old_done == [true] and new_done == [true] and old_playback.status == CardAnimator.Playback.Status.CANCELLED and new_playback.status == CardAnimator.Playback.Status.CANCELLED, "Removal and reset must release both draw waiters as cancelled"):
+	if not assert_test_true(old_done == [true] and new_done == [true] and old_playback.status == CardAnimator.Playback.Status.CANCELLED and new_playback.status == CardAnimator.Playback.Status.CANCELLED, "Removal and reset must cancel both icon playbacks"):
 		return false
 	return assert_test_true(view._pending_lieutenant_draws.is_empty() and not is_instance_valid(old_icon) and not is_instance_valid(new_icon) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before + 1), "Reset must free icons and resync to the actual model")
 
-func _scoped_lieutenant_draw_for_test(_session: InteractionCoordinator.Session, card: CardData, done: Array) -> void:
+func _scoped_lieutenant_draw_for_test(session: InteractionCoordinator.Session, card: CardData, presented: Array, done: Array) -> void:
 	var hand: GameZone.e = GameZone.e.HAND_COMBO
 	var deck: GameZone.e = GameZone.e.DECK_COMBO
 	game.game_data.move_card(card, hand, -1, -1, true)
 	var records: Array = [{"data": {"deck_to_hand": true, "target": card, "origin_zone": deck, "destination_zone": hand, "zone_revision": card.zone_revision}}]
 	await game.game_view._present_deck_to_hand_events(records)
+	presented.append(true)
+	await session.settled
 	done.append(true)
 
-func _run_scoped_lieutenant_draw_for_test(card: CardData, done: Array) -> void:
-	await game.interactions.run(InteractionCoordinator.Kind.ABILITY, _scoped_lieutenant_draw_for_test.bind(card, done))
+func _run_scoped_lieutenant_draw_for_test(card: CardData, presented: Array, done: Array) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY, _scoped_lieutenant_draw_for_test.bind(card, presented, done))
 
 func test_lieutenant_draw_interaction_cancellation_releases_waiter() -> bool:
 	var card: CardData = createCardFromName("Goblin", GameZone.e.DECK_COMBO, false)
 	var before: int = game.game_data.get_cards_in_zone(GameZone.e.HAND_COMBO).size()
+	var presented: Array = []
 	var done: Array = []
-	_run_scoped_lieutenant_draw_for_test(card, done)
+	_run_scoped_lieutenant_draw_for_test(card, presented, done)
 	var pending: Dictionary = game.game_view._pending_lieutenant_draws.get(card, {})
-	if not assert_test_true(pending.has("playback") and done.is_empty(), "A scoped draw must be suspended on its icon"):
+	if not assert_test_true(pending.has("playback") and presented == [true] and done.is_empty() and game.interactions.is_busy() and not game.game_view.has_blocking_presentation(), "Presentation must return before the explicitly held interaction is cancelled"):
 		return false
 	var playback: CardAnimator.Playback = pending["playback"]
 	var icon: MeshInstance3D = pending["icon"]
 	playback.tween.pause()
 	game.interactions.cancel_current()
 	await game.get_tree().process_frame
-	return assert_test_true(done == [true] and playback.status == CardAnimator.Playback.Status.CANCELLED and not is_instance_valid(icon) and game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[2].lieutenant_hand_count_label.text == str(before + 1), "Cancelling the owning interaction must release the waiter, remove the icon and count the model card")
+	return assert_test_true(done == [true] and not game.interactions.is_busy() and playback.status == CardAnimator.Playback.Status.CANCELLED and not is_instance_valid(icon) and game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[2].lieutenant_hand_count_label.text == str(before + 1), "Cancelling the held interaction must release its waiter, remove the icon and count the model card")
 
 func test_lieutenant_replaced_draw_creates_no_ghost_icon() -> bool:
 	var deck: GameZone.e = GameZone.e.DECK_AGGRO
@@ -3658,13 +3702,18 @@ func test_lieutenant_replaced_draw_creates_no_ghost_icon() -> bool:
 	_start_lieutenant_draw_for_view_test(2, "aggro", results)
 	var pending_count: int = game.game_view._pending_lieutenant_draws.size()
 	var pending_card: CardData = game.game_view._pending_lieutenant_draws.keys()[0] if pending_count == 1 else null
-	var deadline: int = Time.get_ticks_msec() + 5000
-	while results.is_empty() and Time.get_ticks_msec() < deadline:
-		await game.get_tree().process_frame
+	var pending: Dictionary = game.game_view._pending_lieutenant_draws.get(pending_card, {})
+	var playback: CardAnimator.Playback = pending.get("playback")
+	var icon: MeshInstance3D = pending.get("icon")
+	if playback:
+		playback.tween.pause()
+		playback.tween.set_speed_scale(1.0)
 	game.runtime.replacements.unregister_replacement_effect(replacement)
-	if not assert_test_true(results.size() == 1 and results[0]["cards"].size() == 1 and pending_count == 1 and pending_card == first and second.current_zone == deck, "A prevented draw must produce neither a card nor an extra icon"):
+	if not assert_test_true(results.size() == 1 and results[0]["cards"].size() == 1 and results[0]["cards"][0] == first and pending_count == 1 and pending_card == first and second.current_zone == deck and is_instance_valid(icon) and playback != null and not game.game_view.has_blocking_presentation() and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before), "A prevented draw must return without blocking and produce neither a card nor an extra icon"):
 		return false
-	return assert_test_true(game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before + 1), "Replacement must not leave a ghost pending count")
+	playback.tween.custom_step(0.41)
+	await game.get_tree().process_frame
+	return assert_test_true(game.game_view._pending_lieutenant_draws.is_empty() and not is_instance_valid(icon) and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before + 1), "The surviving icon must arrive without leaving a ghost pending count")
 
 func test_lieutenant_cancelled_cast_cleans_temporary_card() -> bool:
 	var card: CardData = createCardFromName("Bolt", GameZone.e.HAND_CONTROL, false)

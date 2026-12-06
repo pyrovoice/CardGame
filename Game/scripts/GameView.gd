@@ -242,14 +242,13 @@ const SELECTION_POSITION := Vector3(3.1, 1.4, 1)
 var current_viewing_container: CardContainer = null
 
 # --- Battlefield focus ---
-# Positions are derived at runtime from the middle zone's authored position (see setup()),
-# so wide/focused layouts always match wherever the zones actually start, instead of a
-# hardcoded value that can drift out of sync with the scene.
+# The scene-authored center stays independent of positions changed by the editor preview.
+@export var battlefield_center: Vector3 = Vector3.ZERO
 var _reference_zone_position: Vector3 = Vector3.ZERO
 var _focus_tween: Tween = null
 const _FOCUSED_SCALE := Vector3(1.0, 1.0, 1.0)
 const _FOCUS_TWEEN_DURATION := 0.35
-const _FOCUS_SPACING := 6.5
+const _FOCUS_SPACING := 11
 
 func _init():
 	pass
@@ -263,10 +262,8 @@ func setup(is_headless: bool = false) -> void:
 		get_node("combatZone2"),
 		get_node("combatZone3")
 	]
-	# Capture the middle zone's authored position as the shared y/z reference for
-	# both the wide and focused layouts, so switching states never moves zones
-	# away from where they start in the scene.
-	_reference_zone_position = combat_zones[1].position
+	# Use the stable scene-authored center for both wide and focused layouts.
+	_reference_zone_position = battlefield_center
 	if Engine.is_editor_hint():
 		return
 	var data: GameData = (get_parent() as Game).game_data
@@ -1584,7 +1581,7 @@ func _present_deck_to_hand_events(records: Array) -> void:
 		if entries.is_empty():
 			continue
 		if destination in LIEUTENANT_HAND_ZONES:
-			animations.append_array(_start_lieutenant_draw_animations(entries, destination))
+			_start_lieutenant_draw_animations(entries, destination)
 			continue
 		var hand: CardHand = get_zone_container(destination) as CardHand
 		if not hand:
@@ -1594,14 +1591,13 @@ func _present_deck_to_hand_events(records: Array) -> void:
 	for animation: CardAnimator.Playback in animations:
 		await animation.wait()
 
-func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: GameZone.e) -> Array[CardAnimator.Playback]:
-	var animations: Array[CardAnimator.Playback] = []
+func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: GameZone.e) -> void:
 	var index: int = LIEUTENANT_HAND_ZONES.find(destination)
 	if index < 0 or index >= combat_zones.size():
 		push_error("GameView: invalid lieutenant hand destination")
 		for data: Dictionary in entries:
 			_cancel_lieutenant_draw(data["target"])
-		return animations
+		return
 	var zone: CombatZone = combat_zones[index]
 	var anchor: MeshInstance3D = zone.get_lieutenant_hand_count()
 	var material: StandardMaterial3D = anchor.mesh.surface_get_material(0) as StandardMaterial3D if anchor.mesh else null
@@ -1609,7 +1605,7 @@ func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: 
 		push_error("GameView: lieutenant hand counter requires a textured material")
 		for data: Dictionary in entries:
 			_cancel_lieutenant_draw(data["target"])
-		return animations
+		return
 	for i: int in range(entries.size()):
 		var data: Dictionary = entries[i]
 		var card: CardData = data["target"]
@@ -1624,22 +1620,19 @@ func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: 
 		fade_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		icon.material_override = fade_material
 		zone.add_child(icon)
-		icon.transform = anchor.transform
-		icon.position = zone.to_local(source.cover.global_position + Vector3(0.0, 0.005, 0.0))
+		icon.transform = zone.global_transform.affine_inverse() * source.cover.global_transform
+		icon.position = zone.to_local(source.cover.to_global(Vector3(0.0, 0.005, 0.0)))
 		var playback := CardAnimator.Playback.new()
 		var tween: Tween = create_tween().set_parallel(true)
 		tween.set_speed_scale(CardAnimator.ANIMATION_SPEED)
 		playback.tween = tween
 		var delay: float = minf(i * 0.1, 0.8)
-		tween.tween_property(icon, "position", anchor.position, 0.3).set_delay(delay)
-		tween.tween_property(fade_material, "albedo_color:a", 0.0, 0.3).set_delay(delay)
+		tween.tween_property(icon, "transform", anchor.transform, 0.4).set_delay(delay)
+		tween.tween_property(fade_material, "albedo_color:a", 0.0, 0.4).set_delay(delay)
 		var pending: Dictionary = _pending_lieutenant_draws[card]
 		pending["icon"] = icon
 		pending["playback"] = playback
 		tween.finished.connect(_finish_lieutenant_draw.bind(card, int(pending["revision"]), playback), CONNECT_ONE_SHOT)
-		_track_gameplay(playback)
-		animations.append(playback)
-	return animations
 
 func _finish_lieutenant_draw(card: CardData, revision: int, playback: CardAnimator.Playback) -> void:
 	var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
@@ -1722,7 +1715,7 @@ func get_combat_zones() -> Array[CombatZone]:
 func set_battlefield_focus(index: int, duration: float = _FOCUS_TWEEN_DURATION) -> void:
 	"""Move combat zones to focused or wide layout.
 	index: 0-2 = focus that zone; -1 = wide view showing all three.
-	All positions share the middle zone's y/z (see _reference_zone_position) and only differ by x-offset.
+	All positions share the battlefield center's y/z and only differ by x-offset.
 	"""
 	if combat_zones.is_empty():
 		return

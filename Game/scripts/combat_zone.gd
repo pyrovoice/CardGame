@@ -21,7 +21,7 @@ signal grid_transforms_changed
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
 
 ## Overview mode narrows the floor and moves card grids to a shared local x anchor.
-const COMPACT_WIDTH_SCALE := 1.0 / 3.0
+const COMPACT_WIDTH_SCALE := 0.33
 const COMPACT_GRID_X := -0.605
 const _DEFAULT_RESIZE_DURATION := 0.35
 # One third of the standard CardRepresentation plane's 0.55-unit width.

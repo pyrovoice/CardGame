@@ -1,0 +1,29 @@
+[gd_scene format=3 uid="uid://koyqva3puxu0"]
+
+[ext_resource type="Script" uid="uid://bwcgfhkw242lc" path="res://Game/scripts/deck.gd" id="1_vf6rr"]
+[ext_resource type="Texture2D" uid="uid://b83fgso4e737m" path="res://Shared/resources/card-back.png" id="2_pvkhd"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_f2aqt"]
+resource_local_to_scene = true
+size = Vector3(0.575, 0.15, 0.79)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4y3cy"]
+albedo_texture = ExtResource("2_pvkhd")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_5anor"]
+material = SubResource("StandardMaterial3D_4y3cy")
+size = Vector2(0.56, 0.775)
+
+[node name="Deck" type="StaticBody3D" unique_id=1516384541]
+script = ExtResource("1_vf6rr")
+
+[node name="deckMesh" type="MeshInstance3D" parent="." unique_id=463491986]
+mesh = SubResource("BoxMesh_f2aqt")
+
+[node name="cardCount" type="Label3D" parent="." unique_id=268497144]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, 1, 0, -1, -4.371139e-08, 0, 0.08046735, 0)
+text = "30"
+
+[node name="cover" type="MeshInstance3D" parent="." unique_id=609083951]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.079361975, 0)
+mesh = SubResource("PlaneMesh_5anor")
