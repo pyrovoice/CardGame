@@ -14,7 +14,8 @@ signal grid_transforms_changed
 @onready var opponent_side: GridContainer3D = $OpponentSide
 @onready var ally_camp: GridContainer3D = $AllyCamp
 @onready var opponent_camp: GridContainer3D = $OpponentCamp
-@onready var lieutenant_hand: CardHand = $LieutenantHand
+@onready var lieutenant_hand_count: MeshInstance3D = $LieutenantHandCount
+@onready var lieutenant_hand_count_label: Label3D = $LieutenantHandCount/cardCount
 @onready var lieutenant_deck: Deck = $LieutenantDeck
 @onready var floor_mesh: MeshInstance3D = $combatZone
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
@@ -52,9 +53,8 @@ func _exit_tree() -> void:
 	if location_data:
 		_unbind_location()
 
-func get_lieutenant_hand() -> CardHand:
-	"""The hand belonging to the Lieutenant assigned to this location"""
-	return lieutenant_hand
+func get_lieutenant_hand_count() -> MeshInstance3D:
+	return lieutenant_hand_count
 
 func get_lieutenant_deck() -> Deck:
 	"""The deck belonging to the Lieutenant assigned to this location"""

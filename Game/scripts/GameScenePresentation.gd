@@ -136,6 +136,8 @@ func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZon
 	completion.finish(CardAnimator.Playback.Status.COMPLETED)
 
 func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
+	if not _game.game_view.headless and origin in GameView.LIEUTENANT_HAND_ZONES:
+		_game.game_view._get_or_create_card_for_zone_move(card, origin)
 	var scrolled: Array[bool] = [_maybe_scroll_to_movement(card)]
 	var reveal_destination: Callable = func(data: CardData) -> void:
 		if not scrolled[0]:
@@ -180,6 +182,8 @@ func prepare_cast(session: InteractionCoordinator.Session, data: CardData, origi
 	var card: Card = _game.game_view.get_card_view(data)
 	if _game.game_view.headless:
 		return true
+	if not card and origin in GameView.LIEUTENANT_HAND_ZONES:
+		card = _game.game_view._get_or_create_card_for_zone_move(data, origin)
 	if not card:
 		push_error("Casting presentation requires a card view")
 		return false

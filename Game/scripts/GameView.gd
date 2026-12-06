@@ -65,6 +65,11 @@ var _movement_reveal_callbacks: Dictionary[CardData, Callable] = {}
 var _opponent_formation_snapshot: Array = []
 var _formation_previews_ready: bool = false
 var _opponent_camp_windows: Dictionary[GridContainer3D, VisualOverflowWindow] = {}
+var _pending_lieutenant_draws: Dictionary[CardData, Dictionary] = {}
+
+const LIEUTENANT_HAND_ZONES: Array[GameZone.e] = [
+	GameZone.e.HAND_AGGRO, GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO
+]
 
 func _process(delta: float) -> void:
 	if not _formation_previews_ready or headless:
@@ -148,6 +153,7 @@ func _unregister_card_view(card_data: CardData, card_view: Card) -> void:
 		_card_views.erase(card_data.get_instance_id())
 
 func _exit_tree() -> void:
+	_cancel_all_lieutenant_draws()
 	_card_views.clear()
 	_movement_reveal_callbacks.clear()
 
@@ -266,6 +272,15 @@ func setup(is_headless: bool = false) -> void:
 	var data: GameData = (get_parent() as Game).game_data
 	if not data.combat_positions_changed.is_connected(_on_combat_positions_changed):
 		data.combat_positions_changed.connect(_on_combat_positions_changed)
+	if not data.zone_card_changed.is_connected(_on_zone_card_changed):
+		data.zone_card_changed.connect(_on_zone_card_changed)
+	if not data.game_reset.is_connected(_on_game_reset):
+		data.game_reset.connect(_on_game_reset)
+	var interactions: InteractionCoordinator = (get_parent() as Game).interactions
+	if not interactions.changed.is_connected(_on_draw_cancellation_changed):
+		interactions.changed.connect(_on_draw_cancellation_changed)
+	for hand_zone: GameZone.e in LIEUTENANT_HAND_ZONES:
+		_sync_lieutenant_hand_count(hand_zone)
 	for zone: CombatZone in combat_zones:
 		var combat_window := VisualOverflowWindow.new()
 		zone.ally_side.overflow_window = combat_window
@@ -287,8 +302,7 @@ func setup(is_headless: bool = false) -> void:
 			var callback: Callable = _on_grid_layout_changed.bind(grid)
 			if not grid.layout_changed.is_connected(callback):
 				grid.layout_changed.connect(callback)
-	for hand: CardHand in [player_hand, extra_hand, commander_hand,
-			combat_zones[0].lieutenant_hand, combat_zones[1].lieutenant_hand, combat_zones[2].lieutenant_hand]:
+	for hand: CardHand in [player_hand, extra_hand, commander_hand]:
 		var callback: Callable = _on_hand_layout_changed.bind(hand)
 		if not hand.layout_changed.is_connected(callback):
 			hand.layout_changed.connect(callback)
@@ -318,6 +332,62 @@ func _on_combat_positions_changed(zone: GameZone.e) -> void:
 	var location: CombatZone = combat_zones[GameZone.location_index_of(zone)]
 	var grid: GridContainer3D = location.ally_side if GameZone.is_player_zone(zone) else location.opponent_side
 	_refresh_grid_layout(grid)
+
+func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool) -> void:
+	if zone not in LIEUTENANT_HAND_ZONES:
+		return
+	if not added:
+		_cancel_lieutenant_draw(card)
+	elif deferred_draw and not headless:
+		_pending_lieutenant_draws[card] = {
+			"zone": zone, "revision": card.zone_revision,
+			"scope": (get_parent() as Game).interactions.cancellation_scope()
+		}
+	_sync_lieutenant_hand_count(zone)
+
+func _sync_lieutenant_hand_count(zone: GameZone.e) -> void:
+	var index: int = LIEUTENANT_HAND_ZONES.find(zone)
+	if index < 0 or index >= combat_zones.size():
+		return
+	var count: int = (get_parent() as Game).game_data.get_cards_in_zone(zone).size()
+	for pending: Dictionary in _pending_lieutenant_draws.values():
+		if pending["zone"] == zone:
+			count -= 1
+	combat_zones[index].lieutenant_hand_count_label.text = str(count)
+
+func _on_draw_cancellation_changed() -> void:
+	for card: CardData in _pending_lieutenant_draws.keys():
+		var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
+		if pending.is_empty():
+			continue
+		var scope: InteractionCoordinator.CancellationScope = pending["scope"]
+		if scope.is_cancelled():
+			_cancel_lieutenant_draw(card)
+
+func _on_game_reset() -> void:
+	_cancel_all_lieutenant_draws()
+	for zone: GameZone.e in LIEUTENANT_HAND_ZONES:
+		_sync_lieutenant_hand_count(zone)
+
+func _cancel_all_lieutenant_draws() -> void:
+	for card: CardData in _pending_lieutenant_draws.keys():
+		_cancel_lieutenant_draw(card)
+
+func _cancel_lieutenant_draw(card: CardData) -> void:
+	if not _pending_lieutenant_draws.has(card):
+		return
+	var pending: Dictionary = _pending_lieutenant_draws[card]
+	_pending_lieutenant_draws.erase(card)
+	var playback: CardAnimator.Playback = pending.get("playback")
+	if playback:
+		if playback.tween and playback.tween.is_valid():
+			playback.tween.kill()
+	var icon: MeshInstance3D = pending.get("icon")
+	if is_instance_valid(icon):
+		icon.queue_free()
+	_sync_lieutenant_hand_count(pending["zone"])
+	if playback:
+		playback.call_deferred("finish", CardAnimator.Playback.Status.CANCELLED)
 
 func _related_overflow_grids(grid: GridContainer3D) -> Array[GridContainer3D]:
 	var related: Array[GridContainer3D] = []
@@ -637,7 +707,8 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 	return card
 
 func _is_container_zone(zone: GameZone.e) -> bool:
-	return zone == GameZone.e.DECK_PLAYER or \
+	return zone in LIEUTENANT_HAND_ZONES or \
+		zone == GameZone.e.DECK_PLAYER or \
 		zone == GameZone.e.DECK_OPPONENT or \
 		zone == GameZone.e.DECK_AGGRO or \
 		zone == GameZone.e.DECK_CONTROL or \
@@ -653,7 +724,7 @@ func get_target_node_for_zone(zone: GameZone.e) -> Node3D:
 		return zone_container as Node3D
 	return null
 
-func _get_or_create_card_for_zone_move(card_data: CardData) -> Card:
+func _get_or_create_card_for_zone_move(card_data: CardData, origin: GameZone.e = GameZone.e.UNKNOWN) -> Card:
 	var card: Card = get_card_view(card_data) if card_data else null
 	if card and is_instance_valid(card):
 		if card.get_parent() == player_hand:
@@ -671,7 +742,15 @@ func _get_or_create_card_for_zone_move(card_data: CardData) -> Card:
 		card.setData(card_data)
 		_register_card_view(card_data, card)
 		card.name = card_data.cardName + "_temp_" + str(Game.getObjectCountAndIncrement())
+		card.ready.connect(func() -> void: card.getAnimator().gameplay_started.connect(_track_gameplay), CONNECT_ONE_SHOT)
 		add_child(card)
+		if origin in LIEUTENANT_HAND_ZONES:
+			var anchor: Node3D = get_target_node_for_zone(origin)
+			if not anchor:
+				push_error("GameView: missing lieutenant hand anchor")
+				card.queue_free()
+				return null
+			card.global_position = anchor.global_position
 	return card
 
 func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: float = 0.5, local_target_offset: Vector3 = Vector3.INF, turn_face_up: bool = true, make_small_before_move: bool = false) -> void:
@@ -734,6 +813,8 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 	if target_node is CardHand:
 		_refresh_hand_layout(target_node)
 	if not await tween.wait():
+		if target_zone in LIEUTENANT_HAND_ZONES and is_instance_valid(card) and card.get_parent() == target_node:
+			destroy_card_view(card_data)
 		return
 	
 	# If moving to a container zone, destroy the temporary Card 3D object after animation
@@ -748,11 +829,11 @@ func get_zone_container(zone: GameZone.e) -> Node:
 		GameZone.e.HAND_COMMANDER:
 			return commander_hand
 		GameZone.e.HAND_AGGRO:
-			return combat_zones[0].get_lieutenant_hand() if combat_zones.size() > 0 else null
+			return combat_zones[0].get_lieutenant_hand_count() if combat_zones.size() > 0 else null
 		GameZone.e.HAND_CONTROL:
-			return combat_zones[1].get_lieutenant_hand() if combat_zones.size() > 1 else null
+			return combat_zones[1].get_lieutenant_hand_count() if combat_zones.size() > 1 else null
 		GameZone.e.HAND_COMBO:
-			return combat_zones[2].get_lieutenant_hand() if combat_zones.size() > 2 else null
+			return combat_zones[2].get_lieutenant_hand_count() if combat_zones.size() > 2 else null
 		GameZone.e.GRAVEYARD_PLAYER:
 			return graveyard
 		GameZone.e.GRAVEYARD_OPPONENT:
@@ -1176,7 +1257,10 @@ func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone:
 			or card.get_parent() != get_parent() or card.cardData.current_zone != original_zone:
 		return
 	card.getAnimator().cancel_animation()
-	restore_cancelled_card(card, original_parent)
+	if original_zone in LIEUTENANT_HAND_ZONES:
+		destroy_card_view(card.cardData)
+	else:
+		restore_cancelled_card(card, original_parent)
 
 ## Animate card to casting position
 func animate_casting_preparation(card: Card, is_facedown: bool) -> bool:
@@ -1205,6 +1289,14 @@ func show_floating_text(position: Vector3, text: String, color: Color, game_node
 
 func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
 	if headless:
+		return
+	if destination in LIEUTENANT_HAND_ZONES:
+		var lieutenant_deck: Deck = get_zone_container(origin) as Deck
+		if not lieutenant_deck or not get_zone_container(destination):
+			push_error("GameView: invalid lieutenant deck-to-hand presentation zones")
+			_cancel_lieutenant_draw(card_data)
+			return
+		lieutenant_deck.update_size()
 		return
 	var hand: CardHand = get_zone_container(destination) as CardHand
 	var source_deck: Deck = get_zone_container(origin) as Deck
@@ -1482,10 +1574,17 @@ func _present_deck_to_hand_events(records: Array) -> void:
 		var seen: Array[CardData] = []
 		for data: Dictionary in groups[destination]:
 			var card: CardData = data["target"]
+			if destination in LIEUTENANT_HAND_ZONES:
+				var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
+				if pending.is_empty() or pending["revision"] != data.get("zone_revision", -1):
+					continue
 			if card.current_zone == destination and card not in seen:
 				seen.append(card)
 				entries.append(data)
 		if entries.is_empty():
+			continue
+		if destination in LIEUTENANT_HAND_ZONES:
+			animations.append_array(_start_lieutenant_draw_animations(entries, destination))
 			continue
 		var hand: CardHand = get_zone_container(destination) as CardHand
 		if not hand:
@@ -1494,6 +1593,63 @@ func _present_deck_to_hand_events(records: Array) -> void:
 		animations.append_array(_start_draw_animations(entries, hand, destination == GameZone.e.HAND_PLAYER))
 	for animation: CardAnimator.Playback in animations:
 		await animation.wait()
+
+func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: GameZone.e) -> Array[CardAnimator.Playback]:
+	var animations: Array[CardAnimator.Playback] = []
+	var index: int = LIEUTENANT_HAND_ZONES.find(destination)
+	if index < 0 or index >= combat_zones.size():
+		push_error("GameView: invalid lieutenant hand destination")
+		for data: Dictionary in entries:
+			_cancel_lieutenant_draw(data["target"])
+		return animations
+	var zone: CombatZone = combat_zones[index]
+	var anchor: MeshInstance3D = zone.get_lieutenant_hand_count()
+	var material: StandardMaterial3D = anchor.mesh.surface_get_material(0) as StandardMaterial3D if anchor.mesh else null
+	if not material:
+		push_error("GameView: lieutenant hand counter requires a textured material")
+		for data: Dictionary in entries:
+			_cancel_lieutenant_draw(data["target"])
+		return animations
+	for i: int in range(entries.size()):
+		var data: Dictionary = entries[i]
+		var card: CardData = data["target"]
+		var source: Deck = get_zone_container(data["origin_zone"]) as Deck
+		if not source:
+			push_error("GameView: unable to present a lieutenant draw from an invalid deck")
+			_cancel_lieutenant_draw(card)
+			continue
+		var icon := MeshInstance3D.new()
+		icon.mesh = anchor.mesh
+		var fade_material: StandardMaterial3D = material.duplicate() as StandardMaterial3D
+		fade_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		icon.material_override = fade_material
+		zone.add_child(icon)
+		icon.transform = anchor.transform
+		icon.position = zone.to_local(source.cover.global_position + Vector3(0.0, 0.005, 0.0))
+		var playback := CardAnimator.Playback.new()
+		var tween: Tween = create_tween().set_parallel(true)
+		tween.set_speed_scale(CardAnimator.ANIMATION_SPEED)
+		playback.tween = tween
+		var delay: float = minf(i * 0.1, 0.8)
+		tween.tween_property(icon, "position", anchor.position, 0.3).set_delay(delay)
+		tween.tween_property(fade_material, "albedo_color:a", 0.0, 0.3).set_delay(delay)
+		var pending: Dictionary = _pending_lieutenant_draws[card]
+		pending["icon"] = icon
+		pending["playback"] = playback
+		tween.finished.connect(_finish_lieutenant_draw.bind(card, int(pending["revision"]), playback), CONNECT_ONE_SHOT)
+		_track_gameplay(playback)
+		animations.append(playback)
+	return animations
+
+func _finish_lieutenant_draw(card: CardData, revision: int, playback: CardAnimator.Playback) -> void:
+	var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
+	if not pending.is_empty() and pending["revision"] == revision:
+		_pending_lieutenant_draws.erase(card)
+		var icon: MeshInstance3D = pending.get("icon")
+		if is_instance_valid(icon):
+			icon.queue_free()
+		_sync_lieutenant_hand_count(pending["zone"])
+	playback.finish(CardAnimator.Playback.Status.COMPLETED)
 
 func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_player: bool) -> Array[CardAnimator.Playback]:
 	var animations: Array[CardAnimator.Playback] = []

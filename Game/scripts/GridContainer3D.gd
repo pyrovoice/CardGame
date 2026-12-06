@@ -1,3 +1,4 @@
+@tool
 extends Node3D
 class_name GridContainer3D
 
@@ -20,6 +21,8 @@ var overflow_width: float = 0.0
 var overflow_edge_margin: float = 0.0
 
 func _ready() -> void:
+	if Engine.is_editor_hint():
+		return
 	child_entered_tree.connect(_on_child_entered)
 	child_exiting_tree.connect(_on_child_exiting)
 	for child: Node in get_children():

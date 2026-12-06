@@ -3505,8 +3505,217 @@ func test_hand_hover_uses_lower_screen_position() -> bool:
 			return false
 	return true
 
+func test_lieutenant_hand_counts_follow_model_and_return() -> bool:
+	var view: GameView = game.game_view
+	var hands: Array[GameZone.e] = [GameZone.e.HAND_AGGRO, GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO]
+	var cards: Array[CardData] = []
+	var before: Array[int] = []
+	for i: int in range(3):
+		var anchor: MeshInstance3D = view.get_zone_container(hands[i]) as MeshInstance3D
+		if not assert_test_true(anchor == view.combat_zones[i].get_lieutenant_hand_count(), "Each hand must expose its own count anchor"):
+			return false
+		before.append(game.game_data.get_cards_in_zone(hands[i]).size())
+		cards.append(createCardFromName("Goblin", hands[i], false))
+		if not assert_test_true(view.get_card_view(cards[i]) == null and view.combat_zones[i].lieutenant_hand_count_label.text == str(before[i] + 1), "Creation must update the count without creating a hand Card"):
+			return false
+	if not assert_test_true(view.get_zone_container(GameZone.e.HAND_PLAYER) is CardHand and view.get_zone_container(GameZone.e.HAND_COMMANDER) is CardHand, "Player and Commander hands remain CardHands"):
+		return false
+	await game.execute_move_card(cards[1], GameZone.e.LOCATION_2_OPPONENT_CAMP)
+	if not assert_test_true(view.combat_zones[1].lieutenant_hand_count_label.text == str(before[1]) and is_instance_valid(view.get_card_view(cards[1])), "Leaving the hand must decrement its count and create a battlefield view"):
+		return false
+	await game.execute_move_card(cards[1], hands[1])
+	await game.get_tree().process_frame
+	for i: int in range(3):
+		if not assert_test_true(view.combat_zones[i].lieutenant_hand_count_label.text == str(before[i] + 1) and view.get_card_view(cards[i]) == null, "Returning must restore only its count and remove its temporary Card"):
+			return false
+	game.game_data.reset_game()
+	for i: int in range(3):
+		if not assert_test_equal(view.combat_zones[i].lieutenant_hand_count_label.text, str(game.game_data.get_cards_in_zone(hands[i]).size()), "Reset must resync from the actual hand, not clear cards"):
+			return false
+	return true
+
+func _start_lieutenant_draw_for_view_test(amount: int, role: String, result: Array) -> void:
+	result.append(await game.drawCard(amount, false, "TurnStart", null, [], role))
+
+func test_lieutenant_grouped_draw_icons_increment_on_each_arrival() -> bool:
+	var view: GameView = game.game_view
+	var hand: GameZone.e = GameZone.e.HAND_AGGRO
+	var deck: GameZone.e = GameZone.e.DECK_AGGRO
+	game.game_data.get_cards_in_zone(deck).clear()
+	var before: int = game.game_data.get_cards_in_zone(hand).size()
+	var cards: Array[CardData] = []
+	for i: int in range(2):
+		cards.append(createCardFromName("Goblin", deck, false))
+	var results: Array = []
+	_start_lieutenant_draw_for_view_test(2, "aggro", results)
+	if not assert_test_true(view._pending_lieutenant_draws.size() == 2 and results.is_empty(), "Both real draws must remain pending until their icons arrive"):
+		return false
+	var anchor: MeshInstance3D = view.combat_zones[0].get_lieutenant_hand_count()
+	var label: Label3D = view.combat_zones[0].lieutenant_hand_count_label
+	var icons: Array[MeshInstance3D] = []
+	var playbacks: Array[CardAnimator.Playback] = []
+	for card: CardData in cards:
+		var pending: Dictionary = view._pending_lieutenant_draws[card]
+		icons.append(pending.get("icon"))
+		playbacks.append(pending.get("playback"))
+		if not assert_test_true(is_instance_valid(icons.back()) and playbacks.back() != null and view.get_card_view(card) == null, "Draws must use icons rather than persistent Card views"):
+			return false
+		playbacks.back().tween.pause()
+		playbacks.back().tween.set_speed_scale(1.0)
+	var material: StandardMaterial3D = anchor.mesh.surface_get_material(0) as StandardMaterial3D
+	var first_mat: StandardMaterial3D = icons[0].material_override as StandardMaterial3D
+	var second_mat: StandardMaterial3D = icons[1].material_override as StandardMaterial3D
+	if not assert_test_true(icons[0].mesh == anchor.mesh and icons[1].mesh == anchor.mesh and first_mat != material and second_mat != material and first_mat != second_mat and first_mat.albedo_texture == material.albedo_texture and second_mat.albedo_texture == material.albedo_texture and first_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA, "Draw icons must share the counter mesh and texture but use independent transparent materials"):
+		return false
+	var start: Vector3 = icons[0].position
+	playbacks[0].tween.custom_step(0.15)
+	playbacks[1].tween.custom_step(0.15)
+	if not assert_test_true(label.text == str(before) and icons[0].position.distance_to(anchor.position) < start.distance_to(anchor.position) and first_mat.albedo_color.a < second_mat.albedo_color.a and second_mat.albedo_color.a < 1.0, "Icons must slide and fade with a stagger while both counts remain pending"):
+		return false
+	playbacks[0].tween.custom_step(0.16)
+	if not assert_test_true(label.text == str(before + 1) and results.is_empty(), "The first arrival must increment once without waiting for the second"):
+		return false
+	playbacks[1].tween.custom_step(0.26)
+	await game.get_tree().process_frame
+	if not assert_test_true(label.text == str(before + 2) and results.size() == 1 and results[0]["cards"].size() == 2 and view._pending_lieutenant_draws.is_empty(), "Both arrivals must settle the draw and count the real cards"):
+		return false
+	return assert_test_true(not is_instance_valid(icons[0]) and not is_instance_valid(icons[1]), "Finished icons must be freed")
+
+func _present_lieutenant_records_for_test(records: Array, results: Array) -> void:
+	await game.game_view._present_deck_to_hand_events(records)
+	results.append(true)
+
+func test_lieutenant_draw_removal_redraw_revision_and_reset() -> bool:
+	var view: GameView = game.game_view
+	var hand: GameZone.e = GameZone.e.HAND_CONTROL
+	var deck: GameZone.e = GameZone.e.DECK_CONTROL
+	var before: int = game.game_data.get_cards_in_zone(hand).size()
+	var card: CardData = createCardFromName("Goblin", deck, false)
+	game.game_data.move_card(card, hand, -1, -1, true)
+	var old_revision: int = card.zone_revision
+	var old_records: Array = [{"data": {"deck_to_hand": true, "target": card, "origin_zone": deck, "destination_zone": hand, "zone_revision": old_revision}}]
+	var old_done: Array = []
+	_present_lieutenant_records_for_test(old_records, old_done)
+	var old: Dictionary = view._pending_lieutenant_draws[card]
+	var old_icon: MeshInstance3D = old["icon"]
+	var old_playback: CardAnimator.Playback = old["playback"]
+	old_playback.tween.pause()
+	game.game_data.move_card(card, deck)
+	game.game_data.move_card(card, hand, -1, -1, true)
+	var new_revision: int = card.zone_revision
+	var stale_done: Array = []
+	_present_lieutenant_records_for_test(old_records, stale_done)
+	if not assert_test_true(new_revision != old_revision and stale_done == [true] and not view._pending_lieutenant_draws[card].has("icon") and view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "Stale draw records must not create an icon for a later draw of the same card"):
+		return false
+	var new_records: Array = [{"data": {"deck_to_hand": true, "target": card, "origin_zone": deck, "destination_zone": hand, "zone_revision": new_revision}}]
+	var new_done: Array = []
+	_present_lieutenant_records_for_test(new_records, new_done)
+	var new_playback: CardAnimator.Playback = view._pending_lieutenant_draws[card]["playback"]
+	var new_icon: MeshInstance3D = view._pending_lieutenant_draws[card]["icon"]
+	new_playback.tween.pause()
+	game.game_data.reset_game()
+	await game.get_tree().process_frame
+	if not assert_test_true(old_done == [true] and new_done == [true] and old_playback.status == CardAnimator.Playback.Status.CANCELLED and new_playback.status == CardAnimator.Playback.Status.CANCELLED, "Removal and reset must release both draw waiters as cancelled"):
+		return false
+	return assert_test_true(view._pending_lieutenant_draws.is_empty() and not is_instance_valid(old_icon) and not is_instance_valid(new_icon) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before + 1), "Reset must free icons and resync to the actual model")
+
+func _scoped_lieutenant_draw_for_test(_session: InteractionCoordinator.Session, card: CardData, done: Array) -> void:
+	var hand: GameZone.e = GameZone.e.HAND_COMBO
+	var deck: GameZone.e = GameZone.e.DECK_COMBO
+	game.game_data.move_card(card, hand, -1, -1, true)
+	var records: Array = [{"data": {"deck_to_hand": true, "target": card, "origin_zone": deck, "destination_zone": hand, "zone_revision": card.zone_revision}}]
+	await game.game_view._present_deck_to_hand_events(records)
+	done.append(true)
+
+func _run_scoped_lieutenant_draw_for_test(card: CardData, done: Array) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY, _scoped_lieutenant_draw_for_test.bind(card, done))
+
+func test_lieutenant_draw_interaction_cancellation_releases_waiter() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.DECK_COMBO, false)
+	var before: int = game.game_data.get_cards_in_zone(GameZone.e.HAND_COMBO).size()
+	var done: Array = []
+	_run_scoped_lieutenant_draw_for_test(card, done)
+	var pending: Dictionary = game.game_view._pending_lieutenant_draws.get(card, {})
+	if not assert_test_true(pending.has("playback") and done.is_empty(), "A scoped draw must be suspended on its icon"):
+		return false
+	var playback: CardAnimator.Playback = pending["playback"]
+	var icon: MeshInstance3D = pending["icon"]
+	playback.tween.pause()
+	game.interactions.cancel_current()
+	await game.get_tree().process_frame
+	return assert_test_true(done == [true] and playback.status == CardAnimator.Playback.Status.CANCELLED and not is_instance_valid(icon) and game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[2].lieutenant_hand_count_label.text == str(before + 1), "Cancelling the owning interaction must release the waiter, remove the icon and count the model card")
+
+func test_lieutenant_replaced_draw_creates_no_ghost_icon() -> bool:
+	var deck: GameZone.e = GameZone.e.DECK_AGGRO
+	game.game_data.get_cards_in_zone(deck).clear()
+	var before: int = game.game_data.get_cards_in_zone(GameZone.e.HAND_AGGRO).size()
+	var first: CardData = createCardFromName("Goblin", deck, false)
+	var second: CardData = createCardFromName("Goblin", deck, false)
+	var provider: CardData = createCardFromName("Goblin", GameZone.e.GRAVEYARD_PLAYER)
+	var replacement := _FirstDrawReplacement.new(provider, {"EventType": EffectType.Type.DRAW}, {})
+	game.runtime.replacements.register_replacement_effect(replacement)
+	var results: Array = []
+	_start_lieutenant_draw_for_view_test(2, "aggro", results)
+	var pending_count: int = game.game_view._pending_lieutenant_draws.size()
+	var pending_card: CardData = game.game_view._pending_lieutenant_draws.keys()[0] if pending_count == 1 else null
+	var deadline: int = Time.get_ticks_msec() + 5000
+	while results.is_empty() and Time.get_ticks_msec() < deadline:
+		await game.get_tree().process_frame
+	game.runtime.replacements.unregister_replacement_effect(replacement)
+	if not assert_test_true(results.size() == 1 and results[0]["cards"].size() == 1 and pending_count == 1 and pending_card == first and second.current_zone == deck, "A prevented draw must produce neither a card nor an extra icon"):
+		return false
+	return assert_test_true(game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before + 1), "Replacement must not leave a ghost pending count")
+
+func test_lieutenant_cancelled_cast_cleans_temporary_card() -> bool:
+	var card: CardData = createCardFromName("Bolt", GameZone.e.HAND_CONTROL, false)
+	card.lieutenant_role = "control"
+	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("control")
+	lieutenant.gold.setValue(3)
+	var before: int = game.game_data.get_cards_in_zone(lieutenant.hand_zone).size()
+	var results: Array = []
+	_capture_cast_result(card, GameZone.e.LOCATION_2_OPPONENT_CAMP, results)
+	var temporary: Card = game.game_view.get_card_view(card)
+	if not assert_test_true(is_instance_valid(temporary) and game.interactions.is_busy(), "Cast preparation must create a temporary view"):
+		return false
+	game.cancelSelection()
+	await game.get_tree().process_frame
+	return assert_test_true(results == [false] and card.current_zone == lieutenant.hand_zone and not is_instance_valid(temporary) and game.game_view.get_card_view(card) == null and lieutenant.gold.getValue() == 3 and game.game_view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "Cancelled cast must release its caller without spending gold or leaving a hand Card")
+
+func test_lieutenant_hidden_hand_mixed_selection_uses_card_data() -> bool:
+	var hidden: CardData = createCardFromName("Goblin", GameZone.e.HAND_COMBO, false)
+	var battlefield: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var results: Array = []
+	_run_managed_selection(results, SelectionRequest.new().with_pool([hidden, battlefield]).with_count(1))
+	if not await waitForSelectionStart(30):
+		return assert_test_true(false, "Mixed hidden-hand selection must start")
+	var manager: SelectionManager = game.selection_manager
+	var selected_view: Card2D = null
+	for child: Node in manager.container_visualizer.h_box_container.get_children():
+		if child is Card2D and child.cardData == hidden:
+			selected_view = child
+			break
+	if not assert_test_true(manager.using_visualizer and selected_view != null and game.game_view.get_card_view(hidden) == null, "Mixed pools must expose hidden CardData in the visualizer"):
+		game.cancelSelection()
+		return false
+	selected_view.card_clicked.emit(selected_view)
+	await game.get_tree().process_frame
+	return assert_test_equal(results, [[hidden]], "Visualizer must select the actual hidden CardData")
+
+func test_lieutenant_ai_casts_from_count_only_hand() -> bool:
+	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("aggro")
+	var card: CardData = createCardFromName("Goblin", lieutenant.hand_zone, false)
+	card.lieutenant_role = lieutenant.role
+	lieutenant.gold.setValue(3)
+	var before: int = game.game_data.get_cards_in_zone(lieutenant.hand_zone).size()
+	if not assert_test_null(game.game_view.get_card_view(card), "AI hand begins without a Card view"):
+		return false
+	await game.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	if not assert_test_true(card.current_zone == GameZone.e.LOCATION_1_OPPONENT_CAMP or card.current_zone == GameZone.e.COMBAT_OPPONENT_1, "AI must cast its actual model card at its own location"):
+		return false
+	return assert_test_true(is_instance_valid(game.game_view.get_card_view(card)) and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before - 1), "Casting must create the battlefield view and decrement the hand count")
+
 func test_card_popup_respects_hidden_state_and_live_reveal() -> bool:
-	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_AGGRO, false)
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_COMMANDER, false)
 	var card: Card = game.game_view.get_card_view(data)
 	card.setFlip(false)
 	data.text_box = "Haste."
@@ -3532,7 +3741,7 @@ func test_card_popup_respects_hidden_state_and_live_reveal() -> bool:
 func test_card_popup_replacement_cancels_stale_keyword_disclosure() -> bool:
 	var visible: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	visible.text_box = "Haste."
-	var hidden: CardData = createCardFromName("Goblin", GameZone.e.HAND_AGGRO, false)
+	var hidden: CardData = createCardFromName("Goblin", GameZone.e.HAND_COMMANDER, false)
 	var hidden_view: Card = game.game_view.get_card_view(hidden)
 	hidden_view.setFlip(false)
 	var popup: CardPopupManager = game.player_control.card_popup_manager

@@ -4,8 +4,8 @@
 [ext_resource type="PackedScene" uid="uid://c1gh53ivxrt74" path="res://Game/scenes/locationFill.tscn" id="2_rd1rg"]
 [ext_resource type="PackedScene" uid="uid://bjxoru03if1kc" path="res://Game/scenes/ResolveFightButton.tscn" id="3_hh3k5"]
 [ext_resource type="PackedScene" uid="uid://cj3soc5hs2x1t" path="res://Game/scenes/grid_container.tscn" id="4_o7x6d"]
-[ext_resource type="PackedScene" uid="uid://b23h2nqcsg3ha" path="res://Game/scenes/card_hand.tscn" id="5_myh1w"]
 [ext_resource type="PackedScene" uid="uid://dnt4p0i1i5qk1" path="res://Game/scenes/Deck.tscn" id="6_vecsk"]
+[ext_resource type="Texture2D" uid="uid://b83fgso4e737m" path="res://Shared/resources/card-back.png" id="7_card_back"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_ulpi2"]
 size = Vector3(2.0291138, 0.05, 2.2816162)
@@ -17,6 +17,13 @@ albedo_color = Color(0.28485, 0.28485, 0.28485, 1)
 material = SubResource("StandardMaterial3D_vc2ns")
 size = Vector2(2, 2.5)
 orientation = 1
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_hand"]
+albedo_texture = ExtResource("7_card_back")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_hand"]
+material = SubResource("StandardMaterial3D_hand")
+size = Vector2(0.27, 0.315)
 
 [node name="StaticBody3D" type="StaticBody3D" unique_id=1864932794]
 script = ExtResource("1_t5y4t")
@@ -59,8 +66,13 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.8834153, 0, 1.5)
 [node name="OpponentCamp" parent="." unique_id=756227311 instance=ExtResource("4_o7x6d")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.7845894, 0, -1.6)
 
-[node name="LieutenantHand" parent="." unique_id=2060382619 instance=ExtResource("5_myh1w")]
+[node name="LieutenantHandCount" type="MeshInstance3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, -1.4)
+mesh = SubResource("PlaneMesh_hand")
+
+[node name="cardCount" type="Label3D" parent="LieutenantHandCount"]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, 1, 0, -1, -4.371139e-08, 0, 0.0011661649, 0)
+text = "0"
 
 [node name="LieutenantDeck" parent="." unique_id=233889524 instance=ExtResource("6_vecsk")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.63, -0.661669, 0.02, -1.5954756)

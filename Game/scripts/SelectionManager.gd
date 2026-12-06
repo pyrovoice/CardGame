@@ -46,16 +46,23 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 	
 	# Check if all possible cards are in the same container zone
 	var container_zone = _get_container_zone_if_all_same(request.pool)
+	var has_hidden_hand: bool = false
+	for candidate: CardData in request.pool:
+		if candidate.current_zone in GameView.LIEUTENANT_HAND_ZONES:
+			has_hidden_hand = true
+			break
 	
-	if container_zone != null and container_visualizer:
+	if (container_zone != null or has_hidden_hand) and container_visualizer:
 		# Use visualizer for container selection
 		using_visualizer = true
-		print("🗂️ [SELECTION] Using container visualizer for zone: ", GameZone.e.keys()[container_zone])
+		print("🗂️ [SELECTION] Using container visualizer")
 		
 		# Get all cards in the container zone from GameData
 		var game = game_reference as Game
 		if game and game.game_data:
-			var all_cards_in_zone = game.game_data.get_cards_in_zone(container_zone)
+			var all_cards_in_zone: Array[CardData] = request.pool
+			if container_zone != null:
+				all_cards_in_zone = game.game_data.get_cards_in_zone(container_zone)
 			
 			# Setup visualizer with all cards and selectable cards
 			container_visualizer.setContainer(all_cards_in_zone, request.pool)

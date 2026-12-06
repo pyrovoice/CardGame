@@ -33,6 +33,8 @@ var _cards_by_zone: Dictionary = {}  # GameZone.e -> Array[CardData]
 var _combat_columns: Dictionary[CardData, int] = {}
 var _locked_combat_zones: Array[GameZone.e] = []
 signal combat_positions_changed(zone: GameZone.e)
+signal zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool)
+signal game_reset
 
 func lock_combat_positions(index: int) -> void:
 	for player_side: bool in [true, false]:
@@ -215,6 +217,7 @@ func reset_game():
 		lieutenant.reset_since_last_conquest()
 		lieutenant.player_wins = 0
 		lieutenant.lieutenant_wins = 0
+	game_reset.emit()
 
 func reset_combat_resolution_flags():
 	"""Reset all combat resolution flags at start of turn"""
@@ -302,7 +305,7 @@ func get_opponent_owned_cards() -> Array[CardData]:
 	return get_cards_in_play().filter(func(c): return not c.playerOwned)
 
 ## Add a card to a specific zone
-func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1) -> int:
+func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1, deferred_draw: bool = false) -> int:
 	if not card_data:
 		push_error("GameData.add_card_to_zone: card_data is null")
 		return -1
@@ -327,9 +330,11 @@ func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1) ->
 	card_data.current_zone = zone
 	if index >= 0 and index < _cards_by_zone[zone].size():
 		_cards_by_zone[zone].insert(index, card_data)
+		zone_card_changed.emit(zone, card_data, true, deferred_draw)
 		return index
 	else:
 		_cards_by_zone[zone].append(card_data)
+		zone_card_changed.emit(zone, card_data, true, deferred_draw)
 		return _cards_by_zone[zone].size()
 
 ## Remove a card from its current zone
@@ -348,15 +353,16 @@ func remove_card_from_zone(card_data: CardData) -> bool:
 	
 	# Clear card's zone tracking
 	card_data.current_zone = GameZone.e.UNKNOWN
+	zone_card_changed.emit(zone, card_data, false, false)
 	return true
 
 ## Move a card from one zone to another
-func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1) -> int:
+func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1, deferred_draw: bool = false) -> int:
 	if combat_column >= 0 and combat_column not in get_available_combat_columns(card_data, to_zone):
 		push_warning("GameData.move_card: selected combat column is no longer available")
 		return -1
 	if remove_card_from_zone(card_data):
-		var result: int = add_card_to_zone(card_data, to_zone, index)
+		var result: int = add_card_to_zone(card_data, to_zone, index, deferred_draw)
 		if result >= 0 and combat_column >= 0:
 			_combat_columns[card_data] = combat_column
 		return result

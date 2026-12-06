@@ -56,7 +56,7 @@ func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, ind
 			push_warning("Movement combat placement became invalid while choosing")
 			return false
 		combat_column = selected
-	if _game.game_data.move_card(card, destination, index, combat_column) < 0:
+	if _game.game_data.move_card(card, destination, index, combat_column, defer_draw_view) < 0:
 		push_error("apply_card_movement: could not move " + card.cardName)
 		return false
 	if GameZone.is_in_play(origin) and not GameZone.is_in_play(destination):

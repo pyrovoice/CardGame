@@ -28,7 +28,7 @@ func _ready() -> void:
 func _apply_focus() -> void:
 	if not Engine.is_editor_hint() or not _game_view:
 		return
-	_game_view.set_battlefield_focus(_index_for(focused_location))
+	_game_view.set_battlefield_focus(_index_for(focused_location), 0.0)
 
 func _index_for(location: FocusedLocation) -> int:
 	match location:

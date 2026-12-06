@@ -64,6 +64,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1), deck_to_hand, event.parameters.get("AllowedCombatColumns"), event.eventOwner):
 		applied_data = {"origin_zone": origin, "destination_zone": destination, "target": card}
 		if deck_to_hand:
+			applied_data["zone_revision"] = card.zone_revision
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
 				if lieutenant.hand_zone == destination:
 					card.lieutenant_role = lieutenant.role
