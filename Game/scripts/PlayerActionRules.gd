@@ -19,7 +19,8 @@ func can_issue_commands() -> bool:
 
 func can_execute() -> bool:
 	return can_issue_commands() and _runtime.state_based_defer_depth == 0 \
-		and not _runtime.resolution.state_checks_pending and not _runtime.trigger_queue.has_resolvables()
+		and not _runtime.resolution.state_checks_pending and not _runtime.trigger_queue.has_resolvables() \
+		and not _runtime.outcomes.has_pending_captures()
 
 func is_source_available(card: CardData) -> bool:
 	if not is_instance_valid(card) or not card.playerControlled \

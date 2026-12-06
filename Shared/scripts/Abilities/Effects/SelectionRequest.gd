@@ -37,6 +37,7 @@ var context: String = ""                    ## Debug / selection_type label pass
 var source_card: CardData = null     ## Effect source; does not request animation
 var casting_card: CardData = null    ## Card being cast — drives casting animation (may be null)
 var preselected: Array[CardData] = [] ## Pre-selected cards that bypass the UI entirely
+var cancellation_target: InteractionCoordinator.CancellationScope ## Optional resolution-local cancellation propagation
 
 # ── Builder methods ───────────────────────────────────────────────────────────
 

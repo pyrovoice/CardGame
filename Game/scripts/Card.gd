@@ -23,7 +23,17 @@ const SURFACE_SHADER: Shader = preload("res://Assets/shaders/card_surface.gdshad
 # Card size state
 var is_small: bool = false
 var _texture_redraw_pending: bool = false
+var _stats_badge_viewport: SubViewport
+var _stats_badge_surface: StatsBadgeSurface
 var pending_combat_damage: int = 0
+var hand_group_hidden: bool = false
+var hand_presentation_count: int = 0
+var overflow_clip_exempt: bool = false
+var _hand_group_collision_layer: int = 0
+var _hand_group_ray_pickable: bool = true
+var _hand_group_was_visible: bool = true
+var _hand_group_label: Label3D
+var _hand_group_background: MeshInstance3D
 
 var cardData: CardData
 var objectID
@@ -34,6 +44,9 @@ static func getNextID():
 	return objectUUID
 
 func _ready():
+	# Size animations must not change the pick shape of other card instances.
+	if collision_shape_3d.shape:
+		collision_shape_3d.shape = collision_shape_3d.shape.duplicate()
 	if sub_viewport and card_representation:
 		sub_viewport.size = TEXTURE_SIZE
 		sub_viewport.size_2d_override_stretch = true
@@ -45,6 +58,84 @@ func _ready():
 	sub_viewport.size_changed.connect(_update_badge_positions)
 	card_2d.card_art.resized.connect(_update_badge_positions)
 	card_2d.display_changed.connect(_request_texture_redraw)
+	_hand_group_background = MeshInstance3D.new()
+	var background_mesh := CylinderMesh.new()
+	background_mesh.height = 0.002
+	_hand_group_background.mesh = background_mesh
+	var background_material := StandardMaterial3D.new()
+	background_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	background_material.albedo_color = Color.WHITE
+	_hand_group_background.material_override = background_material
+	_hand_group_background.visible = false
+	card_representation.add_child(_hand_group_background)
+	_hand_group_label = Label3D.new()
+	_hand_group_label.rotation.x = -PI / 2.0
+	_hand_group_label.position.y = 0.003
+	_hand_group_label.pixel_size = 0.001
+	_hand_group_label.font_size = 48
+	_hand_group_label.modulate = Color.BLACK
+	_hand_group_label.outline_size = 0
+	_hand_group_label.visible = false
+	_hand_group_background.add_child(_hand_group_label)
+	_prepare_stats_badge_surface()
+	_update_badge_positions()
+
+func _prepare_stats_badge_surface() -> void:
+	_stats_badge_viewport = SubViewport.new()
+	_stats_badge_viewport.name = "StatsBadgeViewport"
+	_stats_badge_viewport.transparent_bg = true
+	_stats_badge_viewport.disable_3d = true
+	_stats_badge_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	add_child(_stats_badge_viewport)
+	_stats_badge_surface = StatsBadgeSurface.new()
+	_stats_badge_surface.badge = stats_badge
+	_stats_badge_surface.labels = [power_value, stats_separator, life_value]
+	_stats_badge_surface.background = stats_badge.get_surface_override_material(0) as StandardMaterial3D
+	var material := ShaderMaterial.new()
+	material.shader = SURFACE_SHADER
+	material.set_shader_parameter("card_texture", _stats_badge_viewport.get_texture())
+	stats_badge.set_surface_override_material(0, material)
+	_stats_badge_viewport.add_child(_stats_badge_surface)
+	_stats_badge_surface.sync()
+
+func ensure_overflow_clipper() -> void:
+	if has_node("CardOverflowClip"):
+		return
+	var overflow_clip_script: Script = load("res://Game/scripts/CardOverflowClip.gd")
+	var overflow_clip: Node = overflow_clip_script.new()
+	overflow_clip.name = "CardOverflowClip"
+	add_child(overflow_clip)
+
+func set_hand_group_count(count: int) -> void:
+	if not is_node_ready():
+		return
+	_hand_group_label.text = "x%d" % count
+	_hand_group_label.visible = count > 1
+	_hand_group_background.visible = count > 1
+	var font: Font = _hand_group_label.font if _hand_group_label.font else ThemeDB.fallback_font
+	var text_size: Vector2 = font.get_string_size(_hand_group_label.text, HORIZONTAL_ALIGNMENT_CENTER, -1, _hand_group_label.font_size) * _hand_group_label.pixel_size
+	var radius: float = text_size.length() / 2.0 + 0.005
+	var background_mesh: CylinderMesh = _hand_group_background.mesh as CylinderMesh
+	background_mesh.top_radius = radius
+	background_mesh.bottom_radius = radius
+	_update_badge_positions()
+
+func set_hand_group_hidden(hidden: bool) -> void:
+	if hand_group_hidden == hidden:
+		return
+	var body: CollisionObject3D = get_node(".") as CollisionObject3D
+	if hidden:
+		_hand_group_collision_layer = body.collision_layer
+		_hand_group_ray_pickable = body.input_ray_pickable
+		_hand_group_was_visible = visible
+		body.collision_layer = 0
+		body.input_ray_pickable = false
+		hide()
+	else:
+		body.collision_layer = _hand_group_collision_layer
+		body.input_ray_pickable = _hand_group_ray_pickable
+		visible = _hand_group_was_visible
+	hand_group_hidden = hidden
 
 func setData(_cardData: CardData) -> void:
 	if !_cardData:
@@ -132,11 +223,15 @@ func _update_badges() -> void:
 	var badge_mesh: PlaneMesh = stats_badge.mesh as PlaneMesh
 	badge_mesh.size.x = maxf(0.32 if in_play else 0.16, text_width + 0.04)
 	_update_badge_positions()
+	_stats_badge_surface.sync()
 
 func _update_badge_positions() -> void:
 	if not is_node_ready():
 		return
 	var card_size: Vector2 = (card_representation.mesh as PlaneMesh).size
+	if _hand_group_background:
+		var radius: float = (_hand_group_background.mesh as CylinderMesh).top_radius
+		_hand_group_background.position = Vector3(card_size.x / 2.0 - radius, 0.02, -card_size.y / 2.0 + radius - 0.1)
 	cost_badge.position = Vector3(-card_size.x / 2.0 + 0.025, 0.02, -card_size.y / 2.0 - 0.035)
 	var badge_size: Vector2 = (stats_badge.mesh as PlaneMesh).size
 	var corner: Vector2 = card_size / 2.0
@@ -241,6 +336,53 @@ func setPositionWithoutMovingRepresentation(newPos: Vector3, isGlobal = false):
 # Get the animator component for direct animation control
 func getAnimator() -> CardAnimator:
 	return animator
+
+func set_collision_shape_size(size: Vector3) -> void:
+	var clipper: Node = get_node_or_null("CardOverflowClip")
+	if clipper:
+		clipper.call("set_base_collision_size", size)
+	var box: BoxShape3D = collision_shape_3d.shape as BoxShape3D
+	if box:
+		box.size = size
+
+func is_overflow_point_visible(world_point: Vector3) -> bool:
+	if hand_group_hidden:
+		return false
+	var container: Node = get_parent()
+	if container and container.has_method("is_overflow_point_visible"):
+		if not bool(container.call("is_overflow_point_visible", world_point)):
+			return false
+		if container.get("overflow_window") and container is Node3D \
+				and is_instance_valid(card_representation) and card_representation.mesh is PlaneMesh:
+			var size: Vector2 = (card_representation.mesh as PlaneMesh).size
+			var hit: Vector3 = card_representation.to_local(world_point)
+			return absf(hit.x) <= size.x / 2.0 and absf(hit.z) <= size.y / 2.0
+	return true
+
+func is_overflow_fully_visible() -> bool:
+	if hand_group_hidden:
+		return false
+	var container: Node = get_parent()
+	if not container or not container.has_method("is_overflow_point_visible") or not container.get("overflow_window"):
+		return true
+	var bounds: AABB = card_representation.mesh.get_aabb()
+	for index: int in range(8):
+		if not bool(container.call("is_overflow_point_visible", card_representation.to_global(bounds.get_endpoint(index)))):
+			return false
+	return true
+
+## Box entry points are above the rendered plane. With a perspective ray they
+## can fall across a clip edge even when the actual surface pixel is visible.
+func get_overflow_ray_hit(ray_origin: Vector3, ray_direction: Vector3) -> Variant:
+	var local_origin: Vector3 = card_representation.to_local(ray_origin)
+	var local_direction: Vector3 = card_representation.global_basis.inverse() * ray_direction
+	if is_zero_approx(local_direction.y):
+		return null
+	var distance: float = -local_origin.y / local_direction.y
+	if distance < 0.0:
+		return null
+	var world_point: Vector3 = ray_origin + ray_direction * distance
+	return world_point if is_overflow_point_visible(world_point) else null
 
 # Get the current animation state
 func getAnimationState() -> CardAnimator.AnimationState:

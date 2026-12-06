@@ -86,15 +86,15 @@ func update_display():
 		toughness_label.hide()
 		stat_separator.hide()
 		power_label.text = str(cardData.durability)
-		power_label.add_theme_color_override("font_color", stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.BLACK))
+		power_label.add_theme_color_override("font_color", stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.WHITE))
 	else:
 		power_background.visible = true
 		toughness_label.show()
 		stat_separator.show()
 		power_label.text = str(cardData.power)
 		toughness_label.text = str(cardData.toughness)
-		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_original_stat("power"), Color.BLACK))
-		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_original_stat("toughness"), Color.BLACK))
+		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE))
+		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_original_stat("toughness"), Color.WHITE))
 	_layout_stat_labels()
 	
 	_update_art()

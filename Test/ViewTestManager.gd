@@ -37,6 +37,1177 @@ func runTests():
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
 
+func _wait_for_hand_groups() -> void:
+	# CardHand connects its card signals and refreshes groups deferred.
+	for index: int in range(3):
+		await test_runner.get_tree().process_frame
+
+func test_hand_group_equivalent_copies_and_hidden_input() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var third: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	await _wait_for_hand_groups()
+	var leader: Card = game.game_view.get_card_view(first)
+	var hidden: Card = game.game_view.get_card_view(second)
+	var other_hidden: Card = game.game_view.get_card_view(third)
+	if not assert_test_true(is_instance_valid(leader) and is_instance_valid(hidden) and is_instance_valid(other_hidden),
+			"Every copy must retain its own card view"):
+		return false
+	if not assert_test_true(leader.visible and not leader.hand_group_hidden, "First copy must represent the group"):
+		return false
+	if not assert_test_true(leader._hand_group_label.visible and leader._hand_group_label.text == "x3",
+			"Representative must display the number of real copies"):
+		return false
+	var background: MeshInstance3D = leader._hand_group_background
+	var circle: CylinderMesh = background.mesh as CylinderMesh
+	var material: StandardMaterial3D = background.material_override as StandardMaterial3D
+	if not assert_test_true(background.visible and circle != null and material != null
+			and is_equal_approx(circle.top_radius, circle.bottom_radius)
+			and material.albedo_color == Color.WHITE and leader._hand_group_label.modulate == Color.BLACK,
+			"Group count must have black text on a white circular background"):
+		return false
+	for card: Card in [hidden, other_hidden]:
+		if not assert_test_true(card.hand_group_hidden and not card.visible and not card._hand_group_label.visible,
+				"Other copies must be hidden without their own count"):
+			return false
+		var body: CollisionObject3D = card.get_node(".") as CollisionObject3D
+		if not assert_test_true(body.collision_layer == 0 and not body.input_ray_pickable,
+				"Hidden copies must not intercept physics picking"):
+			return false
+		if not assert_test_false(game.game_view.is_card_available_for_player_interaction(card),
+				"Hidden copies must not be available for player interaction"):
+			return false
+	var positions: Dictionary[Card, Vector3] = game.game_view.player_hand.get_card_positions()
+	if not assert_test_true(positions.has(leader) and not positions.has(hidden) and not positions.has(other_hidden),
+			"Only the representative should occupy a hand layout slot"):
+		return false
+	var control: PlayerControl = game.player_control
+	control.cardInHandUnderMouse = hidden
+	control._pressed_target = hidden
+	control._pressed_movable_card = hidden
+	control._unhandled_input(InputEventKey.new())
+	return assert_test_true(control.cardInHandUnderMouse == null and control._pressed_target == null
+			and control._pressed_movable_card == null, "Stale hidden hover and press targets must be cleared")
+
+func test_hand_group_unequal_gameplay_state_stays_separate() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	await _wait_for_hand_groups()
+	var first_view: Card = game.game_view.get_card_view(first)
+	var second_view: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(second_view.hand_group_hidden, "Identical copies should initially group"):
+		return false
+	second.receiveDamage(1)
+	await _wait_for_hand_groups()
+	if not assert_test_true(first_view.visible and second_view.visible and not second_view.hand_group_hidden,
+			"Copies with different damage must remain individually visible"):
+		return false
+	if not assert_test_true(not first_view._hand_group_label.visible and not second_view._hand_group_label.visible,
+			"Unequal copies must not show a group count"):
+		return false
+	var positions: Dictionary[Card, Vector3] = game.game_view.player_hand.get_card_positions()
+	return assert_test_true(positions.has(first_view) and positions.has(second_view)
+			and not is_equal_approx(positions[first_view].x, positions[second_view].x),
+			"Unequal copies must have separate hand slots")
+
+func test_hand_group_selection_exposes_copies_and_regroups() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	await _wait_for_hand_groups()
+	var leader: Card = game.game_view.get_card_view(first)
+	var hidden: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(hidden.hand_group_hidden, "Selection test must start with grouped copies"):
+		return false
+	var original_layer: int = hidden._hand_group_collision_layer
+	var original_pickable: bool = hidden._hand_group_ray_pickable
+	var results: Array = []
+	var request: SelectionRequest = SelectionRequest.new().with_pool([first, second]).with_count(1).optional()
+	_run_managed_selection(results, request)
+	if not await waitForSelectionStart(30):
+		return false
+	var exposed: bool = game.game_view.player_hand.grouping_suspended and leader.visible and hidden.visible \
+		and not leader.hand_group_hidden and not hidden.hand_group_hidden \
+		and not leader._hand_group_label.visible
+	var body: CollisionObject3D = hidden.get_node(".") as CollisionObject3D
+	var restored_input: bool = body.collision_layer == original_layer and body.input_ray_pickable == original_pickable
+	var visualizer: bool = game.selection_manager.using_visualizer
+	var shown_copies: Array[CardData] = []
+	var chosen_view: Card2D = null
+	for child: Node in game.selection_manager.container_visualizer.h_box_container.get_children():
+		if child is Card2D and not child.is_queued_for_deletion():
+			var card_2d: Card2D = child as Card2D
+			shown_copies.append(card_2d.cardData)
+			if card_2d.cardData == second:
+				chosen_view = card_2d
+	if chosen_view:
+		chosen_view.card_clicked.emit(chosen_view)
+	game.selection_manager.validate_selection()
+	await _wait_for_hand_groups()
+	if not assert_test_true(exposed and restored_input, "Selection must expose every copy and restore its input settings"):
+		return false
+	if not assert_test_true(visualizer, "Hand selection must expose real copies in the container visualizer"):
+		return false
+	if not assert_test_true(first in shown_copies and second in shown_copies,
+			"Visualizer must show each real copy separately"):
+		return false
+	if not assert_test_equal(results, [[second]], "Selection must return the specifically chosen copy"):
+		return false
+	return assert_test_true(not game.game_view.player_hand.grouping_suspended and leader.visible
+			and hidden.hand_group_hidden and body.collision_layer == 0 and not body.input_ray_pickable
+			and leader._hand_group_label.visible
+			and leader._hand_group_label.text == "x2", "Copies must regroup after selection cleanup")
+
+func test_hand_group_move_one_real_copy() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	await _wait_for_hand_groups()
+	var leader: Card = game.game_view.get_card_view(first)
+	var chosen: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(chosen.hand_group_hidden, "The moved copy must start hidden in a group"):
+		return false
+	var moved: bool = await game.execute_move_card(second, GameZone.e.GRAVEYARD_PLAYER)
+	await _wait_for_hand_groups()
+	if not assert_test_true(moved, "Moving the chosen copy must succeed"):
+		return false
+	if not assert_test_equal(second.current_zone, GameZone.e.GRAVEYARD_PLAYER, "The chosen copy must move to the graveyard"):
+		return false
+	if not assert_test_equal(first.current_zone, GameZone.e.HAND_PLAYER, "The other copy must stay in hand"):
+		return false
+	return assert_test_true(is_instance_valid(leader) and leader.visible and not leader.hand_group_hidden
+			and not leader._hand_group_label.visible and not leader._hand_group_background.visible
+			and leader.get_parent() == game.game_view.player_hand,
+			"The remaining real card must be visible without a count")
+
+func test_hand_group_individual_animation_then_regroup() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	await _wait_for_hand_groups()
+	var leader: Card = game.game_view.get_card_view(first)
+	var animated: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(animated.hand_group_hidden, "Animated copy must start hidden in a group"):
+		return false
+	var playback: CardAnimator.Playback = animated.getAnimator().draw_card(
+			animated.global_position, Vector3(0, 2, 1), animated.global_position)
+	var exposed: bool = animated.visible and not animated.hand_group_hidden and leader.visible \
+		and not leader._hand_group_label.visible
+	var completed: bool = await playback.wait()
+	await _wait_for_hand_groups()
+	if not assert_test_true(exposed, "Individual gameplay animation must reveal the actual hidden copy"):
+		return false
+	if not assert_test_true(completed, "Individual draw animation must complete"):
+		return false
+	return assert_test_true(animated.hand_group_hidden and leader._hand_group_label.visible
+			and leader._hand_group_label.text == "x2", "Animated copy must regroup once settled")
+
+func test_hand_group_draw_copy_animates_before_regrouping() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var drawn: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	await _wait_for_hand_groups()
+	var results: Array = []
+	_start_draw_for_view_test(1, results)
+	var drawn_view: Card = game.game_view.get_card_view(drawn)
+	var animated_separately: bool = is_instance_valid(drawn_view) and drawn_view.visible \
+		and not drawn_view.hand_group_hidden and drawn_view.getAnimator()._current_animation_name == "draw_card"
+	var deadline: int = Time.get_ticks_msec() + 5000
+	while results.is_empty() and Time.get_ticks_msec() < deadline:
+		await test_runner.get_tree().process_frame
+	await _wait_for_hand_groups()
+	if not assert_test_false(results.is_empty(), "Draw must finish within the test deadline"):
+		return false
+	if not assert_test_true(animated_separately, "Drawn copy must be individually visible during its draw"):
+		return false
+	if not assert_test_equal(drawn.current_zone, GameZone.e.HAND_PLAYER, "Drawn copy must reach the player hand"):
+		return false
+	var first_view: Card = game.game_view.get_card_view(first)
+	return assert_test_true(first_view.visible and drawn_view.hand_group_hidden
+			and first_view._hand_group_label.visible and first_view._hand_group_label.text == "x2",
+			"Drawn copy must join the group after its animation")
+
+func _send_overflow_wheel(world_position: Vector3, button_index: int) -> void:
+	var control: PlayerControl = game.player_control
+	var event := InputEventMouseButton.new()
+	event.button_index = button_index
+	event.pressed = true
+	event.position = control.camera.unproject_position(world_position)
+	Input.warp_mouse(event.position)
+	await test_runner.get_tree().process_frame
+	control._unhandled_input(event)
+
+func _overflow_pick_at(world_position: Vector3, target_class: Variant = Card) -> Node3D:
+	await test_runner.get_tree().physics_frame
+	await test_runner.get_tree().physics_frame
+	var screen_position: Vector2 = game.player_control.camera.unproject_position(world_position)
+	return game.player_control.getObjectAtScreenPosition(screen_position, target_class)
+
+func test_precombat_preview_scroll_extent_clip_and_wheel() -> bool:
+	var view: GameView = game.game_view
+	var zone: CombatZone = view.combat_zones[0]
+	var allied_data: CardData = createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	createCardFromName("Goblin", GameZone.combat_zone_for(0, false), false)
+	var preview_data: Array[CardData] = []
+	for index: int in range(4):
+		var data: CardData = createCardFromName("Goblin", GameZone.camp_zone_for(0, false), false)
+		if index == 0:
+			data._keywords.append("Giant")
+		preview_data.append(data)
+	await test_runner.get_tree().create_timer(0.5).timeout
+	view.refresh_overflow_grid(zone.opponent_camp)
+	var window: VisualOverflowWindow = zone.ally_side.overflow_window
+	var allied: Card = view.get_card_view(allied_data)
+	var giant: Card = view.get_card_view(preview_data[0])
+	if not assert_test_true(zone.opponent_side.overflow_window == window
+			and zone.opponent_camp.overflow_window == window
+			and zone.opponent_camp.get_overflow_reference() == zone.opponent_side
+			and window.content_columns == 6 and window.capacity == 3
+			and is_equal_approx(window.get_maximum_offset(), 3.0),
+			"Combat and camp previews including the Giant must determine the shared extent without expanding capacity"):
+		return false
+	for data: CardData in preview_data:
+		if not assert_test_true(data.current_zone == GameZone.camp_zone_for(0, false)
+				and view.get_card_view(data).get_parent() == zone.opponent_camp,
+				"Preview scrolling must retain camp models and parents"):
+			return false
+	view.set_process(false)
+	var allied_start: Vector3 = allied.global_position
+	var giant_start: Vector3 = giant.global_position
+	await _send_overflow_wheel(zone.ally_side.to_global(Vector3(0.0, 0.1, 0.0)), MOUSE_BUTTON_WHEEL_DOWN)
+	if not assert_test_equal(window.offset, 1.0, "Wheel over allied combat must target the shared window"):
+		return false
+	view._advance_overflow_windows(0.03)
+	var forward: float = window.visual_offset
+	var expected_shift: Vector3 = zone.opponent_side.global_basis * Vector3(-forward * zone.opponent_side.spacing, 0, 0)
+	if not assert_test_true(forward > 0.0 and forward < 1.0
+			and (giant.global_position - giant_start).is_equal_approx(expected_shift)
+			and (allied.global_position - allied_start).is_equal_approx(expected_shift),
+			"Allied and opposing preview slots must advance together through a fractional offset"):
+		return false
+	var pick: Node3D = await _overflow_pick_at(giant.card_representation.global_position, Card)
+	if not assert_test_equal(pick, giant, "The visible preview must be physically pickable over the opponent row"):
+		return false
+	await _send_overflow_wheel(giant.card_representation.global_position, MOUSE_BUTTON_WHEEL_UP)
+	if not assert_test_equal(window.offset, 0.0, "Wheel over a preview card must route to the combat window"):
+		return false
+	view._advance_overflow_windows(0.03)
+	var backward: float = window.visual_offset
+	expected_shift = zone.opponent_side.global_basis * Vector3(-backward * zone.opponent_side.spacing, 0, 0)
+	if not assert_test_true(backward > 0.0 and backward < forward
+			and (giant.global_position - giant_start).is_equal_approx(expected_shift)
+			and (allied.global_position - allied_start).is_equal_approx(expected_shift),
+			"Reversed fractional motion must keep both rows aligned without double shifting"):
+		return false
+	var bounds: Vector2 = zone.opponent_side.get_overflow_bounds()
+	var peek: float = (giant.card_representation.mesh as PlaneMesh).size.x / 3.0
+	if not assert_test_true(is_equal_approx(bounds.x, -zone.opponent_side.spacing / 2.0 - peek)
+			and is_equal_approx(bounds.y, zone.opponent_side.get_overflow_width() - zone.opponent_side.spacing / 2.0 + peek),
+			"Preview mask must include exactly one-third card width at both edges"):
+		return false
+	var clipper: CardOverflowClip = giant.get_node("CardOverflowClip") as CardOverflowClip
+	var normal: Vector3 = (zone.opponent_side.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()
+	var minimum: float = zone.opponent_side.to_global(Vector3(bounds.x, 0, 0)).dot(normal)
+	var maximum: float = zone.opponent_side.to_global(Vector3(bounds.y, 0, 0)).dot(normal)
+	for edge: float in [bounds.x, bounds.y]:
+		giant.card_representation.global_position = zone.opponent_side.to_global(Vector3(edge, 0.1, 0))
+		clipper._process(0.0)
+		var surface: ShaderMaterial = giant.card_representation.get_surface_override_material(0) as ShaderMaterial
+		var badge: ShaderMaterial = giant.stats_badge.get_surface_override_material(0) as ShaderMaterial
+		for material: ShaderMaterial in [surface, badge]:
+			if not assert_test_true(material != null and material.get_shader_parameter("overflow_clip_enabled")
+					and material.get_shader_parameter("overflow_normal") == normal
+					and is_equal_approx(material.get_shader_parameter("overflow_min"), minimum)
+					and is_equal_approx(material.get_shader_parameter("overflow_max"), maximum),
+					"Preview surface and badge must use opponent-row clip planes"):
+				return false
+		var direction: float = -1.0 if edge == bounds.x else 1.0
+		var inside: Vector3 = zone.opponent_side.to_global(Vector3(edge - direction * 0.05, 0.1, 0))
+		var outside: Vector3 = zone.opponent_side.to_global(Vector3(edge + direction * 0.05, 0.1, 0))
+		var ray: Vector3 = giant.card_representation.global_basis * Vector3.UP
+		if not assert_test_true(zone.opponent_camp.is_overflow_point_visible(inside)
+				and not zone.opponent_camp.is_overflow_point_visible(outside)
+				and giant.get_overflow_ray_hit(inside + ray, -ray) != null
+				and giant.get_overflow_ray_hit(outside + ray, -ray) == null,
+				"Preview picking must accept the extended margin and reject beyond either edge"):
+			return false
+	giant.card_representation.position = Vector3.ZERO
+	view.scroll_grid_overflow(zone.ally_side, 100)
+	view._advance_overflow_windows(2.0)
+	await game.execute_move_card(preview_data[3], GameZone.e.GRAVEYARD_OPPONENT)
+	view.refresh_overflow_grid(zone.opponent_camp)
+	view._advance_overflow_windows(0.0)
+	return assert_test_true(window.content_columns == 5 and is_equal_approx(window.offset, 2.0)
+			and is_equal_approx(window.visual_offset, 2.0),
+			"Removing the last preview must clamp both target and visual offset to the combined extent")
+
+func test_precombat_preview_restores_independent_camp_window() -> bool:
+	var view: GameView = game.game_view
+	var zone: CombatZone = view.combat_zones[0]
+	var location: CombatLocationData = game.game_data.get_combat_location(0)
+	location.isCombatStarted = true
+	for index: int in range(6):
+		createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+		createCardFromName("Goblin", GameZone.camp_zone_for(0, false), false)
+	await test_runner.get_tree().create_timer(0.5).timeout
+	var camp: GridContainer3D = zone.opponent_camp
+	var saved: VisualOverflowWindow = camp.overflow_window
+	if not assert_test_true(saved != zone.ally_side.overflow_window and view.scroll_grid_overflow(camp, 2),
+			"Started combat must provide an independently scrollable camp"):
+		return false
+	view._advance_grid_overflow(camp, [camp], 2.0)
+	location.isCombatStarted = false
+	await test_runner.get_tree().create_timer(0.4).timeout
+	var combat: VisualOverflowWindow = zone.ally_side.overflow_window
+	if not assert_test_true(camp.overflow_window == combat and camp.overflow_reference == zone.opponent_side
+			and is_equal_approx(saved.offset, 2.0) and is_equal_approx(saved.visual_offset, 2.0)
+			and view.scroll_grid_overflow(zone.ally_side, 1),
+			"Precombat preview must borrow combat window without overwriting saved camp offset"):
+		return false
+	await test_runner.get_tree().create_timer(0.4).timeout
+	location.isCombatStarted = true
+	await test_runner.get_tree().create_timer(0.5).timeout
+	if not assert_test_true(camp.overflow_window == saved and camp.overflow_reference == null
+			and is_equal_approx(saved.offset, 2.0) and is_equal_approx(saved.visual_offset, 2.0)
+			and is_equal_approx(combat.offset, 1.0),
+			"Starting combat must restore the saved independent camp window"):
+		return false
+	for card: Card in camp.get_card_positions():
+		if not assert_test_true(card.position.is_equal_approx(camp.get_card_positions()[card])
+				and card.card_representation.position.is_zero_approx(),
+				"Restored real camp cards must settle at their saved slots without a double shift"):
+			return false
+	location.isCombatStarted = false
+	location.isCombatResolved.value = true
+	await test_runner.get_tree().create_timer(0.2).timeout
+	return assert_test_true(camp.overflow_window == saved and camp.overflow_reference == null
+			and is_equal_approx(saved.offset, 2.0) and is_equal_approx(combat.offset, 1.0),
+			"Resolved combat must also retain independent camp and combat windows")
+
+func test_visual_overflow_wheel_focus_and_independent_windows() -> bool:
+	var view: GameView = game.game_view
+	var zone: CombatZone = view.combat_zones[0]
+	game.game_data.get_combat_location(0).isCombatStarted = true
+	var allied_side: GridContainer3D = zone.ally_side
+	var opposing_side: GridContainer3D = zone.opponent_side
+	var allied_camp: GridContainer3D = zone.ally_camp
+	var opposing_camp: GridContainer3D = zone.opponent_camp
+	for index: int in range(7):
+		createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+		createCardFromName("Goblin", GameZone.combat_zone_for(0, false), false)
+	for index: int in range(4):
+		createCardFromName("Goblin", GameZone.camp_zone_for(0, true), true)
+		createCardFromName("Goblin", GameZone.camp_zone_for(0, false), false)
+	view.refresh_overflow_grid(allied_side)
+	view.refresh_overflow_grid(opposing_side)
+	view.refresh_overflow_grid(allied_camp)
+	view.refresh_overflow_grid(opposing_camp)
+	await test_runner.get_tree().create_timer(0.2).timeout
+
+	if not assert_test_equal(allied_side.overflow_window, opposing_side.overflow_window,
+			"Combat sides must share one scroll window"):
+		return false
+	if not assert_test_true(allied_camp.overflow_window != opposing_camp.overflow_window
+			and allied_camp.overflow_window != allied_side.overflow_window,
+			"Camps and combat sides must use independent scroll windows"):
+		return false
+	if not assert_test_true(is_equal_approx(allied_side.get_overflow_width(), 3.0 * allied_side.spacing),
+			"Wide battlefield view must expose three combat columns"):
+		return false
+	if not assert_test_true(allied_side.overflow_window.content_columns >= 7,
+			"Grid extent must be calculated from actual card formation"):
+		return false
+
+	await _send_overflow_wheel(allied_side.to_global(Vector3(0.0, 0.1, 0.0)), MOUSE_BUTTON_WHEEL_DOWN)
+	if not assert_test_equal(allied_side.overflow_window.offset, 1,
+			"Wheel-down over a combat side must scroll one column"):
+		return false
+	if not assert_test_equal(opposing_side.overflow_window.offset, 1,
+			"Scrolling either combat side must move its shared opponent window"):
+		return false
+	if not assert_test_true(view.scroll_grid_overflow(allied_side, 100),
+			"Scrolling past the end must clamp to the final legal offset"):
+		return false
+	var last_side_offset: float = maxf(0.0, float(allied_side.overflow_window.content_columns)
+			- allied_side.get_overflow_width() / allied_side.spacing)
+	if not assert_test_equal(allied_side.overflow_window.offset, last_side_offset,
+			"Combat overflow offset must clamp to the last complete window"):
+		return false
+	await _send_overflow_wheel(allied_camp.to_global(Vector3(0.0, 0.1, 0.0)), MOUSE_BUTTON_WHEEL_DOWN)
+	if not assert_test_equal(allied_camp.overflow_window.offset, 1,
+			"Wheel-down over a Camp must scroll that Camp"):
+		return false
+	if not assert_test_equal(opposing_camp.overflow_window.offset, 0,
+			"Scrolling one Camp must not move the other Camp"):
+		return false
+	if not assert_test_equal(allied_side.overflow_window.offset, last_side_offset,
+			"Scrolling a Camp must not move the shared combat sides"):
+		return false
+
+	var focus_key := InputEventKey.new()
+	focus_key.pressed = true
+	focus_key.keycode = KEY_1
+	game.player_control._unhandled_input(focus_key)
+	await test_runner.get_tree().create_timer(0.5).timeout
+	for focused_zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [focused_zone.ally_side, focused_zone.opponent_side,
+				focused_zone.ally_camp, focused_zone.opponent_camp]:
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 6.0 * grid.spacing),
+					"Keyboard focus must expand every battlefield window to six columns"):
+				return false
+	var wide_key := InputEventKey.new()
+	wide_key.pressed = true
+	wide_key.keycode = KEY_4
+	game.player_control._unhandled_input(wide_key)
+	await test_runner.get_tree().create_timer(0.5).timeout
+	for overview_zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [overview_zone.ally_side, overview_zone.opponent_side,
+				overview_zone.ally_camp, overview_zone.opponent_camp]:
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 3.0 * grid.spacing),
+					"Returning to overview must restore every three-column window"):
+				return false
+	return true
+
+func _step_focus_for_overflow(view: GameView, delta: float) -> void:
+	# Manual stepping gives exact tween samples without depending on frame rate.
+	if view._focus_tween and view._focus_tween.is_valid():
+		view._focus_tween.pause()
+		view._focus_tween.custom_step(delta)
+	for zone: CombatZone in view.combat_zones:
+		if zone._resize_tween and zone._resize_tween.is_valid():
+			zone._resize_tween.pause()
+			zone._resize_tween.custom_step(delta)
+
+func _assert_progressive_overflow_sample(view: GameView, card: Card, columns: float, stage: String) -> bool:
+	var peek_width: float = (card.card_representation.mesh as PlaneMesh).size.x / 3.0
+	for zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			var bounds: Vector2 = grid.get_overflow_bounds()
+			var expected_width: float = columns * grid.spacing
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), expected_width)
+					and is_equal_approx(bounds.x, -grid.spacing / 2.0 - peek_width)
+					and is_equal_approx(bounds.y, expected_width - grid.spacing / 2.0 + peek_width)
+					and is_equal_approx(grid.overflow_window.get_maximum_offset(),
+						maxf(0.0, float(grid.overflow_window.content_columns) - columns)),
+					"%s must reveal one-third of a card at both edges without changing scroll limits" % stage):
+				return false
+			for edge: float in [-grid.spacing / 2.0, expected_width - grid.spacing / 2.0]:
+				var direction: float = -1.0 if edge < 0.0 else 1.0
+				if not assert_test_true(grid.is_overflow_point_visible(
+						grid.to_global(Vector3(edge + direction * peek_width * 0.9, 0.1, 0.0))),
+						"%s must allow picking inside the added edge reveal" % stage):
+					return false
+				if not assert_test_false(grid.is_overflow_point_visible(
+						grid.to_global(Vector3(edge + direction * peek_width * 1.1, 0.1, 0.0))),
+						"%s must still reject picking beyond the extended mask" % stage):
+					return false
+	var card_grid: GridContainer3D = card.get_parent() as GridContainer3D
+	var card_bounds: Vector2 = card_grid.get_overflow_bounds()
+	# Put the card across the moving edge so both visible and clipped portions
+	# are tested at the same sample, independent of formation animations.
+	card.card_representation.global_position = card_grid.to_global(Vector3(card_bounds.y, 0.1, 0.0))
+	var clipper: CardOverflowClip = card.get_node("CardOverflowClip") as CardOverflowClip
+	if not assert_test_not_null(clipper, "%s requires a card overflow clipper" % stage):
+		return false
+	clipper._process(0.0)
+	var surface: ShaderMaterial = card.card_representation.get_surface_override_material(0) as ShaderMaterial
+	var badge: ShaderMaterial = card.stats_badge.get_surface_override_material(0) as ShaderMaterial
+	if not assert_test_true(surface != null and badge != null, "%s requires both card and badge materials" % stage):
+		return false
+	var normal: Vector3 = (card_grid.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()
+	var minimum: float = card_grid.to_global(Vector3(card_bounds.x, 0.0, 0.0)).dot(normal)
+	var maximum: float = card_grid.to_global(Vector3(card_bounds.y, 0.0, 0.0)).dot(normal)
+	for material: ShaderMaterial in [surface, badge]:
+		if not assert_test_true(material.get_shader_parameter("overflow_clip_enabled")
+				and material.get_shader_parameter("overflow_normal") == normal
+				and is_equal_approx(material.get_shader_parameter("overflow_min"), minimum)
+				and is_equal_approx(material.get_shader_parameter("overflow_max"), maximum),
+				"%s card and integrated badge shaders must use the moving clip planes" % stage):
+			return false
+	var inside: Vector3 = card_grid.to_global(Vector3(card_bounds.y - 0.05, 0.1, 0.0))
+	var outside: Vector3 = card_grid.to_global(Vector3(card_bounds.y + 0.05, 0.1, 0.0))
+	var ray_delta: Vector3 = card.card_representation.global_basis * Vector3.UP
+	if not assert_test_true(card_grid.is_overflow_point_visible(inside)
+			and not card_grid.is_overflow_point_visible(outside)
+			and card.is_overflow_point_visible(inside) and not card.is_overflow_point_visible(outside)
+			and card.get_overflow_ray_hit(inside + ray_delta, -ray_delta) != null
+			and card.get_overflow_ray_hit(outside + ray_delta, -ray_delta) == null,
+			"%s geometry and card ray hits must agree with the moving edge" % stage):
+		return false
+	return true
+
+func test_focus_overflow_halfway_tracks_resize_and_clip_planes() -> bool:
+	var view: GameView = game.game_view
+	var grid: GridContainer3D = view.combat_zones[0].ally_side
+	var data: CardData = null
+	for index: int in range(8):
+		data = createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	view.refresh_overflow_grid(grid)
+	await test_runner.get_tree().create_timer(0.3).timeout
+	var card: Card = view.get_card_view(data)
+	if not assert_test_not_null(card, "Overflow sample must have a card view"):
+		return false
+	card.ensure_overflow_clipper()
+	view.set_battlefield_focus(0, 1.0)
+	_step_focus_for_overflow(view, 0.5)
+	var zone: CombatZone = view.combat_zones[0]
+	var floor: QuadMesh = zone.floor_mesh.mesh as QuadMesh
+	var floor_progress: float = (floor.size.x - zone.get_compact_width()) \
+			/ (zone._base_mesh_size.x - zone.get_compact_width())
+	if not assert_test_true(is_equal_approx(floor_progress, 0.5),
+			"Expansion sample must be halfway through the floor resize"):
+		return false
+	if not _assert_progressive_overflow_sample(view, card, 3.0 + 3.0 * floor_progress, "Halfway expansion"):
+		return false
+	_step_focus_for_overflow(view, 0.5)
+	view.set_battlefield_focus(-1, 1.0)
+	_step_focus_for_overflow(view, 0.5)
+	floor_progress = (zone._base_mesh_size.x - floor.size.x) \
+			/ (zone._base_mesh_size.x - zone.get_compact_width())
+	if not assert_test_true(is_equal_approx(floor_progress, 0.5),
+			"Shrink sample must be halfway through the floor resize"):
+		return false
+	return _assert_progressive_overflow_sample(view, card, 6.0 - 3.0 * floor_progress, "Halfway shrink")
+
+func _assert_focus_hand_unchanged(hand: CardHand, bounds: Vector2, positions: Dictionary[Card, Vector3], stage: String) -> bool:
+	if not assert_test_true(hand.overflow_window.capacity == 7 and hand.overflow_window.offset == 1
+			and is_equal_approx(hand.overflow_window.visual_offset, 1.0)
+			and hand.get_overflow_bounds().is_equal_approx(bounds)
+			and hand.get_card_positions() == positions,
+			"%s must not alter the scrolled hand window or layout" % stage):
+		return false
+	for card: Card in positions:
+		if not assert_test_true(card.position.is_equal_approx(positions[card]),
+				"%s must keep hand cards at their independent scrolled positions" % stage):
+			return false
+	return true
+
+func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
+	var view: GameView = game.game_view
+	var zone: CombatZone = view.combat_zones[0]
+	game.game_data.get_combat_location(0).isCombatStarted = true
+	var allied: Array[Card] = []
+	var opposing: Array[Card] = []
+	for index: int in range(8):
+		allied.append(view.get_card_view(createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)))
+		opposing.append(view.get_card_view(createCardFromName("Goblin", GameZone.combat_zone_for(0, false), false)))
+	for index: int in range(7):
+		createCardFromName("Goblin", GameZone.camp_zone_for(0, true), true)
+		createCardFromName("Goblin", GameZone.camp_zone_for(0, false), false)
+	for index: int in range(9):
+		createTestCard("Focus hand %d" % index)
+	await _wait_for_hand_groups()
+	await test_runner.get_tree().create_timer(0.5).timeout
+	var hand: CardHand = view.player_hand
+	var window: VisualOverflowWindow = zone.ally_side.overflow_window
+	if not assert_test_true(window == zone.opponent_side.overflow_window
+			and view.scroll_grid_overflow(zone.opponent_side, 100)
+			and view.scroll_grid_overflow(zone.ally_camp, 2)
+			and view.scroll_grid_overflow(zone.opponent_camp, 1)
+			and hand.scroll_overflow(1), "Each window must start independently scrolled"):
+		return false
+	view._advance_grid_overflow(zone.ally_side, [zone.ally_side, zone.opponent_side], 2.0)
+	view._advance_grid_overflow(zone.ally_camp, [zone.ally_camp], 2.0)
+	view._advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], 2.0)
+	view.snap_hand_overflow(hand)
+	var hand_bounds: Vector2 = hand.get_overflow_bounds()
+	var hand_positions: Dictionary[Card, Vector3] = hand.get_card_positions()
+	if not assert_test_true(is_equal_approx(window.offset, 5.0) and is_equal_approx(window.visual_offset, 5.0),
+			"Shared combat must begin at its settled overview end"):
+		return false
+	view.set_battlefield_focus(0, 1.0)
+	_step_focus_for_overflow(view, 0.5)
+	if not assert_test_true(is_equal_approx(window.offset, 3.5)
+			and is_equal_approx(window.visual_offset, 3.5)
+			and is_equal_approx(zone.ally_camp.overflow_window.offset, 2.0)
+			and is_equal_approx(zone.opponent_camp.overflow_window.offset, 1.0),
+			"Expansion must clamp the shared scrolled end fractionally without coupling camps"):
+		return false
+	if not _assert_focus_hand_unchanged(hand, hand_bounds, hand_positions, "Halfway expansion"):
+		return false
+	view.set_battlefield_focus(-1, 1.0)
+	_step_focus_for_overflow(view, 0.5)
+	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 3.75 * zone.ally_side.spacing)
+			and is_equal_approx(window.offset, 3.5) and is_equal_approx(window.visual_offset, 3.5)
+			and is_equal_approx(window.get_maximum_offset(), 4.25),
+			"Reversing expansion must resize from the current width without restoring a discarded offset"):
+		return false
+	if not _assert_focus_hand_unchanged(hand, hand_bounds, hand_positions, "Interrupted shrink"):
+		return false
+	view.set_battlefield_focus(2, 1.0)
+	_step_focus_for_overflow(view, 0.5)
+	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 4.875 * zone.ally_side.spacing)
+			and is_equal_approx(window.offset, 3.125) and is_equal_approx(window.visual_offset, 3.125),
+			"Reversing shrink must continue from its sampled width and reclamp both offsets"):
+		return false
+	if not _assert_focus_hand_unchanged(hand, hand_bounds, hand_positions, "Reversed expansion"):
+		return false
+	_step_focus_for_overflow(view, 0.5)
+	if not assert_test_true(is_equal_approx(window.offset, 2.0) and is_equal_approx(window.visual_offset, 2.0)
+			and is_equal_approx(zone.ally_camp.overflow_window.offset, 1.0)
+			and is_equal_approx(zone.opponent_camp.overflow_window.offset, 1.0),
+			"Completed expansion must clamp each window to its own final extent"):
+		return false
+	for focused_zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [focused_zone.ally_side, focused_zone.opponent_side,
+				focused_zone.ally_camp, focused_zone.opponent_camp]:
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 6.0 * grid.spacing),
+					"Interrupted expansion must settle every grid at its full width"):
+				return false
+	view.set_battlefield_focus(-1, 1.0)
+	_step_focus_for_overflow(view, 1.0)
+	await test_runner.get_tree().create_timer(0.5).timeout
+	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 3.0 * zone.ally_side.spacing)
+			and is_equal_approx(window.offset, 2.0) and is_equal_approx(window.visual_offset, 2.0)
+			and zone.opponent_side.overflow_window == window
+			and is_equal_approx(zone.ally_camp.overflow_window.offset, 1.0)
+			and is_equal_approx(zone.opponent_camp.overflow_window.offset, 1.0),
+			"Completed shrink must retain coherent shared and independent window offsets"):
+		return false
+	for overview_zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [overview_zone.ally_side, overview_zone.opponent_side,
+				overview_zone.ally_camp, overview_zone.opponent_camp]:
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 3.0 * grid.spacing),
+					"Completed shrink must restore every compact grid width"):
+				return false
+	for index: int in range(allied.size()):
+		if not assert_test_true(allied[index].position.is_equal_approx(zone.ally_side.get_card_positions()[allied[index]])
+				and opposing[index].position.is_equal_approx(zone.opponent_side.get_card_positions()[opposing[index]])
+				and allied[index].card_representation.position.is_zero_approx()
+				and opposing[index].card_representation.position.is_zero_approx(),
+				"Both previously scrolled combat rows must settle at current window slots"):
+			return false
+	return _assert_focus_hand_unchanged(hand, hand_bounds, hand_positions, "Completed shrink")
+
+func test_visual_overflow_giant_clipping_and_collision_isolation() -> bool:
+	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_side
+	for index: int in range(2):
+		createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	var giant_data: CardData = createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	giant_data._keywords.append("Giant")
+	for index: int in range(3):
+		createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	game.game_view.refresh_overflow_grid(grid)
+	await test_runner.get_tree().create_timer(0.2).timeout
+	var giant: Card = game.game_view.get_card_view(giant_data)
+	if not assert_test_not_null(giant, "Giant must have a battlefield view"):
+		return false
+	if not assert_test_equal(giant_data.get_combat_size(), 2,
+			"Giant must occupy two logical combat columns"):
+		return false
+	if not assert_test_true(grid.get_required_columns() >= 7,
+			"Grid extent must account for both Giant columns"):
+		return false
+
+	var bounds: Vector2 = grid.get_overflow_bounds()
+	var visible_piece: Vector3 = giant.card_representation.to_global(Vector3(-0.2, 0.0, 0.0))
+	var clipped_piece: Vector3 = giant.card_representation.to_global(Vector3(0.2, 0.0, 0.0))
+	if not assert_test_true(giant.is_overflow_point_visible(visible_piece),
+			"The visible portion of a partially clipped Giant must remain pickable"):
+		return false
+	if not assert_test_false(giant.is_overflow_point_visible(clipped_piece),
+			"The portion of a Giant beyond the window edge must not be pickable"):
+		return false
+	if not assert_test_false(grid.is_overflow_point_visible(
+			grid.to_global(Vector3(bounds.y + 0.05, 0.1, 0.0))),
+			"Geometry beyond the visual window must be rejected by the container hit test"):
+		return false
+
+	var clipper: CardOverflowClip = giant.get_node("CardOverflowClip") as CardOverflowClip
+	var other: Card = game.game_view.get_card_view(
+			game.game_data.get_cards_in_zone(GameZone.combat_zone_for(0, true))[0])
+	var other_clipper: CardOverflowClip = other.get_node("CardOverflowClip") as CardOverflowClip
+	clipper._process(0.016)
+	other_clipper._process(0.016)
+	var surface: ShaderMaterial = giant.card_representation.get_surface_override_material(0) as ShaderMaterial
+	var normal: Vector3 = (grid.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()
+	var clip_min: float = surface.get_shader_parameter("overflow_min")
+	var clip_max: float = surface.get_shader_parameter("overflow_max")
+	if not assert_test_true(surface.get_shader_parameter("overflow_clip_enabled")
+			and clip_max > clip_min
+			and is_equal_approx(clip_min, grid.to_global(Vector3(bounds.x, 0.0, 0.0)).dot(normal))
+			and is_equal_approx(clip_max, grid.to_global(Vector3(bounds.y, 0.0, 0.0)).dot(normal)),
+			"Card surface shader bounds must match the actual transformed overflow window"):
+		return false
+
+	var label := Label3D.new()
+	label.text = "CLIP"
+	label.font_size = 64
+	label.pixel_size = 0.002
+	label.position = Vector3(0.0, 0.1, 0.0)
+	giant.card_representation.add_child(label)
+	clipper._process(0.016)
+	var label_state: Dictionary = clipper._label_state.get(label.get_instance_id(), {})
+	if not assert_test_true(label.layers == 0 and label_state.has("quad")
+			and label_state.has("viewport") and label_state.has("control")
+			and (label_state["quad"] as MeshInstance3D).visible,
+			"An edge-crossing Label3D must be hidden and rendered through its clipped proxy"):
+		return false
+	var proxy_material: ShaderMaterial = (label_state["quad"] as MeshInstance3D).material_override as ShaderMaterial
+	if not assert_test_true(proxy_material.get_shader_parameter("overflow_clip_enabled")
+			and is_equal_approx(proxy_material.get_shader_parameter("overflow_min"), clip_min)
+			and is_equal_approx(proxy_material.get_shader_parameter("overflow_max"), clip_max),
+			"Label proxy must use the same clipping bounds as card geometry"):
+		return false
+	var visible_pick: Node3D = await _overflow_pick_at(visible_piece, Card)
+	if not assert_test_equal(visible_pick, giant,
+			"Physics hit-testing must still pick the visible portion of a partially clipped card"):
+		return false
+	var backing := StaticBody3D.new()
+	backing.collision_layer = 1
+	backing.collision_mask = 0
+	var backing_shape := CollisionShape3D.new()
+	var backing_box := BoxShape3D.new()
+	backing_box.size = Vector3(2.0, 0.002, 2.0)
+	backing_shape.shape = backing_box
+	backing.add_child(backing_shape)
+	game.game_view.add_child(backing)
+	var camera: Camera3D = game.player_control.camera
+	var ray_direction: Vector3 = camera.project_ray_normal(camera.unproject_position(clipped_piece))
+	backing.global_position = clipped_piece + ray_direction * 0.02
+	backing.global_basis = grid.global_basis
+	var clipped_pick: Node3D = await _overflow_pick_at(clipped_piece, Card)
+	var ray_origin: Vector3 = camera.project_ray_origin(camera.unproject_position(clipped_piece))
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+			ray_origin, ray_origin + ray_direction * 1000.0, 1)
+	query.collide_with_areas = true
+	var raw_hit: Dictionary = camera.get_world_3d().direct_space_state.intersect_ray(query)
+	if not assert_test_equal(raw_hit.get("collider"), giant,
+			"The clipped Giant must be the first raw physics hit"):
+		return false
+	var behind_pick: Node3D = await _overflow_pick_at(clipped_piece, Node3D)
+	if not assert_test_null(clipped_pick,
+			"Physics hit-testing must reject the Giant's clipped portion"):
+		return false
+	if not assert_test_equal(behind_pick, backing,
+			"Rejecting a clipped card hit must continue the ray to objects behind it (got %s)" % behind_pick):
+		return false
+
+	var giant_shape: BoxShape3D = giant.collision_shape_3d.shape as BoxShape3D
+	var other_shape: BoxShape3D = other.collision_shape_3d.shape as BoxShape3D
+	if not assert_test_true(giant_shape != other_shape,
+			"Each card view must own a distinct collision-shape resource"):
+		return false
+	var other_size: Vector3 = other_shape.size
+	var restored_base: BoxShape3D = clipper._base_collision_shape as BoxShape3D
+	var other_base_shape: BoxShape3D = other_clipper._base_collision_shape as BoxShape3D
+	var other_base_size: Vector3 = other_base_shape.size
+	var changed_base_size := Vector3(0.8, 0.03, 0.92)
+	clipper.set_base_collision_size(changed_base_size)
+	if not assert_test_equal(other_shape.size, other_size,
+			"Changing one overflow card's saved pick shape must not resize another card"):
+		return false
+	grid.overflow_window = null
+	clipper._process(0.016)
+	other_clipper._process(0.016)
+	return assert_test_true(giant.collision_shape_3d.shape == restored_base
+			and (giant.collision_shape_3d.shape as BoxShape3D).size == changed_base_size
+			and other.collision_shape_3d.shape == other_base_shape and other_base_shape.size == other_base_size,
+			"Leaving overflow must restore only this card's saved pick shape")
+
+func test_visual_overflow_integrated_badge_continuous_lifetime_and_clipping() -> bool:
+	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_side
+	var data: CardData = createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	data._keywords.append("Giant")
+	game.game_view.refresh_overflow_grid(grid)
+	await test_runner.get_tree().create_timer(0.2).timeout
+	var card: Card = game.game_view.get_card_view(data)
+	card.ensure_overflow_clipper()
+	var clipper: CardOverflowClip = card.get_node("CardOverflowClip") as CardOverflowClip
+	grid.rotation.y += 0.23
+	grid.scale = Vector3(1.3, 1.0, 0.8)
+	card.card_representation.scale = Vector3(1.8, 1.0, 1.5)
+	var bounds: Vector2 = grid.get_overflow_bounds()
+	card.card_representation.global_position = grid.to_global(Vector3((bounds.x + bounds.y) / 2.0, 0.1, 0.0))
+	clipper._process(0.016)
+	var labels: Array[Label3D] = [card.power_value, card.stats_separator, card.life_value]
+	var viewport: SubViewport = card._stats_badge_viewport
+	var canvas: StatsBadgeSurface = card._stats_badge_surface
+	var material: ShaderMaterial = card.stats_badge.get_surface_override_material(0) as ShaderMaterial
+	var texture: Texture2D = material.get_shader_parameter("card_texture")
+	var signature: Array = canvas._signature.duplicate(true)
+	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if not assert_test_true(viewport != null and canvas != null
+			and texture == viewport.get_texture() and material.shader == Card.SURFACE_SHADER,
+			"Badge must be prepared as one cached textured surface before edge movement"):
+		return false
+	card.stats_badge.show()
+	var surface: ShaderMaterial = card.card_representation.get_surface_override_material(0) as ShaderMaterial
+	var normal: Vector3 = (grid.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()
+	var minimum: float = grid.to_global(Vector3(bounds.x, 0.0, 0.0)).dot(normal)
+	var maximum: float = grid.to_global(Vector3(bounds.y, 0.0, 0.0)).dot(normal)
+	for side: int in [-1, 1]:
+		var edge: float = bounds.x if side == -1 else bounds.y
+		# Sweep the badge itself through both edges, including tiny overlap.
+		var badge_bounds: AABB = card.stats_badge.mesh.get_aabb()
+		var badge_min: float = INF
+		var badge_max: float = -INF
+		for index: int in range(8):
+			var endpoint: float = grid.to_local(card.stats_badge.to_global(
+				badge_bounds.get_endpoint(index))).x
+			badge_min = minf(badge_min, endpoint)
+			badge_max = maxf(badge_max, endpoint)
+		var badge_half_width: float = (badge_max - badge_min) / 2.0
+		for offset: float in [badge_half_width + 0.02, badge_half_width - 0.001,
+				0.0, -badge_half_width - 0.02, badge_half_width + 0.02]:
+			var center: float = grid.to_local(card.stats_badge.global_position).x
+			card.card_representation.global_position += grid.global_basis * Vector3(
+				edge + float(side) * offset - center, 0.0, 0.0)
+			clipper._process(0.016)
+			canvas.sync()
+			if not assert_test_true(card._stats_badge_viewport == viewport
+					and card._stats_badge_surface == canvas
+					and card.stats_badge.get_surface_override_material(0) == material
+					and material.get_shader_parameter("card_texture") == texture
+					and canvas._signature == signature
+					and viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED
+					and not clipper._mesh_state.has(card.stats_badge),
+					"Edge crossing must not create, replace or dirty the integrated badge"):
+				return false
+			for label: Label3D in labels:
+				if not assert_test_true(label.layers == 0
+						and not clipper._label_state.has(label.get_instance_id()),
+						"Native stats must never draw or acquire per-edge proxies"):
+					return false
+			if not assert_test_true(material.get_shader_parameter("overflow_clip_enabled")
+					and material.get_shader_parameter("overflow_normal") == normal
+					and is_equal_approx(material.get_shader_parameter("overflow_min"), minimum)
+					and is_equal_approx(material.get_shader_parameter("overflow_max"), maximum)
+					and surface.get_shader_parameter("overflow_clip_enabled"),
+					"Integrated badge must continuously use the transformed card clip planes"):
+				return false
+	card.stats_badge.hide()
+	card.overflow_clip_exempt = true
+	clipper._process(0.016)
+	if not assert_test_true(not material.get_shader_parameter("overflow_clip_enabled")
+			and not card.stats_badge.visible and card.power_value.layers == 0,
+			"Exemption must disable clipping without revealing hidden badges or native stats"):
+		return false
+	card.overflow_clip_exempt = false
+	card.stats_badge.show()
+	var animator: CardAnimator = card.getAnimator()
+	var saved_state: CardAnimator.AnimationState = animator.current_state
+	animator.current_state = CardAnimator.AnimationState.PLAYER_CONTROLLED
+	clipper._process(0.016)
+	if not assert_test_true(not material.get_shader_parameter("overflow_clip_enabled")
+			and card.stats_badge.get_surface_override_material(0) == material,
+			"Detached presentation must keep the same badge while disabling clipping"):
+		animator.current_state = saved_state
+		return false
+	var selection_clipped: bool = await game.interactions.run(InteractionCoordinator.Kind.SELECTION,
+		func(_session: InteractionCoordinator.Session) -> bool:
+			clipper._process(0.016)
+			return material.get_shader_parameter("overflow_clip_enabled"), data)
+	animator.current_state = saved_state
+	if not assert_test_true(selection_clipped and card.power_value.layers == 0,
+			"Selection must clip detached badges without restoring native text"):
+		return false
+	grid.overflow_window = null
+	clipper._process(0.016)
+	return assert_test_true(card._stats_badge_viewport == viewport
+			and card.stats_badge.get_surface_override_material(0) == material
+			and not material.get_shader_parameter("overflow_clip_enabled"),
+			"Leaving overflow must retain exactly the same prepared badge surface")
+
+func test_integrated_badge_content_style_updates_and_cleanup() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.camp_zone_for(0, true))
+	await test_runner.get_tree().create_timer(0.2).timeout
+	var card: Card = game.game_view.get_card_view(data)
+	var viewport: SubViewport = card._stats_badge_viewport
+	var canvas: StatsBadgeSurface = card._stats_badge_surface
+	var material: ShaderMaterial = card.stats_badge.get_surface_override_material(0) as ShaderMaterial
+	var texture: Texture2D = material.get_shader_parameter("card_texture")
+	data.power = 123
+	card.pending_combat_damage = 1
+	card.updateDisplay()
+	if not assert_test_true(canvas._draw_labels[0]["text"] == "123"
+			and canvas._draw_labels[2]["text"] == card.life_value.text
+			and canvas._draw_labels[0]["color"] == card.power_value.modulate
+			and canvas._draw_labels[0]["position"] == Vector2(card.power_value.position.x, card.power_value.position.z)
+			and viewport.size.x == ceili((card.stats_badge.mesh as PlaneMesh).size.x * StatsBadgeSurface.PIXELS_PER_UNIT)
+			and material.get_shader_parameter("card_texture") == texture
+			and viewport.render_target_update_mode == SubViewport.UPDATE_ONCE,
+			"Stat updates must redraw all content and stat colors together"):
+		return false
+	card.power_value.font_size += 4
+	card.life_value.modulate = Color.GREEN
+	card.stats_separator.visible = false
+	# The scene's original background material may be shared by other cards.
+	canvas.background = canvas.background.duplicate() as StandardMaterial3D
+	canvas.background.albedo_color = Color(0.3, 0.1, 0.1)
+	canvas.sync()
+	if not assert_test_true(canvas._draw_labels[0]["font_size"] == card.power_value.font_size
+			and canvas._draw_labels[0]["pixel_size"] == card.power_value.pixel_size
+			and canvas._draw_labels[0]["outline_size"] == card.power_value.outline_size
+			and canvas._draw_labels[2]["color"] == Color.GREEN
+			and not canvas._draw_labels[1]["visible"]
+			and canvas._background_color == canvas.background.albedo_color,
+			"Style and reference visibility changes must update the same cached canvas"):
+		return false
+	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	canvas.sync()
+	if not assert_test_equal(viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+			"Unchanged badges must not request another viewport render"):
+		return false
+	data.is_facedown = true
+	card.updateDisplay()
+	if not assert_test_true(not card.stats_badge.visible
+			and card.power_value.layers == 0
+			and card.stats_badge.get_surface_override_material(0) == material,
+			"Face-down updates must hide the complete surface without replacing it"):
+		return false
+	# A standalone card verifies ownership without disrupting the game's view map.
+	var scene: PackedScene = load("res://Game/scenes/Card.tscn")
+	var disposable: Card = scene.instantiate() as Card
+	game.game_view.add_child(disposable)
+	if not assert_test_true(disposable._stats_badge_viewport != null
+			and not disposable.has_node("CardOverflowClip")
+			and disposable.power_value.layers == 0
+			and disposable._stats_badge_viewport.render_target_update_mode == SubViewport.UPDATE_ONCE,
+			"A badge must be prepared during card readiness, before entering overflow"):
+		disposable.queue_free()
+		return false
+	var owned_viewport: WeakRef = weakref(disposable._stats_badge_viewport)
+	var owned_canvas: WeakRef = weakref(disposable._stats_badge_surface)
+	disposable.queue_free()
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	return assert_test_true(owned_viewport.get_ref() == null and owned_canvas.get_ref() == null,
+			"Freeing a card must free its persistent badge viewport and canvas")
+
+func test_visual_overflow_hand_groups_effect_scroll_and_selection() -> bool:
+	var hand: CardHand = game.game_view.player_hand
+	var cards: Array[CardData] = []
+	for index: int in range(11):
+		cards.append(createTestCard("Overflow %02d" % index))
+	var duplicate: CardData = createTestCard("Overflow 00")
+	await _wait_for_hand_groups()
+	await test_runner.get_tree().create_timer(0.2).timeout
+	var group_leader: Card = game.game_view.get_card_view(cards[0])
+	var offscreen: Card = game.game_view.get_card_view(cards[10])
+	var positions: Dictionary[Card, Vector3] = hand.get_card_positions()
+	if not assert_test_true(hand.overflow_window != null and hand.overflow_window.capacity == 7,
+			"Player hand must show seven columns at a time"):
+		return false
+	if not assert_test_equal(positions.size(), 11,
+			"Overflow must retain each unique hand group while equivalent copies remain grouped"):
+		return false
+	var visible_group_count: int = 0
+	for data: CardData in cards:
+		var representative: Card = game.game_view.get_card_view(data)
+		if hand.is_overflow_point_visible(representative.global_position):
+			visible_group_count += 1
+	if not assert_test_equal(visible_group_count, 7,
+			"Exactly seven hand-group representatives must have visible centers in the initial window"):
+		return false
+	if not assert_test_true(group_leader._hand_group_label.visible
+			and group_leader._hand_group_label.text == "x2",
+			"Hand grouping must coexist with overflow and retain the actual copy count"):
+		return false
+	if not assert_test_false(offscreen.is_overflow_point_visible(offscreen.global_position),
+			"A fully offscreen hand card must not pass the window geometry hit test"):
+		return false
+	var offscreen_pick: Node3D = await _overflow_pick_at(offscreen.global_position, Card)
+	if not assert_test_null(offscreen_pick,
+			"Physics picking for hover/click must not return a fully offscreen hand card"):
+		return false
+
+	await _send_overflow_wheel(hand.to_global(Vector3.ZERO), MOUSE_BUTTON_WHEEL_DOWN)
+	if not assert_test_equal(hand.overflow_window.offset, 1,
+			"Wheel-down over the hand must advance its independent window"):
+		return false
+	if not assert_test_equal(game.game_view.combat_zones[0].ally_side.overflow_window.offset, 0,
+			"Hand scrolling must not move battlefield overflow"):
+		return false
+	hand.overflow_window.set_offset(0)
+	game.game_view.snap_hand_overflow(hand)
+
+	var presentation: GameScenePresentation = game.presentation as GameScenePresentation
+	presentation._effect_scroll_stack.append(false)
+	var first_effect_scroll: bool = presentation._maybe_scroll_to_movement(cards[8])
+	var second_effect_scroll: bool = presentation._maybe_scroll_to_movement(cards[10])
+	var effect_offset: int = hand.overflow_window.offset
+	presentation._effect_scroll_stack.pop_back()
+	if not assert_test_true(first_effect_scroll and not second_effect_scroll and effect_offset == 2,
+			"An effect must reveal its first offscreen hand card only, without advancing for later affected cards"):
+		return false
+
+	hand.overflow_window.set_offset(0)
+	game.game_view.snap_hand_overflow(hand)
+	var results: Array = []
+	var request: SelectionRequest = SelectionRequest.new().with_pool([cards[0], cards[10]]).with_count(1)
+	_run_managed_selection(results, request)
+	if not await waitForSelectionStart(30):
+		return false
+	if not assert_test_equal(hand.overflow_window.offset, 0,
+			"Opening a player selection must not automatically scroll to its offscreen card"):
+		game.cancelSelection()
+		return false
+	var selected_view: Card2D = null
+	for child: Node in game.selection_manager.container_visualizer.h_box_container.get_children():
+		if child is Card2D and (child as Card2D).cardData == cards[10]:
+			selected_view = child as Card2D
+			break
+	if not assert_test_not_null(selected_view,
+			"Selection UI must expose the actual offscreen hand card without moving the hand window"):
+		game.cancelSelection()
+		return false
+	selected_view.card_clicked.emit(selected_view)
+	game.selection_manager.validate_selection()
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(results == [[cards[10]]] and hand.overflow_window.offset == 0,
+			"Selecting an offscreen real copy must resolve without auto-scrolling"):
+		return false
+	var moved_offscreen_card: bool = await game.execute_move_card(cards[10], GameZone.e.GRAVEYARD_PLAYER)
+	return assert_test_true(moved_offscreen_card
+			and cards[10].current_zone == GameZone.e.GRAVEYARD_PLAYER
+			and duplicate.current_zone == GameZone.e.HAND_PLAYER,
+			"Gameplay movement must still affect the real offscreen card without moving its grouped copy")
+
+func test_visual_overflow_scroll_moves_both_combat_sides_smoothly() -> bool:
+	var view: GameView = game.game_view
+	var zone: CombatZone = view.combat_zones[0]
+	var allied_side: GridContainer3D = zone.ally_side
+	var opposing_side: GridContainer3D = zone.opponent_side
+	var allied_cards: Array[Card] = []
+	var opposing_cards: Array[Card] = []
+	for index: int in range(6):
+		var allied_data: CardData = createCardFromName(
+				"Goblin", GameZone.combat_zone_for(0, true), true)
+		var opposing_data: CardData = createCardFromName(
+				"Goblin", GameZone.combat_zone_for(0, false), false)
+		allied_cards.append(view.get_card_view(allied_data))
+		opposing_cards.append(view.get_card_view(opposing_data))
+	view.refresh_overflow_grid(allied_side)
+	view.refresh_overflow_grid(opposing_side)
+	await test_runner.get_tree().create_timer(0.5).timeout
+
+	var window: VisualOverflowWindow = allied_side.overflow_window
+	if not assert_test_true(window != null and opposing_side.overflow_window == window
+			and window.content_columns >= 6
+			and is_equal_approx(allied_side.get_overflow_width(), 3.0 * allied_side.spacing),
+			"Combat overflow must have a shared, scrollable window"):
+		return false
+	var allied_start: Vector3 = allied_cards[0].position
+	var opposing_start: Vector3 = opposing_cards[0].position
+	if not assert_test_true(view.scroll_grid_overflow(allied_side, 1),
+			"Initial combat-window movement must change the integer target"):
+		return false
+	# The timer above resumes after node processing; process_frame is emitted
+	# before the next _process, so wait for that processing to finish.
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	var intermediate_offset: float = window.visual_offset
+	if not assert_test_true(intermediate_offset > 0.0 and intermediate_offset < 1.0,
+			"Combat visual offset must pass through an intermediate position rather than snap"):
+		return false
+	var allied_delta: float = allied_cards[0].position.x - allied_start.x
+	var opposing_delta: float = opposing_cards[0].position.x - opposing_start.x
+	var expected_delta: float = -intermediate_offset * allied_side.spacing
+	if not assert_test_true(is_equal_approx(allied_delta, expected_delta)
+			and is_equal_approx(opposing_delta, -intermediate_offset * opposing_side.spacing),
+			"Both opposing card rows must follow the same intermediate window motion"):
+		return false
+
+	if not assert_test_true(view.scroll_grid_overflow(allied_side, 2),
+			"Rapidly retargeting the combat window forward must be accepted"):
+		return false
+	var waited_frames: int = 0
+	while window.visual_offset < 1.5 and waited_frames < 60:
+		await test_runner.get_tree().process_frame
+		waited_frames += 1
+	if not assert_test_true(window.visual_offset >= 1.5,
+			"Combat window must make visible progress toward its latest scroll target"):
+		return false
+	var before_reverse: float = window.visual_offset
+	if not assert_test_true(view.scroll_grid_overflow(opposing_side, -3),
+			"Retargeting from the opposing side must update the shared combat window"):
+		return false
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(window.visual_offset < before_reverse,
+			"An in-flight combat scroll must reverse smoothly toward a new target"):
+		return false
+
+	await test_runner.get_tree().create_timer(0.7).timeout
+	var allied_positions: Dictionary[Card, Vector3] = allied_side.get_card_positions()
+	var opposing_positions: Dictionary[Card, Vector3] = opposing_side.get_card_positions()
+	if not assert_test_true(is_zero_approx(window.visual_offset) and window.offset == 0,
+			"Rapid combat-scroll retargeting must settle at the final integer target"):
+		return false
+	for index: int in range(allied_cards.size()):
+		if not assert_test_true(allied_cards[index].position.is_equal_approx(allied_positions[allied_cards[index]])
+				and opposing_cards[index].position.is_equal_approx(opposing_positions[opposing_cards[index]]),
+				"Both combat sides must settle at their final logical slot positions (card %d)" % index):
+			return false
+	return true
+
+func test_hand_overflow_scroll_during_regroup_layout_animation() -> bool:
+	var hand: CardHand = game.game_view.player_hand
+	var first_copy: CardData = createTestCard("Layout duplicate")
+	var second_copy: CardData = createTestCard("Layout duplicate")
+	var later_cards: Array[CardData] = []
+	for index: int in range(7):
+		later_cards.append(createTestCard("Layout card %02d" % index))
+	await _wait_for_hand_groups()
+	await test_runner.get_tree().create_timer(0.2).timeout
+	var second_view: Card = game.game_view.get_card_view(second_copy)
+	if not assert_test_true(second_view.hand_group_hidden,
+			"Equivalent hand copies must start grouped before the layout change"):
+		return false
+	second_view.receiveDamage(1)
+	for index: int in range(3):
+		await test_runner.get_tree().process_frame
+	var hand_animating: bool = false
+	for data: CardData in later_cards:
+		var card: Card = game.game_view.get_card_view(data)
+		if card.getAnimator().current_animation_priority == CardAnimator.Priority.LAYOUT:
+			hand_animating = true
+			break
+	if not assert_test_true(hand_animating,
+			"Ungrouping a copy must start a hand layout animation for following cards"):
+		return false
+	if not assert_test_true(hand.scroll_overflow(1),
+			"Hand scrolling must be accepted while regrouping layout animation is running"):
+		return false
+	await test_runner.get_tree().process_frame
+	var intermediate_offset: float = hand.overflow_window.visual_offset
+	if not assert_test_true(intermediate_offset > 0.0 and intermediate_offset < 1.0,
+			"Hand overflow must visibly move through an intermediate offset during layout animation"):
+		return false
+
+	await test_runner.get_tree().create_timer(0.8).timeout
+	var final_positions: Dictionary[Card, Vector3] = hand.get_card_positions()
+	if not assert_test_true(hand.overflow_window.offset == 1
+			and is_equal_approx(hand.overflow_window.visual_offset, 1.0),
+			"Hand overflow must finish at the latest scroll target after layout settles"):
+		return false
+	for card: Card in final_positions:
+		if not assert_test_true(card.position.is_equal_approx(final_positions[card])
+				and card.card_representation.position.is_zero_approx(),
+				"Every hand card must settle at its current window slot without a leftover layout offset"):
+			return false
+	return assert_test_true(game.game_view._pending_card_layouts.is_empty(),
+			"Hand layout follow-up work must not remain pending")
+
+func test_hand_layout_interrupting_rest_keeps_rest_destination() -> bool:
+	var data: CardData = createTestCard("Layout rest")
+	await _wait_for_hand_groups()
+	await test_runner.get_tree().create_timer(0.2).timeout
+	var card: Card = game.game_view.get_card_view(data)
+	var animator: CardAnimator = card.getAnimator()
+	card.card_representation.position = Vector3(0.4, 0.1, 0.0)
+	var rest: CardAnimator.Playback = animator.go_to_rest()
+	rest.tween.pause()
+	rest.tween.custom_step(0.001)
+	if not assert_test_true(not card.card_representation.position.is_zero_approx(),
+			"Rest must still be in flight before layout interrupts it"):
+		return false
+	var layout: CardAnimator.Playback = animator.slide_to_position(card.position + Vector3(0.6, 0.0, 0.0))
+	layout.tween.pause()
+	layout.tween.custom_step(0.001)
+	layout = animator.slide_to_position(card.position + Vector3(0.6, 0.0, 0.0))
+	layout.tween.pause()
+	layout.tween.custom_step(1.0)
+	return assert_test_true(card.card_representation.position.is_zero_approx(),
+			"Retargeted layout interrupting rest must still settle the representation at its slot")
+
 func test_initial_battlefield_layout_matches_global_view() -> bool:
 	var view: GameView = game.game_view
 	var initial_transforms: Array[Transform3D] = []
@@ -741,6 +1912,226 @@ func test_combat_end_pools_both_sides_camp_returns() -> bool:
 func test_combat_movement_batch_cancellation_releases_waiters() -> bool:
 	return await _verify_combat_movement_batch(false, true)
 
+class _GraveyardBatchSacrificeObserver extends ReplacementEffect:
+	var events: Array = []
+
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return context.get("Cause") == "Sacrifice"
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		events.append([context.get("Targets", [])[0], context.get("OriginZone"),
+			context.get("eventOwner"), context.get("eventOwnerRole")])
+		return context
+
+func _run_graveyard_batch_scenario(capture: bool, results: Array[bool]) -> void:
+	if capture:
+		await game.runtime.outcomes.check_captures()
+	else:
+		await game.resolveCombatInZone(GameZone.e.COMBAT_PLAYER_1)
+	results.append(true)
+
+func _verify_graveyard_batch(capture: bool, cancel: bool = false) -> bool:
+	var zones: Array[GameZone.e] = [
+		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_1,
+		GameZone.e.COMBAT_OPPONENT_1, GameZone.e.COMBAT_OPPONENT_1]
+	if capture:
+		zones.assign([GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_1_PLAYER_CAMP,
+			GameZone.e.COMBAT_OPPONENT_1, GameZone.e.LOCATION_1_OPPONENT_CAMP])
+	var cards: Array[CardData] = []
+	var views: Array[Card] = []
+	var animators: Array[CardAnimator] = []
+	var playbacks: Dictionary[CardData, CardAnimator.Playback] = {}
+	for index: int in range(zones.size()):
+		# Goblin is a plain 1/1 token; two opposing pairs kill each other in combat.
+		var card: CardData = createCardFromName("Goblin", zones[index], index < 2)
+		cards.append(card)
+		var view: Card = game.game_view.get_card_view(card)
+		views.append(view)
+		var animator: CardAnimator = view.getAnimator()
+		animators.append(animator)
+		animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+			if animator._current_animation_name == "move_to_position":
+				# The suite normally accelerates animations. Advance these 0.5s moves
+				# manually at real speed, so no wall-clock threshold is involved.
+				playback.tween.set_speed_scale(1.0)
+				playback.tween.pause()
+				playbacks[card] = playback)
+	await game.get_tree().process_frame
+	var outside: CardData = null
+	var observer: _GraveyardBatchSacrificeObserver = null
+	if capture:
+		# Ownership determines the graveyard, while control determines event owner.
+		cards[2].playerControlled = true
+		cards[3].lieutenant_role = "aggro"
+		outside = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
+		observer = _GraveyardBatchSacrificeObserver.new(outside, {"EventType": EffectType.Type.MOVE_CARD}, {})
+		game.runtime.replacements.register_replacement_effect(observer)
+	var gold: int = game.game_data.player_gold.value
+	var death := TriggeredAbility.new(cards[0], TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+	death.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	death.effect_parameters = {"Amount": 2}
+	cards[0].triggered_abilities.append(death)
+	death.register_to_game(game.runtime)
+	var deaths: Array[CardData] = []
+	game.runtime.card_died.connect(func(card: CardData) -> void: deaths.append(card))
+	var notices: Array = []
+	game.runtime.outcomes.location_capturing.connect(func(index: int, by_player: bool) -> void:
+		notices.append([index, by_player, game.game_data.player_gold.value, game.game_data.player_points.value]))
+	if capture:
+		# Player captures location 1; the other location must remain untouched.
+		game.runtime.outcomes.apply_location_damage(0, 10, true)
+	var results: Array[bool] = []
+	_run_graveyard_batch_scenario(capture, results)
+	for attempt: int in range(120):
+		if playbacks.size() == cards.size():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_equal(playbacks.size(), cards.size(), "All graveyard moves must start concurrently while every tween is paused"):
+		return false
+	var presentation: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	if not assert_test_true(results.is_empty() and presentation._pending_movements.size() == cards.size(),
+			"Resolution must wait for every pooled graveyard animation"):
+		return false
+	if not assert_test_equal(deaths.size(), cards.size(), "Each movement must publish exactly one death event before the batch settles"):
+		return false
+	if capture:
+		if not assert_test_equal(observer.events.size(), cards.size(), "Each capture sacrifice must undergo replacement checks once"):
+			return false
+		for index: int in range(cards.size()):
+			var matching: Array = observer.events.filter(func(event: Array) -> bool: return event[0] == cards[index])
+			if not assert_test_equal(matching, [[cards[index], zones[index],
+					Effect.GameEventScript.Owner.PLAYER if index < 3 else Effect.GameEventScript.Owner.OPPONENT,
+					"" if index < 3 else "aggro"]], "Sacrifice replacement context must preserve origin and controller"):
+				return false
+		if not assert_test_equal(outside.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP,
+				"Capture must leave other locations untouched"):
+			return false
+	for index: int in range(cards.size()):
+		var card: CardData = cards[index]
+		if not assert_test_equal(card.current_zone, GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT,
+				"Each victim must move to its owner's graveyard"):
+			return false
+		if not assert_test_true(deaths.count(card) == 1 and is_instance_valid(views[index])
+				and not views[index].is_queued_for_deletion() and game.game_view.get_card_view(card) == views[index]
+				and playbacks[card].status == CardAnimator.Playback.Status.RUNNING,
+				"Each victim's original view must remain alive during its graveyard animation"):
+			return false
+	if not assert_test_true(game.game_data.player_gold.value == gold and notices.is_empty(),
+			"Death triggers and capture rewards must wait for all graveyard animations"):
+		return false
+	if cancel:
+		game.interactions.shutdown()
+		for animator: CardAnimator in animators:
+			animator.cancel_animation()
+	else:
+		# Four 0.5s animations advance together for 0.25s, not 4 * 0.5s.
+		for card: CardData in cards:
+			playbacks[card].tween.custom_step(0.25)
+		for index: int in range(cards.size()):
+			if not assert_test_true(playbacks[cards[index]].status == CardAnimator.Playback.Status.RUNNING
+					and is_instance_valid(views[index]) and not views[index].is_queued_for_deletion(),
+					"Halfway through the shared timeline, all views must still be moving"):
+				return false
+		for index: int in range(cards.size() - 1):
+			playbacks[cards[index]].tween.custom_step(0.26)
+		if not assert_test_true(results.is_empty() and game.game_data.player_gold.value == gold
+				and is_instance_valid(views[-1]) and not views[-1].is_queued_for_deletion(),
+				"The last unfinished movement must hold the batch and its triggers"):
+			return false
+		playbacks[cards[-1]].tween.custom_step(0.26)
+	for attempt: int in range(120):
+		if not results.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_equal(results, [true], "Graveyard batch must settle exactly once, including cancellation"):
+		return false
+	if not assert_test_true(presentation._movement_batch_depth == 0 and presentation._pending_movements.is_empty()
+			and game.runtime.event_batch_depth == 0,
+			"Settled graveyard batches must release movement and event state"):
+		return false
+	for index: int in range(cards.size()):
+		if not assert_test_equal(playbacks[cards[index]].status,
+				CardAnimator.Playback.Status.CANCELLED if cancel else CardAnimator.Playback.Status.COMPLETED,
+				"Every graveyard playback must settle with the correct status"):
+			return false
+		if not assert_test_true(not is_instance_valid(views[index]) or views[index].is_queued_for_deletion(),
+				"Settled or cancelled graveyard movement must remove its view"):
+			return false
+	if capture:
+		game.runtime.replacements.unregister_replacement_effect(observer)
+	if cancel:
+		return assert_test_true(game.game_data.player_gold.value == gold and notices.is_empty()
+				and game.game_data.player_points.value == 0,
+				"Cancellation must not resolve queued death triggers or capture rewards")
+	if not assert_test_equal(game.game_data.player_gold.value, gold + 2, "Death trigger must resolve once after all movements"):
+		return false
+	if capture:
+		if not assert_test_equal(notices, [[0, true, gold + 2, 0]],
+				"Capture notification must follow death triggers and precede the reward"):
+			return false
+		return assert_test_equal(game.game_data.player_points.value, 1, "Capture must award its point exactly once")
+	return assert_test_true(not game.playerControlLock.isLocked(), "Combat must release its control lock")
+
+func test_lethal_combat_graveyard_movements_overlap() -> bool:
+	return await _verify_graveyard_batch(false)
+
+func test_capture_four_zone_graveyard_movements_overlap() -> bool:
+	return await _verify_graveyard_batch(true)
+
+func test_capture_graveyard_movement_cancellation_cleans_up() -> bool:
+	return await _verify_graveyard_batch(true, true)
+
+func test_repeated_batched_move_to_graveyard_keeps_view_until_own_playback() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await game.get_tree().process_frame
+	var view: Card = game.game_view.get_card_view(card)
+	var animator: CardAnimator = view.getAnimator()
+	var paused: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		paused.append(playback))
+	var presentation: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	presentation.begin_movement_batch()
+	# Match death/capture's event guard while both model moves are collected.
+	game.runtime.event_batch_depth += 1
+	var moved: Array[bool] = []
+	_move_card_for_batch_test(card, GameZone.e.COMBAT_PLAYER_1, moved)
+	_move_card_for_batch_test(card, GameZone.e.GRAVEYARD_PLAYER, moved)
+	if not assert_test_true(paused.size() == 1 and moved == [true]
+			and is_instance_valid(view) and not view.is_queued_for_deletion(),
+			"Second move must wait for the first without removing or replacing the view"):
+		return false
+	paused[0].tween.custom_step(0.6)
+	for attempt: int in range(60):
+		if paused.size() == 2:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(paused.size() == 2 and paused[0].status == CardAnimator.Playback.Status.COMPLETED
+			and moved == [true, true] and card.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+			"Graveyard movement must start only after the preceding movement completes"):
+		return false
+	game.runtime.event_batch_depth -= 1
+	var finished: Array[bool] = []
+	_finish_movement_batch_for_test(finished)
+	paused[1].tween.custom_step(0.25)
+	if not assert_test_true(finished.is_empty() and paused[1].status == CardAnimator.Playback.Status.RUNNING
+			and is_instance_valid(view) and not view.is_queued_for_deletion()
+			and game.game_view.get_card_view(card) == view,
+			"Destroy must wait for this card's second, still-running graveyard animation"):
+		return false
+	paused[1].tween.custom_step(0.26)
+	for attempt: int in range(60):
+		if not finished.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(finished == [true] and paused[1].status == CardAnimator.Playback.Status.COMPLETED
+			and presentation._pending_movements.is_empty() and presentation._movement_batch_depth == 0,
+			"Finishing the graveyard playback must settle and clear the batch"):
+		return false
+	return assert_test_true(not is_instance_valid(view) or view.is_queued_for_deletion(),
+			"The view must be destroyed after its own graveyard movement completes")
+
 func _move_card_for_batch_test(card: CardData, destination: GameZone.e, results: Array[bool]) -> void:
 	results.append(await game.execute_move_card(card, destination))
 
@@ -894,11 +2285,11 @@ func test_match_outcome_rules_scene_adapter_releases_capture_subscription() -> b
 	var runtime: MatchRuntime = game.runtime
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
 	runtime.outcomes.apply_location_damage(0, 3, true)
-	if not assert_test_equal(game.game_view.combat_zones[0].location_fill_player.control.current_value, 3.0, "Runtime capture damage must update the bound scene bar"):
+	if not assert_test_equal(game.game_view.combat_zones[0].location_fill_opponent.control.current_value, 7.0, "Runtime location damage must decrease the opposing scene bar"):
 		return false
-	location.player_capture_current.value = 10
-	runtime.outcomes.check_captures()
-	if not assert_test_equal([runtime.data.player_points.value, location.player_capture_threshold.value], [1, 15], "Direct runtime capture must retain scene-backed rewards"):
+	location.opponent_life.value = 0
+	await runtime.outcomes.check_captures()
+	if not assert_test_equal([runtime.data.player_points.value, location.opponent_life.value, game.game_view.combat_zones[0].location_fill_opponent.control.current_value], [1, 10, 10.0], "Capture must reward and reset the bound life bar"):
 		return false
 	var game_ref: WeakRef = weakref(game)
 	await test_runner.cleanup_game()
@@ -912,34 +2303,35 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 	var original: CombatLocationData = game.runtime.data.get_combat_location(1)
 	if not assert_test_equal(view.location_data, original, "Combat view must bind the runtime's indexed location"):
 		return false
-	original.player_capture_current.value = 4
-	original.opponent_capture_threshold.value = 17
+	original.player_life.value = 4
+	original.opponent_life.value = 7
 	original.isCombatResolved.value = true
 	if not assert_test_equal(view.location_fill_player.control.current_value, 4.0, "Bound player capture bar must follow runtime state"):
 		return false
-	if not assert_test_equal(view.location_fill_opponent.control.max_value, 17.0, "Bound opponent threshold must follow runtime state"):
+	if not assert_test_equal([view.location_fill_opponent.control.current_value, view.location_fill_opponent.control.max_value], [7.0, 10.0], "Bound opponent life bar must follow runtime state"):
 		return false
 	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "DONE", "Bound completion button must follow runtime state"):
 		return false
 	var replacement := CombatLocationData.new()
-	replacement.player_capture_current.value = 2
+	replacement.player_life.value = 2
 	view.bind_location(replacement)
 	view.bind_location(replacement)
-	original.player_capture_current.value = 9
+	original.player_life.value = 9
 	original.isCombatResolved.value = true
 	if not assert_test_equal(view.location_fill_player.control.current_value, 2.0, "Rebinding must initialize the new model and disconnect the old capture bar"):
 		return false
 	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "FIGHT", "Rebinding must initialize unresolved button state"):
 		return false
-	if not assert_test_false(original.player_capture_current.value_changed.is_connected(view.location_fill_player.setCurrentValue), "Old model must not retain view subscriptions"):
+	if not assert_test_false(original.player_life.value_changed.is_connected(view.location_fill_player.setCurrentValue), "Old model must not retain view subscriptions"):
+		return false
+	if not assert_test_false(original.opponent_life.value_changed.is_connected(view.location_fill_opponent.setCurrentValue), "Old model must release the opponent bar"):
 		return false
 	view.bind_location(original)
 	var runtime: MatchRuntime = game.runtime
 	await test_runner.cleanup_game()
 	await test_runner.get_tree().process_frame
 	for location: CombatLocationData in runtime.data.combatLocationDatas:
-		for observable: Variant in [location.player_capture_current, location.player_capture_threshold,
-				location.opponent_capture_current, location.opponent_capture_threshold, location.isCombatResolved]:
+		for observable: Variant in [location.player_life, location.opponent_life, location.isCombatResolved]:
 			if not assert_test_true(observable.value_changed.get_connections().is_empty(), "Retained runtime location must release all scene subscriptions on exit"):
 				return false
 	return true
@@ -1027,13 +2419,13 @@ func test_battle_outcome_coordinator_does_not_retain_game() -> bool:
 	var game_ref: WeakRef = weakref(game)
 	var view: CombatZone = game.game_view.combat_zones[0]
 	var location: CombatLocationData = view.location_data
-	var before: int = location.player_capture_current.value
+	var before: int = location.opponent_life.value
 	game._apply_damage_to_location(0, true, view)
-	if not assert_test_equal(location.player_capture_current.value, before, "Nonpositive location damage must leave capture progress unchanged"):
+	if not assert_test_equal(location.opponent_life.value, before, "Nonpositive location damage must leave life unchanged"):
 		return false
 	game._apply_damage_to_location(1, true, view)
 	await game.game_view.flush_resolved_events()
-	if not assert_test_equal(location.player_capture_current.value, before + 1, "Location damage facade must update the coordinator's capture state"):
+	if not assert_test_equal(location.opponent_life.value, before - 1, "Location damage facade must reduce opposing life"):
 		return false
 	game.combat_finished = true
 	if not assert_test_true(coordinator.finished, "Game's compatibility property must share the outcome owner's completion flag"):
@@ -1852,7 +3244,10 @@ func test_selection_interrupts_drag_and_blocks_new_queued_drops() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var alternative: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var card: Card = game.game_view.get_card_view(data)
-	await game.get_tree().create_timer(0.1).timeout
+	await _wait_for_hand_groups()
+	var layout: CardAnimator.Playback = card.getAnimator().current_animation
+	if layout and layout.status == CardAnimator.Playback.Status.RUNNING:
+		await layout.wait()
 	if not assert_test_true(game.game_view.try_start_player_card_drag(card), "Idle hand card must be draggable"):
 		return false
 	game.player_control.dragged_card = card
@@ -2426,7 +3821,7 @@ func test_modified_stat_colors_in_2d_and_3d() -> bool:
 		data.dirty_data.emit()
 		standalone.update_display()
 		var changed_color: Color = Color.RED if difference < 0 else Color.GREEN
-		var expected_2d: Color = Color.BLACK if difference == 0 else changed_color
+		var expected_2d: Color = Color.WHITE if difference == 0 else changed_color
 		var cost_color: Color = Color.GREEN if difference < 0 else Color.RED
 		if not assert_test_equal(standalone.cost_label.get_theme_color("font_color"), Color.BLACK if difference == 0 else cost_color, "2D costs must be green when reduced, red when increased, and neutral when unchanged"):
 			return false
@@ -2455,6 +3850,13 @@ func test_card_badges_preserve_standalone_2d_display() -> bool:
 	var standalone: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
 	game.add_child(standalone)
 	standalone.set_card(data)
+	if not assert_test_true(standalone.power_background is ColorRect
+			and (standalone.power_background as ColorRect).color == Color(0.28, 0.08, 0.07, 1)
+			and standalone.power_label.get_theme_color("font_color") == Color.WHITE
+			and standalone.toughness_label.get_theme_color("font_color") == Color.WHITE
+			and standalone.stat_separator.visible,
+			"Standalone stats must use a red rectangle with white power and toughness"):
+		return false
 	return assert_test_true(standalone.cost_background.visible and standalone.power_background.visible, "Album, picker and popup 2D cards must retain their embedded cost and power")
 
 func test_combat_buffer_compiles_reciprocal_and_giant_hits_into_clashes() -> bool:
@@ -2512,9 +3914,9 @@ func test_floating_text_does_not_block_events_combat_or_commands() -> bool:
 			floating.append(tween)
 	var feedback_labels: int = 0
 	for child: Node in game.get_children():
-		if child is Label3D and (child.text == "Feedback" or child.text == "+1 Capture"):
+		if child is Label3D and (child.text == "Feedback" or child.text == "-1 Location Life"):
 			feedback_labels += 1
-	if not assert_test_equal(feedback_labels, 5, "Every floating-text event, including capture, must create its visible label"):
+	if not assert_test_equal(feedback_labels, 5, "Every floating-text event, including location damage, must create its visible label"):
 		return false
 	if not assert_test_true(floating.size() >= feedback_labels, "Every feedback label must have a live animation"):
 		return false
@@ -2522,6 +3924,8 @@ func test_floating_text_does_not_block_events_combat_or_commands() -> bool:
 		return false
 	if not assert_test_false(view.has_blocking_presentation() or view._presenting_events, "Floating text must not retain gameplay presentation ownership"):
 		return false
+	# Direct location damage requests state checks; normal event resolution drains them.
+	await game.runtime.resolve_queue()
 	var gold: int = game.game_data.player_gold.value
 	var command: PlayerCommand = game.submit_player_activation(source, ability)
 	for attempt: int in range(10):

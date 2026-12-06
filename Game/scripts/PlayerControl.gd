@@ -90,6 +90,15 @@ func _try_start_drag(pointer_position: Vector2) -> void:
 	_pressed_movable_card = null
 
 func _unhandled_input(event):
+	if is_instance_valid(cardInHandUnderMouse) and cardInHandUnderMouse.hand_group_hidden:
+		cardInHandUnderMouse = null
+	if event is InputEventMouseButton and is_instance_valid(activeHand) and activeHand.overflow_window \
+			and is_instance_valid(cardInHandUnderMouse) and getCardUnderMouse() != cardInHandUnderMouse:
+		game_view.set_player_card_hover(cardInHandUnderMouse, false)
+		cardInHandUnderMouse = null
+	if is_instance_valid(_pressed_target) and _pressed_target is Card and (_pressed_target as Card).hand_group_hidden:
+		_pressed_target = null
+		_pressed_movable_card = null
 	# Battlefield focus shortcuts
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -97,6 +106,19 @@ func _unhandled_input(event):
 			KEY_2: focus_battlefield.emit(1)
 			KEY_3: focus_battlefield.emit(2)
 			KEY_4: focus_battlefield.emit(-1)
+
+	if event is InputEventMouseButton and event.pressed and not dragged_card \
+			and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		var columns: int = -1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1
+		if _scroll_overflow_at(event.position, columns):
+			if is_instance_valid(cardInHandUnderMouse):
+				game_view.set_player_card_hover(cardInHandUnderMouse, false)
+			cardInHandUnderMouse = null
+			_pressed_target = null
+			_pressed_movable_card = null
+			mouseDownButtonPos = Vector2.INF
+			get_viewport().set_input_as_handled()
+			return
 
 	""" LEFT MOUSE BUTTON"""
 	if event is InputEventMouseButton && event.button_index == MOUSE_BUTTON_LEFT:
@@ -129,7 +151,31 @@ func _unhandled_input(event):
 				dragged_card = null
 			elif mouseDownButtonPos != Vector2.INF and event.position.distance_to(mouseDownButtonPos) < DRAG_THRESHOLD \
 					and is_instance_valid(_pressed_target):
-				leftClick.emit(_pressed_target)
+				var still_pickable: bool = true
+				if _pressed_target is Card:
+					var pressed_card: Card = _pressed_target as Card
+					if not pressed_card.is_overflow_fully_visible():
+						# Keep press ownership; only reject a release on a clipped
+						# pixel, not one whose topmost physics object has changed.
+						var origin: Vector3 = camera.project_ray_origin(event.position)
+						var direction: Vector3 = camera.project_ray_normal(event.position)
+						still_pickable = pressed_card.get_overflow_ray_hit(origin, direction) is Vector3
+				elif _pressed_target is CombatSlotIndicator:
+					var parent: Node = _pressed_target.get_parent()
+					if parent is GridContainer3D and (parent as GridContainer3D).overflow_window:
+						var indicator: CombatSlotIndicator = _pressed_target as CombatSlotIndicator
+						var grid: GridContainer3D = parent as GridContainer3D
+						var half_width: float = (0.55 + (indicator.slot_width - 1) * 0.6) / 2.0
+						if not grid.is_overflow_point_visible(indicator.to_global(Vector3(-half_width, 0.0, 0.0))) \
+								or not grid.is_overflow_point_visible(indicator.to_global(Vector3(half_width, 0.0, 0.0))):
+							var hit: Variant = _intersect_overflow_plane(grid, indicator.position.y,
+								camera.project_ray_origin(event.position), camera.project_ray_normal(event.position))
+							still_pickable = hit is Vector3 and indicator.is_overflow_point_visible(hit)
+							if still_pickable:
+								var local_hit: Vector3 = indicator.to_local(hit)
+								still_pickable = absf(local_hit.x) <= half_width and absf(local_hit.z) <= 0.445
+				if still_pickable:
+					leftClick.emit(_pressed_target)
 			mouseDownButtonPos = Vector2.INF
 			dragged_card = null
 			_pressed_target = null
@@ -175,12 +221,19 @@ func _unhandled_input(event):
 			var cards = activeHand.get_children() if activeHand else []
 			var mouse_pos = get_viewport().get_mouse_position()
 			var closest_card: Card
-			for card: Card in cards:
-				var card_screen_pos = camera.unproject_position(card.global_transform.origin)
-				var dist = mouse_pos.distance_to(card_screen_pos)
-				if dist < hover_range && dist < closest_dist and game_view.can_start_player_card_movement(card):
-					closest_dist = dist
-					closest_card = card
+			if activeHand and activeHand.overflow_window:
+				var picked: Card = getCardUnderMouse()
+				if picked and picked.get_parent() == activeHand and game_view.can_start_player_card_movement(picked):
+					closest_card = picked
+			else:
+				for card: Card in cards:
+					if card.hand_group_hidden:
+						continue
+					var card_screen_pos = camera.unproject_position(card.global_transform.origin)
+					var dist = mouse_pos.distance_to(card_screen_pos)
+					if dist < hover_range && dist < closest_dist and game_view.can_start_player_card_movement(card):
+						closest_dist = dist
+						closest_card = card
 			
 			# Handle changes in hover state
 			if closest_card != cardInHandUnderMouse:
@@ -205,6 +258,42 @@ func getCardUnderMouse() -> Card:
 	"""Get any card under mouse cursor, whether in hand or in play"""
 	# Use the existing getObjectUnderMouse function to find a Card
 	return getObjectUnderMouse(Card) as Card
+
+func _scroll_overflow_at(screen_position: Vector2, columns: int) -> bool:
+	if not is_instance_valid(camera):
+		return false
+	var origin: Vector3 = camera.project_ray_origin(screen_position)
+	var direction: Vector3 = camera.project_ray_normal(screen_position)
+	if is_instance_valid(activeHand) and activeHand.overflow_window and activeHand.is_visible_in_tree():
+		var hand_point: Variant = _intersect_overflow_plane(activeHand, 0.0, origin, direction)
+		if hand_point is Vector3:
+			var local_point: Vector3 = activeHand.to_local(hand_point)
+			if absf(local_point.z) <= 0.55 and activeHand.is_overflow_point_visible(hand_point):
+				if activeHand.scroll_overflow(columns):
+					return true
+				return false
+	# Pre-combat previews may be drawn over the combat row rather than their
+	# camp anchor. A card under the pointer identifies the intended window.
+	var picked: Node3D = getObjectUnderMouse()
+	if picked is Card and picked.get_parent() is GridContainer3D:
+		var picked_grid: GridContainer3D = picked.get_parent() as GridContainer3D
+		if picked_grid.overflow_window:
+			return game_view.scroll_grid_overflow(picked_grid, columns)
+	for zone: CombatZone in game_view.combat_zones:
+		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			if not grid.overflow_window or not grid.is_visible_in_tree() or grid.overflow_reference:
+				continue
+			var point: Variant = _intersect_overflow_plane(grid, 0.1, origin, direction)
+			if point is Vector3:
+				var local_point: Vector3 = grid.to_local(point)
+				if absf(local_point.z) <= 0.45 and grid.is_overflow_point_visible(point):
+					return game_view.scroll_grid_overflow(grid, columns)
+	return false
+
+func _intersect_overflow_plane(container: Node3D, local_y: float, origin: Vector3, direction: Vector3) -> Variant:
+	var normal: Vector3 = (container.global_basis.inverse().transposed() * Vector3.UP).normalized()
+	var plane := Plane(normal, container.to_global(Vector3(0.0, local_y, 0.0)).dot(normal))
+	return plane.intersects_ray(origin, direction)
 
 func getMousePositionHand() -> Vector3:
 	var mouse_position = get_viewport().get_mouse_position()
@@ -262,8 +351,9 @@ func getMousePosition3D() -> Vector3:
 	return Vector3.ZERO  # Should rarely happen
 
 func getObjectUnderMouse(target_class = Node3D) -> Node3D:
-	var mouse_position = get_viewport().get_mouse_position()
-	
+	return getObjectAtScreenPosition(get_viewport().get_mouse_position(), target_class)
+
+func getObjectAtScreenPosition(mouse_position: Vector2, target_class = Node3D) -> Node3D:
 	var ray_origin = camera.project_ray_origin(mouse_position)
 	var ray_direction = camera.project_ray_normal(mouse_position)
 	var ray_end = ray_origin + ray_direction * 1000.0  # long ray
@@ -276,19 +366,35 @@ func getObjectUnderMouse(target_class = Node3D) -> Node3D:
 
 	
 	var result = space_state.intersect_ray(query)
-	var excludes = []
+	var excludes: Array[RID] = []
 	while result:
-		var collider = result.collider
-		print(result.collider.name)
+		var collider: CollisionObject3D = result.collider as CollisionObject3D
+		if not is_instance_valid(collider):
+			break
+		var ancestor: Node = collider
+		var clipped_card: bool = false
+		while ancestor:
+			if ancestor == dragged_card:
+				clipped_card = true
+				break
+			if ancestor is Card and ancestor.get_parent().get("overflow_window"):
+				if not (ancestor as Card).get_overflow_ray_hit(ray_origin, ray_direction) is Vector3:
+					clipped_card = true
+					break
+			elif (ancestor is Card or ancestor is CombatSlotIndicator) \
+					and not ancestor.call("is_overflow_point_visible", result.position):
+				clipped_card = true
+				break
+			ancestor = ancestor.get_parent()
 		# Check if the collider or any of its ancestors match the target class
-		var current_node = collider
-		while current_node:
+		var current_node: Node = collider
+		while current_node and not clipped_card:
 			if is_instance_of(current_node, target_class):
-				return current_node
+				return current_node as Node3D
 			current_node = current_node.get_parent()
 		
 		# If not found, exclude this collider and continue searching
-		excludes.push_back(collider)
+		excludes.push_back(collider.get_rid())
 		query.exclude = excludes
 		result = space_state.intersect_ray(query)
 	

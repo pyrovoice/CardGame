@@ -353,9 +353,9 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 
 ## Return all in-play cards matching ValidCard$, selected per Choice$/NumCard$.
 ## Choice$ Random (default) picks without UI; Choice$ Player triggers selection UI.
-func get_affected_cards(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
+func get_affected_cards(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false) -> Array[CardData]:
 	var all_in_play: Array[CardData] = game_context.game_data.get_cards_in_play()
-	return await filter_and_select_cards(all_in_play, parameters, "play", "Select Target", source_card_data, game_context)
+	return await filter_and_select_cards(all_in_play, parameters, "play", "Select Target", source_card_data, game_context, optional_selection)
 
 ## Sync check: true if any in-play card matches the ValidCard$ filter.
 ## Use this in can_execute overrides to avoid the async cost of get_affected_cards.
@@ -378,7 +378,7 @@ func _has_valid_affected_cards(parameters: Dictionary, game_context: MatchRuntim
 ## @param source_card_data: CardData - The card that is the source of this effect
 ## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: Array[CardData] - Selected cards
-func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
+func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false, cancellation_target: InteractionCoordinator.CancellationScope = null) -> Array[CardData]:
 	var selected_cards: Array[CardData] = []
 	
 	if choice_type == "Random":
@@ -393,9 +393,12 @@ func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int,
 				.with_description(valid_card_type)\
 				.with_context(selection_context)\
 				.with_source_card(source_card_data)
+		if optional_selection:
+			request.optional()
+			request.cancellation_target = cancellation_target
 		var result: Variant = await game_context.select_cards(request)
-		_event_creation_declined = result == null
-		# null = cancelled; treat as empty (no cards selected)
+		_event_creation_declined = result == null or (optional_selection and result.is_empty())
+		# Match cancellation is distinguished from decline by the resolution context.
 		selected_cards.assign(result if result != null else [])
 	else:
 		# Default: take first N cards
@@ -413,7 +416,7 @@ func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int,
 ## @param source_card_data: CardData - The card that is the source of this effect
 ## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: Array[CardData] - Filtered and selected cards (empty if none found or cancelled)
-func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dictionary, origin_zone_str: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime) -> Array[CardData]:
+func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dictionary, origin_zone_str: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false) -> Array[CardData]:
 	var valid_card: String = parameters.get("ValidCard", "Card")
 	var choice_type: String = parameters.get("Choice", "Random")
 	var num_cards: int = parameters.get("NumCard", 1)
@@ -440,7 +443,9 @@ func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dicti
 		valid_card,
 		selection_context,
 		source_card_data,
-		game_context
+		game_context,
+		optional_selection,
+		ResolutionContext.from_parameters(parameters).cancellation if optional_selection else null
 	)
 	
 	return selected_cards

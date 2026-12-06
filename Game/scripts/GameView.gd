@@ -61,12 +61,19 @@ var _pending_commands: Dictionary[CardData, PlayerCommand] = {}
 var _pending_labels: Dictionary[CardData, Label3D] = {}
 var _playing_combat: bool = false
 var _card_views: Dictionary[int, WeakRef] = {}
+var _movement_reveal_callbacks: Dictionary[CardData, Callable] = {}
 var _opponent_formation_snapshot: Array = []
 var _formation_previews_ready: bool = false
+var _opponent_camp_windows: Dictionary[GridContainer3D, VisualOverflowWindow] = {}
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if not _formation_previews_ready or headless:
 		return
+	for zone: CombatZone in combat_zones:
+		if _sync_opponent_preview_window(zone):
+			_refresh_grid_layout(zone.opponent_side)
+			_refresh_grid_layout(zone.opponent_camp)
+	_advance_overflow_windows(delta)
 	var game: Game = get_parent() as Game
 	_refresh_end_turn_button()
 	if game.is_gameplay_cancelled() or game.playerControlLock.isLocked() or game.interactions.is_busy() \
@@ -111,7 +118,8 @@ func _opponent_preview_position(card: CardData, index: int) -> Vector3:
 		if existing == card:
 			var view: CombatZone = combat_zones[index]
 			var target := Vector3((column + (card.get_combat_size() - 1) / 2.0) * view.opponent_side.spacing,
-				0.1, (column / view.opponent_side.grid_size_x) * view.opponent_side.spacing)
+				0.1, 0.0 if view.opponent_side.overflow_window else
+				(column / view.opponent_side.grid_size_x) * view.opponent_side.spacing)
 			return view.opponent_camp.to_local(view.opponent_side.to_global(target))
 		column += existing.get_combat_size()
 	return Vector3.INF
@@ -141,6 +149,19 @@ func _unregister_card_view(card_data: CardData, card_view: Card) -> void:
 
 func _exit_tree() -> void:
 	_card_views.clear()
+	_movement_reveal_callbacks.clear()
+
+func set_movement_reveal_callback(data: CardData, callback: Callable) -> void:
+	_movement_reveal_callbacks[data] = callback
+
+func clear_movement_reveal_callback(data: CardData, callback: Callable) -> void:
+	if _movement_reveal_callbacks.get(data) == callback:
+		_movement_reveal_callbacks.erase(data)
+
+func _notify_movement_placed(card: Card) -> void:
+	var callback: Callable = _movement_reveal_callbacks.get(card.cardData, Callable())
+	if callback.is_valid():
+		callback.call(card.cardData)
 
 func has_blocking_presentation() -> bool:
 	return _playing_combat or _collecting_combat or not _blocking_playbacks.is_empty()
@@ -159,6 +180,8 @@ func hold_pending_command(command: PlayerCommand) -> void:
 	var card_view: Card = get_card_view(command.card)
 	if not is_instance_valid(card_view):
 		return
+	if card_view.get_parent() == player_hand:
+		player_hand.refresh_groups()
 	var label := Label3D.new()
 	label.text = "Queued"
 	label.font_size = 48
@@ -174,6 +197,7 @@ func release_pending_command(command: PlayerCommand, restore: bool) -> void:
 	if _pending_commands.get(command.card) != command:
 		return
 	_pending_commands.erase(command.card)
+	player_hand.request_group_refresh()
 	var label: Label3D = _pending_labels.get(command.card)
 	_pending_labels.erase(command.card)
 	if is_instance_valid(label):
@@ -243,12 +267,18 @@ func setup(is_headless: bool = false) -> void:
 	if not data.combat_positions_changed.is_connected(_on_combat_positions_changed):
 		data.combat_positions_changed.connect(_on_combat_positions_changed)
 	for zone: CombatZone in combat_zones:
+		var combat_window := VisualOverflowWindow.new()
+		zone.ally_side.overflow_window = combat_window
+		zone.opponent_side.overflow_window = combat_window
+		zone.ally_camp.overflow_window = VisualOverflowWindow.new()
+		_opponent_camp_windows[zone.opponent_camp] = VisualOverflowWindow.new()
+		_sync_opponent_preview_window(zone)
 		var completion_callback: Callable = func(_resolved: bool) -> void: _refresh_end_turn_button()
 		data.get_combat_location(combat_zones.find(zone)).isCombatResolved.value_changed.connect(completion_callback)
 		zone.ally_side.combat_column_provider = data.get_combat_column
 		zone.opponent_side.combat_column_provider = data.get_combat_column
 		zone.opponent_camp.position_provider = _opponent_preview_position.bind(combat_zones.find(zone))
-		var resize_callback: Callable = _refresh_grid_layout.bind(zone.opponent_camp, null, null, false)
+		var resize_callback: Callable = _on_zone_grid_transforms_changed.bind(zone)
 		if not zone.grid_transforms_changed.is_connected(resize_callback):
 			zone.grid_transforms_changed.connect(resize_callback)
 		if not zone.card_placement_requested.is_connected(_place_card_in_grid):
@@ -262,15 +292,121 @@ func setup(is_headless: bool = false) -> void:
 		var callback: Callable = _on_hand_layout_changed.bind(hand)
 		if not hand.layout_changed.is_connected(callback):
 			hand.layout_changed.connect(callback)
+	player_hand.overflow_window = VisualOverflowWindow.new()
+	player_hand.overflow_window.configure(7, 0)
+	player_hand.grouping_enabled = true
+	player_hand.group_exclusion = func(card: Card) -> bool:
+		return _pending_commands.has(card.cardData) or _pending_card_layouts.has(card.get_instance_id())
+	(get_parent() as Game).runtime.readiness_changed.connect(player_hand.request_group_refresh)
+	player_hand.request_group_refresh()
 	_formation_previews_ready = true
 	set_battlefield_focus(-1, 0.0)
+
+func _sync_opponent_preview_window(zone: CombatZone) -> bool:
+	var index: int = combat_zones.find(zone)
+	var location: CombatLocationData = (get_parent() as Game).game_data.get_combat_location(index)
+	var preview: bool = not location.isCombatStarted and not location.isCombatResolved.value
+	var reference: GridContainer3D = zone.opponent_side if preview else null
+	var window: VisualOverflowWindow = zone.opponent_side.overflow_window if preview else _opponent_camp_windows[zone.opponent_camp]
+	if zone.opponent_camp.overflow_window == window and zone.opponent_camp.overflow_reference == reference:
+		return false
+	zone.opponent_camp.overflow_reference = reference
+	zone.opponent_camp.overflow_window = window
+	return true
 
 func _on_combat_positions_changed(zone: GameZone.e) -> void:
 	var location: CombatZone = combat_zones[GameZone.location_index_of(zone)]
 	var grid: GridContainer3D = location.ally_side if GameZone.is_player_zone(zone) else location.opponent_side
 	_refresh_grid_layout(grid)
 
+func _related_overflow_grids(grid: GridContainer3D) -> Array[GridContainer3D]:
+	var related: Array[GridContainer3D] = []
+	if not grid.overflow_window:
+		return related
+	for zone: CombatZone in combat_zones:
+		for candidate: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			if candidate.overflow_window == grid.overflow_window:
+				related.append(candidate)
+	return related
+
+func _configure_grid_overflow(grid: GridContainer3D, exiting_node: Node = null) -> bool:
+	if not grid.overflow_window:
+		return false
+	var related: Array[GridContainer3D] = _related_overflow_grids(grid)
+	var content_columns: int = 0
+	for candidate: GridContainer3D in related:
+		content_columns = maxi(content_columns,
+			candidate.get_required_columns(exiting_node if exiting_node and exiting_node.get_parent() == candidate else null))
+	var reference: GridContainer3D = grid.get_overflow_reference()
+	return grid.overflow_window.configure_width(reference.get_overflow_width(), reference.spacing, content_columns)
+
+func _on_zone_grid_transforms_changed(zone: CombatZone) -> void:
+	# Configure and clamp each distinct window at this exact resize sample.
+	# Pre-combat opponent previews join the combat window; camps otherwise stay independent.
+	_sync_opponent_preview_window(zone)
+	for grid: GridContainer3D in [zone.ally_side, zone.ally_camp, zone.opponent_camp]:
+		_configure_grid_overflow(grid)
+	_advance_grid_overflow(zone.ally_side, _related_overflow_grids(zone.ally_side), 0.0)
+	_advance_grid_overflow(zone.ally_camp, [zone.ally_camp], 0.0)
+	if zone.opponent_camp.overflow_window != zone.ally_side.overflow_window:
+		_advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], 0.0)
+	_refresh_grid_layout(zone.opponent_camp, null, null, false)
+
+func refresh_overflow_grid(grid: GridContainer3D) -> void:
+	if is_instance_valid(grid) and grid.is_inside_tree():
+		_refresh_grid_layout(grid)
+
+func _advance_overflow_windows(delta: float) -> void:
+	for zone: CombatZone in combat_zones:
+		_advance_grid_overflow(zone.ally_side, _related_overflow_grids(zone.ally_side), delta)
+		_advance_grid_overflow(zone.ally_camp, [zone.ally_camp], delta)
+		if zone.opponent_camp.overflow_window != zone.ally_side.overflow_window:
+			_advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], delta)
+	if is_instance_valid(player_hand) and player_hand.overflow_window:
+		var movement: float = player_hand.overflow_window.advance(delta)
+		if not is_zero_approx(movement):
+			_shift_overflow_cards(player_hand, Vector3(-movement * 0.60, 0.0, 0.0))
+
+func _advance_grid_overflow(grid: GridContainer3D, peers: Array[GridContainer3D], delta: float) -> void:
+	if not is_instance_valid(grid) or not grid.overflow_window:
+		return
+	var movement: float = grid.overflow_window.advance(delta)
+	if is_zero_approx(movement):
+		return
+	for peer: GridContainer3D in peers:
+		if is_instance_valid(peer) and peer.is_inside_tree():
+			var reference: GridContainer3D = peer.get_overflow_reference()
+			var shift: Vector3 = reference.global_basis * Vector3(-movement * reference.spacing, 0.0, 0.0)
+			_shift_overflow_cards(peer, peer.global_basis.inverse() * shift)
+
+## Shift the slot, not the independent representation animation. Busy cards
+## retain their gameplay/drag position and are laid out when they settle.
+func _shift_overflow_cards(container: Node3D, distance: Vector3) -> void:
+	for child: Node in container.get_children():
+		if not child is Card or child.is_queued_for_deletion() or not child.is_node_ready():
+			continue
+		var card: Card = child as Card
+		if _defer_busy_card_layout(card, container):
+			continue
+		card.position += distance
+
+func scroll_grid_overflow(grid: GridContainer3D, columns: int) -> bool:
+	if not is_instance_valid(grid) or not grid.overflow_window:
+		return false
+	var old_offset: float = grid.overflow_window.offset
+	_configure_grid_overflow(grid)
+	grid.overflow_window.scroll(columns)
+	if grid.overflow_window.offset == old_offset:
+		return false
+	return true
+
 func _place_card_in_grid(card: Card, grid: GridContainer3D) -> void:
+	for zone: CombatZone in combat_zones:
+		if grid == zone.opponent_side or grid == zone.opponent_camp:
+			if _sync_opponent_preview_window(zone):
+				_refresh_grid_layout(zone.opponent_side)
+				_refresh_grid_layout(zone.opponent_camp)
+			break
 	var was_in_tree: bool = card.is_inside_tree()
 	var visual_start: Vector3 = card.card_representation.global_position if was_in_tree else Vector3.ZERO
 	if card.get_parent() != grid:
@@ -285,18 +421,28 @@ func _place_card_in_grid(card: Card, grid: GridContainer3D) -> void:
 	else:
 		card.card_representation.position = Vector3.ZERO
 	_refresh_grid_layout(grid, null, card)
+	var placed_visual_start: Vector3 = card.card_representation.global_position
+	_notify_movement_placed(card)
+	card.card_representation.global_position = placed_visual_start
 
 func _on_grid_layout_changed(exiting_node: Node, grid: GridContainer3D) -> void:
 	if exiting_node is Card:
 		exiting_node.scale.x = 1.0
 	_refresh_grid_layout(grid, exiting_node)
 
-func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, placed_card: Card = null, animate: bool = true) -> void:
+func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, placed_card: Card = null, animate: bool = true, sync_peers: bool = true) -> void:
 	if is_queued_for_deletion() or grid.is_queued_for_deletion() or not grid.is_inside_tree():
 		return
+	var clamped: bool = _configure_grid_overflow(grid, exiting_node)
 	var positions: Dictionary[Card, Vector3] = grid.get_card_positions(exiting_node)
 	for card: Card in positions:
-		if card == placed_card or _defer_busy_card_layout(card, grid):
+		if card == placed_card:
+			if clamped:
+				var placed_visual_start: Vector3 = card.card_representation.global_position
+				card.position = positions[card]
+				card.card_representation.global_position = placed_visual_start
+			continue
+		if _defer_busy_card_layout(card, grid):
 			continue
 		var target: Vector3 = positions[card]
 		if card.position.is_equal_approx(target) and card.card_representation.position.is_zero_approx():
@@ -310,6 +456,77 @@ func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, plac
 		card.scale.x = card.cardData.get_combat_size()
 		card.card_representation.global_position = visual_start
 		card.getAnimator().go_to_rest()
+	if clamped and sync_peers:
+		for peer: GridContainer3D in _related_overflow_grids(grid):
+			if peer != grid:
+				_refresh_grid_layout(peer, null, null, animate, false)
+
+func _snap_grid_overflow(grid: GridContainer3D) -> void:
+	var positions: Dictionary[Card, Vector3] = grid.get_card_positions()
+	for card: Card in positions:
+		if _defer_busy_card_layout(card, grid):
+			continue
+		card.position = positions[card]
+		card.scale.x = card.cardData.get_combat_size()
+
+func snap_hand_overflow(hand: CardHand) -> void:
+	# Recompute the extent before snapping, since grouping may have changed it.
+	hand.get_card_positions()
+	if hand.overflow_window:
+		hand.overflow_window.visual_offset = float(hand.overflow_window.offset)
+	var positions: Dictionary[Card, Vector3] = hand.get_card_positions()
+	for card: Card in positions:
+		if _defer_busy_card_layout(card, hand):
+			continue
+		card.position = positions[card]
+
+## Presentation-only: never invoked by selection prompts.
+func reveal_effect_card(data: CardData) -> bool:
+	if headless or not is_instance_valid(data):
+		return false
+	var game: Game = get_parent() as Game
+	if game and is_instance_valid(game.selection_manager) and game.selection_manager.is_selecting():
+		return false
+	var card: Card = get_card_view(data)
+	if not is_instance_valid(card):
+		return false
+	var parent: Node = card.get_parent()
+	if parent == player_hand and player_hand.overflow_window:
+		var was_grouped: bool = card.hand_group_hidden
+		if was_grouped:
+			card.hand_presentation_count += 1
+			player_hand.refresh_groups()
+		var changed: bool = player_hand.reveal_overflow_card(card)
+		# Effect presentations need the card visible immediately, even if a
+		# previous wheel movement was still travelling to the same target.
+		if changed or not is_equal_approx(player_hand.overflow_window.visual_offset, float(player_hand.overflow_window.offset)):
+			snap_hand_overflow(player_hand)
+		if was_grouped:
+			card.hand_presentation_count -= 1
+			player_hand.request_group_refresh()
+		return changed
+	if parent is GridContainer3D:
+		var grid: GridContainer3D = parent as GridContainer3D
+		if not grid.overflow_window:
+			return false
+		var clamped: bool = _configure_grid_overflow(grid)
+		if clamped:
+			grid.overflow_window.visual_offset = float(grid.overflow_window.offset)
+			for peer: GridContainer3D in _related_overflow_grids(grid):
+				_snap_grid_overflow(peer)
+		var positions: Dictionary[Card, Vector3] = grid.get_logical_card_positions()
+		if not positions.has(card) or is_zero_approx(grid.spacing):
+			return false
+		var width: int = data.get_combat_size()
+		var column: int = grid.get_overflow_column(positions[card], width)
+		var changed: bool = grid.overflow_window.reveal(column, width)
+		if not changed and is_equal_approx(grid.overflow_window.visual_offset, float(grid.overflow_window.offset)):
+			return false
+		grid.overflow_window.visual_offset = float(grid.overflow_window.offset)
+		for peer: GridContainer3D in _related_overflow_grids(grid):
+			_snap_grid_overflow(peer)
+		return changed
+	return false
 
 func _on_hand_layout_changed(exiting_node: Node, hand: CardHand) -> void:
 	_refresh_hand_layout(hand, [], exiting_node)
@@ -319,6 +536,10 @@ func _refresh_hand_layout(hand: CardHand, added_cards: Array[Card] = [], exiting
 		return
 	var positions: Dictionary[Card, Vector3] = hand.get_card_positions(exiting_node)
 	for card: Card in positions:
+		if not is_instance_valid(card) or card.is_queued_for_deletion() or not card.is_inside_tree() \
+				or not is_instance_valid(card.card_representation) or not card.card_representation.is_inside_tree() \
+				or not is_instance_valid(card.getAnimator()) or not card.getAnimator().is_inside_tree():
+			continue
 		if _defer_busy_card_layout(card, hand):
 			continue
 		var target: Vector3 = positions[card]
@@ -331,7 +552,7 @@ func _refresh_hand_layout(hand: CardHand, added_cards: Array[Card] = [], exiting
 			card.getAnimator().slide_to_position(target)
 
 func _defer_busy_card_layout(card: Card, container: Node3D) -> bool:
-	if _pending_commands.has(card.cardData):
+	if card.overflow_clip_exempt or _pending_commands.has(card.cardData):
 		return true
 	var animator: CardAnimator = card.getAnimator()
 	if not animator.is_being_dragged() and animator.current_animation_priority < CardAnimator.Priority.GAMEPLAY:
@@ -435,6 +656,8 @@ func get_target_node_for_zone(zone: GameZone.e) -> Node3D:
 func _get_or_create_card_for_zone_move(card_data: CardData) -> Card:
 	var card: Card = get_card_view(card_data) if card_data else null
 	if card and is_instance_valid(card):
+		if card.get_parent() == player_hand:
+			player_hand.reveal_card_for_presentation(card)
 		return card
 
 	if not card_data:
@@ -498,6 +721,14 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 	var visual_start: Vector3 = card.card_representation.global_position
 	GameUtility.reparentCardWithoutMovingRepresentation(card, target_node, final_local_target)
 	card.scale = Vector3.ONE
+	card.card_representation.global_position = visual_start
+	_notify_movement_placed(card)
+	if target_node is CardHand:
+		var updated_positions: Dictionary[Card, Vector3] = target_node.get_card_positions()
+		if updated_positions.has(card):
+			final_local_target = updated_positions[card]
+			final_local_target.y = 0.0
+			final_local_target.z = 0.0
 	card.card_representation.global_position = visual_start
 	var tween = card.getAnimator().move_to_position(final_local_target, duration)
 	if target_node is CardHand:
@@ -595,6 +826,7 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 	
 	# Reparent to destination hand
 	GameUtility.reparentCardWithoutMovingRepresentation(card, dest_hand)
+	_notify_movement_placed(card)
 	
 	# Wait for animation to complete
 	if not await tween.wait():
@@ -841,6 +1073,8 @@ func arrange_extra_deck_hand(castable_cards: Array[CardData]) -> void:
 func is_card_available_for_player_interaction(card: Card) -> bool:
 	if not is_instance_valid(card):
 		return false
+	if card.hand_group_hidden:
+		return false
 	if headless:
 		return true
 	var animator: CardAnimator = card.getAnimator()
@@ -900,16 +1134,32 @@ func set_player_card_hover(card: Card, hovered: bool) -> void:
 func animate_card_selection_preparation(card: Card) -> bool:
 	if headless:
 		return true
-	return await card.getAnimator().move_to_position(SELECTION_POSITION, 0.3).wait()
+	var game: Game = get_parent() as Game
+	var session: InteractionCoordinator.Session = game.interactions.current() if game else null
+	if session and session.kind == InteractionCoordinator.Kind.SELECTION \
+			and (card.get_parent() is CardHand or card.get_parent() is GridContainer3D):
+		card.overflow_clip_exempt = true
+	var completed: bool = await card.getAnimator().move_to_position(SELECTION_POSITION, 0.3).wait()
+	if not completed and is_instance_valid(card):
+		card.overflow_clip_exempt = false
+	return completed
 
 func register_selection_presentation_cleanup(session: InteractionCoordinator.Session, card: Card) -> void:
 	if headless:
 		return
 	session.add_cleanup(_restore_selection_presentation.bind(weakref(card), card.get_parent(), card.position, card.cardData.current_zone))
 
+func clear_selection_clip_exemption(card_ref: WeakRef) -> void:
+	var card: Card = card_ref.get_ref() as Card
+	if is_instance_valid(card):
+		card.overflow_clip_exempt = false
+
 func _restore_selection_presentation(card_ref: WeakRef, original_parent: Node, original_position: Vector3, original_zone: GameZone.e) -> void:
 	var card: Card = card_ref.get_ref() as Card
-	if not is_instance_valid(card) or not is_instance_valid(original_parent) \
+	if not is_instance_valid(card):
+		return
+	card.overflow_clip_exempt = false
+	if not is_instance_valid(original_parent) \
 			or not card.is_inside_tree() or card.get_parent() != original_parent or card.cardData.current_zone != original_zone:
 		return
 	card.getAnimator().cancel_animation()
@@ -932,7 +1182,8 @@ func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone:
 func animate_casting_preparation(card: Card, is_facedown: bool) -> bool:
 	if headless:
 		return true
-	
+	if card.get_parent() == player_hand:
+		player_hand.reveal_card_for_presentation(card)
 	GameUtility.reparentCardWithoutMovingRepresentation(card, get_parent())
 	return await card.getAnimator().cast_position(CASTING_POSITION, is_facedown).wait()
 
@@ -1045,6 +1296,10 @@ func on_combat_finished() -> void:
 			_playing_combat = false
 			blocking_presentation_changed.emit()
 			return
+		if not headless:
+			for participant: CardData in clash:
+				if reveal_effect_card(participant):
+					break
 		await _present_combat_clash(clash, hits)
 		if cancellation.is_cancelled():
 			_clear_deferred_combat_damage()
@@ -1057,7 +1312,7 @@ func on_combat_finished() -> void:
 				outcomes.append(record)
 				records.erase(record)
 		_reveal_combat_damage(outcomes)
-		await present_resolved_events(outcomes)
+		await present_resolved_events(outcomes, false)
 	if not cancellation.is_cancelled():
 		_reveal_combat_damage(records)
 		await present_resolved_events(records)
@@ -1089,50 +1344,128 @@ func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void
 
 func queue_resolved_event(record: Dictionary) -> void:
 	var data: Dictionary = record.get("data", {})
-	if record.get("success", false) and (data.get("deck_to_hand", false) or data.has("presentation")):
+	var auto_only: bool = record.get("event_type") != EffectType.Type.MOVE_CARD \
+		and not record.get("affected_cards", []).is_empty()
+	if record.get("success", false) and (data.get("deck_to_hand", false) or data.has("presentation") or auto_only):
 		if _collecting_combat and record.get("event_type") == EffectType.Type.DEAL_DAMAGE and data.get("combat_damage", false):
 			_combat_presentations.append(record)
 		else:
 			_pending_presentations.append(record)
 
-func flush_resolved_events() -> void:
+func flush_resolved_events(allow_auto_scroll: bool = true) -> bool:
 	if _presenting_events:
 		await presentations_flushed
-		return
+		return false
 	_presenting_events = true
+	var scrolled: bool = false
 	while not _pending_presentations.is_empty():
 		var records: Array[Dictionary] = _pending_presentations
 		_pending_presentations = []
-		await present_resolved_events(records)
+		if await present_resolved_events(records, allow_auto_scroll and not scrolled):
+			scrolled = true
 	_presenting_events = false
 	presentations_flushed.emit()
+	return scrolled
 
-func present_resolved_events(records: Array) -> void:
+func _presentation_card(record: Dictionary) -> CardData:
+	var data: Dictionary = record.get("data", {})
+	var visual: Dictionary = data.get("presentation", {})
+	if visual.has("card"):
+		return visual.get("card") as CardData
+	if data.get("deck_to_hand", false):
+		return data.get("target") as CardData
+	return null
+
+func _presentation_candidates(record: Dictionary) -> Array[CardData]:
+	var result: Array[CardData] = []
+	for affected: Variant in record.get("affected_cards", []):
+		if affected is CardData and affected not in result:
+			result.append(affected as CardData)
+	var card: CardData = _presentation_card(record)
+	if card and card not in result:
+		result.append(card)
+	return result
+
+func present_resolved_events(records: Array, allow_auto_scroll: bool = true) -> bool:
 	var event_groups: Dictionary = {}
+	var hand_cards_reserved: bool = false
+	var draw_reservations: Array[WeakRef] = []
+	var scrolled: bool = false
 	for record: Dictionary in records:
 		if not record.get("success", false):
 			continue
 		var event_type: EffectType.Type = record.get("event_type", EffectType.Type.NONE)
+		if not headless and ((event_type in [EffectType.Type.DEAL_DAMAGE, EffectType.Type.HEAL,
+				EffectType.Type.PUMP, EffectType.Type.SWITCH_POSITIONS] \
+				and record.get("data", {}).has("presentation")) \
+				or (event_type == EffectType.Type.MOVE_CARD and record.get("data", {}).get("deck_to_hand", false))):
+			var card: Card = get_card_view(_presentation_card(record))
+			if is_instance_valid(card) and card.get_parent() == player_hand:
+				card.hand_presentation_count += 1
+				hand_cards_reserved = true
+				if event_type == EffectType.Type.MOVE_CARD:
+					draw_reservations.append(weakref(card))
 		if not event_groups.has(event_type):
 			event_groups[event_type] = []
 		event_groups[event_type].append(record)
+	if hand_cards_reserved:
+		player_hand.refresh_groups()
+	if allow_auto_scroll and not headless:
+		for record: Dictionary in records:
+			if not record.get("success", false):
+				continue
+			for candidate: CardData in _presentation_candidates(record):
+				if reveal_effect_card(candidate):
+					scrolled = true
+					break
+			if scrolled:
+				break
 	for event_type: EffectType.Type in event_groups:
 		var group: Array = event_groups[event_type]
 		match event_type:
 			EffectType.Type.MOVE_CARD:
 				await _present_deck_to_hand_events(group)
+				for card_ref: WeakRef in draw_reservations:
+					_finish_hand_card_presentation(card_ref)
 			EffectType.Type.DEAL_DAMAGE, EffectType.Type.HEAL, EffectType.Type.PUMP, EffectType.Type.SWITCH_POSITIONS:
 				_present_floating_text_events(group)
 			_:
-				push_error("GameView: no presentation handler for " + EffectType.type_to_string(event_type))
+				for record: Dictionary in group:
+					if record.get("data", {}).has("presentation"):
+						push_error("GameView: no presentation handler for " + EffectType.type_to_string(event_type))
+						break
+	return scrolled
 
 func _present_floating_text_events(records: Array) -> void:
 	if headless:
 		return
 	for record: Dictionary in records:
 		var data: Dictionary = record.get("data", {})
+		if not data.has("presentation"):
+			continue
 		var presentation: Dictionary = data["presentation"]
-		AnimationsManagerAL.show_floating_text(get_parent(), presentation["position"], presentation["text"], presentation["color"])
+		var position: Vector3 = presentation["position"]
+		var card_data: CardData = presentation.get("card") as CardData
+		var card: Card = get_card_view(card_data)
+		if is_instance_valid(card) and card.get_parent() == player_hand:
+			var positions: Dictionary[Card, Vector3] = player_hand.get_card_positions()
+			if positions.has(card):
+				card.position = positions[card]
+			position = card.global_position
+		elif is_instance_valid(card) and card.get_parent() is GridContainer3D \
+				and (card.get_parent() as GridContainer3D).overflow_window:
+			position = card.global_position
+		var tween: Tween = AnimationsManagerAL.show_floating_text(get_parent(), position, presentation["text"], presentation["color"])
+		if is_instance_valid(card) and card.get_parent() == player_hand:
+			tween.finished.connect(_finish_hand_card_presentation.bind(weakref(card)), CONNECT_ONE_SHOT)
+
+func _finish_hand_card_presentation(card_ref: WeakRef) -> void:
+	var card: Card = card_ref.get_ref() as Card
+	if not is_instance_valid(card):
+		return
+	card.hand_presentation_count = maxi(0, card.hand_presentation_count - 1)
+	if card.get_parent() == player_hand:
+		player_hand.request_group_refresh()
 
 func _present_deck_to_hand_events(records: Array) -> void:
 	var groups: Dictionary = {}
@@ -1245,13 +1578,15 @@ func set_battlefield_focus(index: int, duration: float = _FOCUS_TWEEN_DURATION) 
 	if duration > 0.0:
 		tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 		_focus_tween = tween
-
 	if index == -1:
 		# Wide view: shrink all zones to a third of their width and tile them edge-to-edge
 		# so location 1/2/3 each occupy the left/middle/right third of the screen.
 		var wide_spacing := combat_zones[1].get_compact_width()
 		for i in range(combat_zones.size()):
 			combat_zones[i].set_compact(true, duration)
+			for grid: GridContainer3D in [combat_zones[i].ally_side, combat_zones[i].opponent_side,
+					combat_zones[i].ally_camp, combat_zones[i].opponent_camp]:
+				_refresh_grid_layout(grid)
 			var offset := (i - 1) * wide_spacing
 			var target := _reference_zone_position + Vector3(offset, 0.0, 0.0)
 			if tween:
@@ -1262,6 +1597,9 @@ func set_battlefield_focus(index: int, duration: float = _FOCUS_TWEEN_DURATION) 
 		# Focused zone goes to the reference position at full size; others offset by their distance from focused index
 		for i in range(combat_zones.size()):
 			combat_zones[i].set_compact(false, duration)
+			for grid: GridContainer3D in [combat_zones[i].ally_side, combat_zones[i].opponent_side,
+					combat_zones[i].ally_camp, combat_zones[i].opponent_camp]:
+				_refresh_grid_layout(grid)
 			var offset := (i - index) * _FOCUS_SPACING
 			var target := _reference_zone_position + Vector3(offset, 0.0, 0.0)
 			if tween:

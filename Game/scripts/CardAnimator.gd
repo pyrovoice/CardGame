@@ -9,6 +9,7 @@ var _flip_tween: Tween
 var current_state: AnimationState = AnimationState.IDLE
 var current_animation_priority: int = -1
 var _current_animation_name: String = ""
+var _layout_representation_target: Vector3 = Vector3.ZERO
 
 var is_outside_hand_zone: bool = false
 var target_drag_location: Vector3 = Vector3.ZERO
@@ -148,12 +149,20 @@ func cast_position(target_position: Vector3, should_turn_over: bool = false) -> 
 	return animation
 
 func slide_to_position(target_pos: Vector3, duration: float = 0.3) -> Playback:
+	var representation_target: Vector3 = _layout_representation_target \
+		if current_animation_priority == Priority.LAYOUT else card.card_representation.position
+	# A cosmetic return already has a zero destination. Preserve that destination
+	# when layout interrupts it, rather than freezing its transient offset.
+	if current_animation_priority == Priority.REST:
+		representation_target = Vector3.ZERO
 	var animation: Playback = _start_animation(Priority.LAYOUT, "slide_to_position")
 	if animation.tween:
+		_layout_representation_target = representation_target
+		card.setPositionWithoutMovingRepresentation(target_pos)
 		var tween: Tween = animation.tween
 		tween.set_ease(Tween.EASE_OUT)
 		tween.set_trans(Tween.TRANS_CUBIC)
-		tween.tween_property(card, "position", target_pos, duration)
+		tween.tween_property(card.card_representation, "position", representation_target, duration)
 	return animation
 
 func go_to_rest(duration: float = 0.15) -> Playback:
@@ -287,7 +296,7 @@ func make_small() -> Tween:
 	card.highlight_mesh.scale = CARD_HIGHLIGHT_SCALE_SMALL
 	var t = _setup_size_tween()
 	t.tween_property(card.card_representation.mesh, "size", CARD_MESH_SIZE_SMALL, makeSmallTime)
-	t.tween_callback(func(): (card.collision_shape_3d.shape as BoxShape3D).size = CARD_COLLISION_SIZE_SMALL)
+	t.tween_callback(func(): card.set_collision_shape_size(CARD_COLLISION_SIZE_SMALL))
 	return t
 
 func make_big() -> Tween:
@@ -298,7 +307,7 @@ func make_big() -> Tween:
 	var t = _setup_size_tween()
 	t.tween_property(card.card_representation.mesh, "size", CARD_MESH_SIZE_BIG, makeBigTime)
 	t.finished.connect(func():
-		(card.collision_shape_3d.shape as BoxShape3D).size = CARD_COLLISION_SIZE_BIG
+		card.set_collision_shape_size(CARD_COLLISION_SIZE_BIG)
 		card.highlight_mesh.scale = CARD_HIGHLIGHT_SCALE_BIG
 	)
 	return t
@@ -310,6 +319,10 @@ func is_available_for_interaction() -> bool:
 
 func is_being_dragged() -> bool:
 	return current_state == AnimationState.PLAYER_CONTROLLED
+
+func is_detached_overflow_presentation() -> bool:
+	return is_being_dragged() or (current_animation_priority >= Priority.GAMEPLAY \
+		and _current_animation_name in ["draw_card", "move_to_position", "cast_position", "settle_to_slot"])
 
 func start_drag():
 	if is_available_for_interaction():

@@ -190,7 +190,9 @@ func get_game_state() -> Dictionary:
 		"player_points": player_points.value,
 		"player_gold": player_gold.value,
 		"danger_level": danger_level.value,
-		"current_turn": current_turn.value
+		"current_turn": current_turn.value,
+		"combat_locations": _serialize_combat_locations(),
+		"lieutenants": _serialize_lieutenants()
 	}
 
 func reset_game():
@@ -203,12 +205,9 @@ func reset_game():
 	danger_level.value = 0
 	current_turn.value = 1
 	
-	# Reset capture values
-	for c in combatLocationDatas:
-		c.player_capture_current.setValue(0)
-		c.opponent_capture_current.setValue(0)
-		c.player_capture_threshold.setValue(10)
-		c.opponent_capture_threshold.setValue(10)
+	# Reset both sides' location life without replacing reactive bindings.
+	for c: CombatLocationData in combatLocationDatas:
+		c.reset_life()
 	reset_combat_resolution_flags()
 	
 	# New combat: reset each Lieutenant's since-last-conquest refill counter
@@ -480,7 +479,7 @@ func parse_zone_string_to_enum(zone_str: String, from_player_perspective: bool) 
 
 ## Serialize complete game state to dictionary (for save/load/undo)
 func serialize() -> Dictionary:
-	var data = {
+	var data: Dictionary = {
 		"version": 1,
 		"player_stats": {
 			"life": player_life.value,
@@ -493,7 +492,9 @@ func serialize() -> Dictionary:
 		},
 		"zones": {},
 		"positions": {},
-		"combat_spots": {}
+		"combat_spots": {},
+		"combat_locations": _serialize_combat_locations(),
+		"lieutenants": _serialize_lieutenants()
 	}
 	
 	# Serialize each zone (use GameZone.get_as_string() for keys)
@@ -501,6 +502,25 @@ func serialize() -> Dictionary:
 		data["zones"][GameZone.get_as_string(zone)] = _serialize_card_array(_cards_by_zone[zone])
 	
 	return data
+
+func _serialize_combat_locations() -> Array[Dictionary]:
+	var locations: Array[Dictionary] = []
+	for location: CombatLocationData in combatLocationDatas:
+		locations.append(location.serialize())
+	return locations
+
+func _serialize_lieutenants() -> Array[Dictionary]:
+	var lieutenants: Array[Dictionary] = []
+	for lieutenant: LieutenantData in lieutenant_datas:
+		lieutenants.append({
+			"role": lieutenant.role,
+			"gold": lieutenant.gold.value,
+			"total_refills": lieutenant.total_refills,
+			"refills_since_reset": lieutenant.refills_since_reset,
+			"player_wins": lieutenant.player_wins,
+			"lieutenant_wins": lieutenant.lieutenant_wins,
+		})
+	return lieutenants
 
 func _serialize_card_array(cards: Array[CardData]) -> Array:
 	var result = []
@@ -510,7 +530,7 @@ func _serialize_card_array(cards: Array[CardData]) -> Array:
 
 ## Create a deep copy for undo system
 func duplicate_state() -> GameData:
-	var copy = GameData.new()
+	var copy: GameData = GameData.new()
 	
 	# Copy player stats (SignalInt values)
 	copy.player_life.value = player_life.value
@@ -520,6 +540,18 @@ func duplicate_state() -> GameData:
 	copy.commander_gold.value = commander_gold.value
 	copy.danger_level.value = danger_level.value
 	copy.current_turn.value = current_turn.value
+	copy.combatLocationDatas.clear()
+	for location: CombatLocationData in combatLocationDatas:
+		copy.combatLocationDatas.append(location.duplicate_state())
+	for lieutenant: LieutenantData in lieutenant_datas:
+		var copied_lieutenant: LieutenantData = copy.get_lieutenant_data_by_role(lieutenant.role)
+		copied_lieutenant.gold.value = lieutenant.gold.value
+		copied_lieutenant.total_refills = lieutenant.total_refills
+		copied_lieutenant.refills_since_reset = lieutenant.refills_since_reset
+		copied_lieutenant.player_wins = lieutenant.player_wins
+		copied_lieutenant.lieutenant_wins = lieutenant.lieutenant_wins
+	copy._combat_columns = _combat_columns.duplicate()
+	copy._locked_combat_zones = _locked_combat_zones.duplicate()
 	
 	# Deep copy all zone arrays
 	for zone in _cards_by_zone:

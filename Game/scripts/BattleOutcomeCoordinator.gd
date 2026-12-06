@@ -25,6 +25,8 @@ func apply_location_damage(damage: int, player_damage: bool, view: CombatZone) -
 	_game.runtime.apply_location_damage(index, damage, player_damage)
 
 func check_battle_end() -> bool:
+	if _game.runtime.outcomes.has_pending_captures():
+		return false
 	var result: MatchOutcomeRules.Result = _game.runtime.outcomes.result()
 	if result == MatchOutcomeRules.Result.ONGOING:
 		return false
@@ -32,10 +34,10 @@ func check_battle_end() -> bool:
 	return true
 
 func check_captures() -> void:
-	_game.runtime.outcomes.check_captures()
+	await _game.runtime.outcomes.check_captures()
 
 func capture(view: CombatZone, by_player: bool) -> void:
-	_game.runtime.outcomes.capture(_game.game_view.get_combat_zones().find(view), by_player)
+	await _game.runtime.outcomes.capture(_game.game_view.get_combat_zones().find(view), by_player)
 
 func _present_capture(index: int, by_player: bool) -> void:
 	var view: CombatZone = _game.game_view.get_combat_zones()[index]

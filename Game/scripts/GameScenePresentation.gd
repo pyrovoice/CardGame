@@ -4,6 +4,10 @@ class_name GameScenePresentation
 var _game_ref: WeakRef
 var _movement_batch_depth: int = 0
 var _pending_movements: Dictionary[CardData, CardAnimator.Playback] = {}
+var _movement_batch_scrolled: bool = false
+var _flushing_movement_batch: bool = false
+var _effect_scroll_stack: Array[bool] = []
+var _effect_scrolled_before_flush: bool = false
 var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
@@ -47,13 +51,20 @@ func queue_resolved_event(record: Dictionary) -> void:
 	_game.game_view.queue_resolved_event(record)
 
 func flush_resolved_events() -> void:
-	await _game.game_view.flush_resolved_events()
+	var allow_auto_scroll: bool = not _effect_scrolled_before_flush \
+		and (_effect_scroll_stack.is_empty() or not _effect_scroll_stack.back())
+	_effect_scrolled_before_flush = false
+	var scrolled: bool = await _game.game_view.flush_resolved_events(allow_auto_scroll)
+	if scrolled and not _effect_scroll_stack.is_empty():
+		_effect_scroll_stack[_effect_scroll_stack.size() - 1] = true
 
 func defer_combat_damage(target: CardData, amount: int) -> void:
 	_game.game_view.defer_combat_damage(target, amount)
 
 func create_card(card: CardData, zone: GameZone.e) -> void:
 	_game.game_view.create_card_view(card, zone)
+	if not _effect_scroll_stack.is_empty():
+		_maybe_scroll_to_movement(card)
 
 func focus_combat_location(index: int) -> void:
 	if not _game.game_view.headless:
@@ -61,11 +72,17 @@ func focus_combat_location(index: int) -> void:
 		_game.game_view.set_battlefield_focus(index)
 
 func destroy_card(card: CardData) -> void:
+	if not _effect_scroll_stack.is_empty():
+		_maybe_scroll_to_movement(card)
+	if _pending_movements.has(card):
+		await _pending_movements[card].wait()
 	_game.game_view.destroy_card_view(card)
 
 func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
-	if _movement_batch_depth > 0 and GameZone.is_in_play(origin) and GameZone.is_in_play(destination):
+	if _movement_batch_depth > 0 and GameZone.is_in_play(origin) \
+			and (GameZone.is_in_play(destination) or destination in [
+				GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]):
 		# A second move of the same card must not replace its unfinished first move.
 		if _pending_movements.has(card):
 			await _pending_movements[card].wait()
@@ -79,7 +96,21 @@ func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, inde
 		if not cancellation.is_cancelled():
 			await _animate_move(card, origin, destination, index)
 
+func begin_effect_presentation() -> void:
+	_effect_scroll_stack.append(false)
+
+func end_effect_presentation(completed: bool = true) -> void:
+	if not _effect_scroll_stack.is_empty():
+		var scrolled: bool = _effect_scroll_stack.pop_back()
+		if scrolled and completed:
+			if _effect_scroll_stack.is_empty():
+				_effect_scrolled_before_flush = true
+			else:
+				_effect_scroll_stack[_effect_scroll_stack.size() - 1] = true
+
 func begin_movement_batch() -> void:
+	if _movement_batch_depth == 0:
+		_movement_batch_scrolled = false
 	_movement_batch_depth += 1
 
 func finish_movement_batch() -> void:
@@ -87,7 +118,11 @@ func finish_movement_batch() -> void:
 		push_error("Movement batch finished without a matching begin")
 		return
 	_movement_batch_depth -= 1
+	if _movement_batch_depth > 0:
+		return
+	_flushing_movement_batch = true
 	await _flush_movements()
+	_flushing_movement_batch = false
 
 func _flush_movements() -> void:
 	var pending: Dictionary[CardData, CardAnimator.Playback] = _pending_movements.duplicate()
@@ -101,6 +136,11 @@ func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZon
 	completion.finish(CardAnimator.Playback.Status.COMPLETED)
 
 func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
+	var scrolled: Array[bool] = [_maybe_scroll_to_movement(card)]
+	var reveal_destination: Callable = func(data: CardData) -> void:
+		if not scrolled[0]:
+			scrolled[0] = _maybe_scroll_to_movement(data)
+	_game.game_view.set_movement_reveal_callback(card, reveal_destination)
 	if (origin == GameZone.e.DECK_PLAYER and destination == GameZone.e.HAND_PLAYER) or \
 			(origin == GameZone.e.DECK_COMMANDER and destination == GameZone.e.HAND_COMMANDER):
 		await _game.game_view.animate_deck_to_hand(card, destination)
@@ -112,6 +152,23 @@ func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, 
 		await _game.game_view.animate_card_to_graveyard(card, destination)
 	else:
 		await _game.game_view.move_card_to_zone(card, destination)
+	_game.game_view.clear_movement_reveal_callback(card, reveal_destination)
+	if not scrolled[0]:
+		_maybe_scroll_to_movement(card)
+
+func _maybe_scroll_to_movement(card: CardData) -> bool:
+	if _game.game_view.headless or (is_instance_valid(_game.selection_manager) and _game.selection_manager.is_selecting()):
+		return false
+	if ((_movement_batch_depth > 0 or _flushing_movement_batch) and _movement_batch_scrolled) \
+			or (not _effect_scroll_stack.is_empty() and _effect_scroll_stack.back()):
+		return false
+	if not _game.game_view.reveal_effect_card(card):
+		return false
+	if _movement_batch_depth > 0 or _flushing_movement_batch:
+		_movement_batch_scrolled = true
+	if not _effect_scroll_stack.is_empty():
+		_effect_scroll_stack[_effect_scroll_stack.size() - 1] = true
+	return true
 
 func prepare_drawn_card(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
 	_game.game_view.prepare_drawn_card(card, origin, destination)
@@ -160,7 +217,7 @@ func location_damage(index: int, damage: int, by_player: bool) -> void:
 	queue_resolved_event({
 		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
 		"data": {"combat_damage": true, "presentation": {"position": view.global_position,
-			"text": "+" + str(damage) + " Capture", "color": Color.BLUE if by_player else Color.RED}}
+			"text": "-" + str(damage) + " Location Life", "color": Color.BLUE if by_player else Color.RED}}
 	})
 
 func reveal_card(card: CardData) -> void:

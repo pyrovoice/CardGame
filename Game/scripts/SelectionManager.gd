@@ -41,6 +41,8 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 	var player_selection_script = load("res://Game/scripts/PlayerSelection.gd")
 	current_selection = player_selection_script.new(request, request.pool, request.context)
 	game_reference = game_ref
+	if not game_ref.game_view.headless:
+		game_ref.game_view.player_hand.set_grouping_suspended(true)
 	
 	# Check if all possible cards are in the same container zone
 	var container_zone = _get_container_zone_if_all_same(request.pool)
@@ -228,6 +230,9 @@ func _end_selection():
 			hm.onHighlight()
 	
 	# Clear selection state
+	var game: Game = game_reference as Game
+	if game and not game.game_view.headless:
+		game.game_view.player_hand.set_grouping_suspended(false)
 	current_selection = null
 	game_reference = null
 	casting_card = null

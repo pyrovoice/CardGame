@@ -23,6 +23,8 @@ signal grid_transforms_changed
 const COMPACT_WIDTH_SCALE := 1.0 / 3.0
 const COMPACT_GRID_X := -0.605
 const _DEFAULT_RESIZE_DURATION := 0.35
+# One third of the standard CardRepresentation plane's 0.55-unit width.
+const OVERFLOW_EDGE_MARGIN: float = 0.55 / 3.0
 
 var is_compact: bool = false
 var _base_mesh_size: Vector2
@@ -35,16 +37,14 @@ func bind_location(data: CombatLocationData) -> void:
 	if location_data:
 		_unbind_location()
 	location_data = data
-	location_fill_player.setup_capture_bar(data.player_capture_current, data.player_capture_threshold)
-	location_fill_opponent.setup_capture_bar(data.opponent_capture_current, data.opponent_capture_threshold)
+	location_fill_player.setup_life_bar(data.player_life, CombatLocationData.STARTING_LIFE)
+	location_fill_opponent.setup_life_bar(data.opponent_life, CombatLocationData.STARTING_LIFE)
 	data.isCombatResolved.value_changed.connect(update_resolve_fight_display)
 	update_resolve_fight_display(data.isCombatResolved.value)
 
 func _unbind_location() -> void:
-	location_data.player_capture_current.value_changed.disconnect(location_fill_player.setCurrentValue)
-	location_data.player_capture_threshold.value_changed.disconnect(location_fill_player.setMaximum)
-	location_data.opponent_capture_current.value_changed.disconnect(location_fill_opponent.setCurrentValue)
-	location_data.opponent_capture_threshold.value_changed.disconnect(location_fill_opponent.setMaximum)
+	location_data.player_life.value_changed.disconnect(location_fill_player.setCurrentValue)
+	location_data.opponent_life.value_changed.disconnect(location_fill_opponent.setCurrentValue)
 	location_data.isCombatResolved.value_changed.disconnect(update_resolve_fight_display)
 	location_data = null
 
@@ -82,7 +82,7 @@ func set_location_highlight(active: bool) -> void:
 func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> void:
 	"""Smoothly shrink (or restore) this zone's floor and collision width for the overview.
 	Grid positions animate in sync; a zero duration also snaps an in-progress transition."""
-	if compact == is_compact and duration > 0.0:
+	if compact == is_compact and duration > 0.0 and not (_resize_tween and _resize_tween.is_valid()):
 		return
 	is_compact = compact
 
@@ -94,10 +94,12 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 		_resize_tween.kill()
 	_resize_tween = null
 	var starting_grid_x: Dictionary[GridContainer3D, float] = {}
+	var starting_grid_width: Dictionary[GridContainer3D, float] = {}
 	for grid: GridContainer3D in _authored_grid_x:
 		starting_grid_x[grid] = grid.position.x
+		starting_grid_width[grid] = grid.overflow_width
 	if duration <= 0.0:
-		_set_grid_positions(1.0, starting_grid_x, compact)
+		_set_grid_positions(1.0, starting_grid_x, starting_grid_width, compact)
 		if floor_mesh.mesh is QuadMesh:
 			floor_mesh.mesh.size.x = target_mesh_width
 		if collision_shape.shape is BoxShape3D:
@@ -110,12 +112,14 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 
 	if collision_shape.shape is BoxShape3D:
 		_resize_tween.tween_property(collision_shape.shape, "size:x", target_collision_width, duration)
-	_resize_tween.tween_method(_set_grid_positions.bind(starting_grid_x, compact), 0.0, 1.0, duration)
+	_resize_tween.tween_method(_set_grid_positions.bind(starting_grid_x, starting_grid_width, compact), 0.0, 1.0, duration)
 
-func _set_grid_positions(progress: float, starting_grid_x: Dictionary[GridContainer3D, float], compact: bool) -> void:
+func _set_grid_positions(progress: float, starting_grid_x: Dictionary[GridContainer3D, float], starting_grid_width: Dictionary[GridContainer3D, float], compact: bool) -> void:
 	for grid: GridContainer3D in _authored_grid_x:
 		var target_x: float = COMPACT_GRID_X if compact else _authored_grid_x[grid]
 		grid.position.x = lerpf(starting_grid_x[grid], target_x, progress)
+		var target_width: float = (3.0 if compact else 6.0) * grid.spacing
+		grid.overflow_width = lerpf(starting_grid_width[grid], target_width, progress)
 	grid_transforms_changed.emit()
 
 func get_compact_width() -> float:
@@ -134,6 +138,8 @@ func _ready() -> void:
 
 	for grid: GridContainer3D in [ally_side, opponent_side, ally_camp, opponent_camp]:
 		_authored_grid_x[grid] = grid.position.x
+		grid.overflow_width = 6.0 * grid.spacing
+		grid.overflow_edge_margin = OVERFLOW_EDGE_MARGIN
 
 	# Connect to child changes for both sides
 	ally_side.child_entered_tree.connect(_on_child_change)

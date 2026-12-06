@@ -23,6 +23,7 @@ class Session extends RefCounted:
 	var is_open: bool = true
 	var cancelled: bool = false
 	var cancellation := CancellationScope.new()
+	var cancellation_target: CancellationScope
 	var _cleanups: Array[Callable] = []
 
 	func add_cleanup(cleanup: Callable) -> void:
@@ -98,6 +99,8 @@ func _close(session: Session, cancelled: bool, result: Variant = null) -> void:
 	session.is_open = false
 	session.cancelled = cancelled
 	session.cancellation.cancelled = cancelled
+	if cancelled and session.cancellation_target:
+		session.cancellation_target.cancelled = true
 	while current() != session:
 		_close(current(), true)
 	for index: int in range(session._cleanups.size() - 1, -1, -1):

@@ -1,9 +1,31 @@
 extends RefCounted
 class_name CombatLocationData
 
-var player_capture_threshold = SignalInt.new(10)
-var player_capture_current = SignalInt.new(0)
-var opponent_capture_threshold = SignalInt.new(10)
-var opponent_capture_current = SignalInt.new(0)
+const STARTING_LIFE: int = 10
+
+var player_life: SignalInt = SignalInt.new(STARTING_LIFE)
+var opponent_life: SignalInt = SignalInt.new(STARTING_LIFE)
+var reset_revision: int = 0
 var isCombatResolved: SignalBool = SignalBool.new(false)
 var isCombatStarted: bool = false
+
+func reset_life() -> void:
+	reset_revision += 1
+	player_life.value = STARTING_LIFE
+	opponent_life.value = STARTING_LIFE
+
+func serialize() -> Dictionary:
+	return {
+		"player_life": player_life.value,
+		"opponent_life": opponent_life.value,
+		"isCombatStarted": isCombatStarted,
+		"isCombatResolved": isCombatResolved.value,
+	}
+
+func duplicate_state() -> CombatLocationData:
+	var copy: CombatLocationData = CombatLocationData.new()
+	copy.player_life.value = player_life.value
+	copy.opponent_life.value = opponent_life.value
+	copy.isCombatStarted = isCombatStarted
+	copy.isCombatResolved.value = isCombatResolved.value
+	return copy

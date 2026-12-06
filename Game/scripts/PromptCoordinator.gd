@@ -63,6 +63,7 @@ func present_combat_placement(session: InteractionCoordinator.Session, card: Car
 			indicator.hide()
 			indicator.queue_free()
 		combat_slot_indicators.clear()
+		_game.game_view.refresh_overflow_grid(grid)
 		combat_placement_settled.emit())
 	_game.player_control.leftClick.connect(click)
 	session.add_cleanup(func() -> void:
@@ -75,7 +76,9 @@ func present_combat_placement(session: InteractionCoordinator.Session, card: Car
 		grid.add_child(indicator)
 		indicator.position = Vector3((column + (card.get_combat_size() - 1) / 2.0) * grid.spacing,
 			0.16, (column / grid.grid_size_x) * grid.spacing)
+		indicator.update_overflow()
 		combat_slot_indicators.append(indicator)
+	_game.game_view.refresh_overflow_grid(grid)
 	if selected.is_empty() and session.is_open:
 		await combat_placement_settled
 	return selected[0] if not selected.is_empty() and session.is_open else -1
@@ -86,6 +89,7 @@ func present_selection(session: InteractionCoordinator.Session, request: Selecti
 		if card:
 			if not session.parent or session.parent.kind != InteractionCoordinator.Kind.CAST or session.parent.source != request.casting_card:
 				_game.game_view.register_selection_presentation_cleanup(session, card)
+			session.add_cleanup(_game.game_view.clear_selection_clip_exemption.bind(weakref(card)))
 			if not await _game.game_view.animate_card_selection_preparation(card):
 				return null
 			if not session.is_open:

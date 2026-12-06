@@ -44,7 +44,9 @@ func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) ->
 	parameters = parameters.duplicate()
 	parameters["ResolutionContext"] = context
 	effect_depth += 1
+	_game.presentation.begin_effect_presentation()
 	var result: OperationResult = await effect._resolve(parameters, source, _game)
+	_game.presentation.end_effect_presentation(not context.is_cancelled() and result.status != OperationResult.Status.CANCELLED)
 	effect_depth -= 1
 	if context.is_cancelled() or result.status == OperationResult.Status.CANCELLED:
 		result.status = OperationResult.Status.CANCELLED
@@ -61,6 +63,8 @@ func request_state_checks() -> void:
 
 func _state_snapshot() -> Array:
 	var state: Array = [_game.game_data.player_life.value, _game.game_data.player_points.value]
+	for location: CombatLocationData in _game.game_data.combatLocationDatas:
+		state.append([location.player_life.value, location.opponent_life.value])
 	for card: CardData in _game.game_data.get_cards_in_play():
 		state.append([card, card.current_zone, card.getDamage(), card.power, card.toughness])
 	return state
@@ -80,30 +84,37 @@ func _settle_state_checks() -> void:
 func resolve_queue() -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
 	if cancellation.is_cancelled():
+		_game.outcomes.cancel_pending_captures()
 		return
-	if effect_depth > 0 or event_batch_depth > 0 or is_checking_state:
+	if effect_depth > 0 or event_batch_depth > 0 or is_checking_state or is_resolving_triggers:
 		return
-	await _game.presentation.flush_resolved_events()
-	if cancellation.is_cancelled():
-		return
-	await _settle_state_checks()
-	if cancellation.is_cancelled():
-		return
-	await _game.presentation.flush_resolved_events()
-	if cancellation.is_cancelled():
-		return
-	if is_resolving_triggers:
-		print("⚠️ [RESOLVABLE QUEUE] Already resolving, skipping nested resolution")
-		return
-	if not trigger_queue.has_resolvables() and countdown_sacrifices.is_empty():
-		return
-	print("🔄 [RESOLVABLE QUEUE] Starting resolution (", trigger_queue.size(), " resolvables)")
+	# Acquire authority before the first presentation await, not after it.
 	is_resolving_triggers = true
-	while not cancellation.is_cancelled() and (trigger_queue.has_resolvables() or not countdown_sacrifices.is_empty()):
-		while not cancellation.is_cancelled() and trigger_queue.has_resolvables():
+	await _drain_queue(cancellation)
+	if cancellation.is_cancelled():
+		_game.outcomes.cancel_pending_captures()
+	is_resolving_triggers = false
+
+func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> void:
+	while not cancellation.is_cancelled():
+		await _game.presentation.flush_resolved_events()
+		if cancellation.is_cancelled():
+			return
+		await _settle_state_checks()
+		if cancellation.is_cancelled():
+			return
+		await _game.presentation.flush_resolved_events()
+		if cancellation.is_cancelled():
+			return
+		# State-based capture cleanup precedes queued triggers. Once the batch
+		# completes, its triggers have priority over capture rewards.
+		if state_defer_depth == 0 and _game.outcomes.needs_capture_cleanup():
+			await _game.outcomes.advance_capture()
+			continue
+		if trigger_queue.has_resolvables():
 			var queued: ResolvableQueue.QueuedResolvable = trigger_queue.get_next_resolvable()
 			if not queued:
-				break
+				continue
 			if queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
 				await EffectFactory.execute_effect(
 					queued.ability["effect_type"], queued.event_context,
@@ -111,14 +122,18 @@ func resolve_queue() -> void:
 			else:
 				print("  ⚡ Resolving: ", queued.source_card_data.cardName, " - ", queued.ability.get_description())
 				await _game.abilities.executeAbilityEffect(queued.source_card_data, queued.ability, _game, queued.event_context)
-		if not cancellation.is_cancelled() and not countdown_sacrifices.is_empty():
+			continue
+		if not countdown_sacrifices.is_empty():
 			var sacrifice: GameEventScript = countdown_sacrifices.pop_front()
 			if GameZone.is_in_play(_game.game_data.get_card_zone(sacrifice.source)):
 				sacrifice.parameters["OriginZone"] = _game.game_data.get_card_zone(sacrifice.source)
 				var context: ResolutionContext = ResolutionContext.from_parameters(sacrifice.parameters)
 				await event_resolver.resolve(sacrifice, _game, context.lineage)
-	is_resolving_triggers = false
-	print("✅ [RESOLVABLE QUEUE] Resolution complete")
+			continue
+		if state_defer_depth == 0 and _game.outcomes.has_pending_captures():
+			await _game.outcomes.advance_capture()
+			continue
+		return
 
 func defer_countdown_sacrifice(card: CardData, context: ResolutionContext) -> void:
 	for pending: GameEventScript in countdown_sacrifices:

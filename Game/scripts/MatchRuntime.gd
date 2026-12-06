@@ -113,6 +113,7 @@ func select_cards(request: SelectionRequest) -> Variant:
 		_present_selection.bind(request), request.source_card, interactions.current())
 
 func _present_selection(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+	session.cancellation_target = request.cancellation_target
 	await presentation.flush_resolved_events()
 	if not session.is_open:
 		return null
@@ -135,6 +136,7 @@ func shutdown() -> void:
 		return
 	_shutdown_started = true
 	interactions.shutdown()
+	outcomes.cancel_pending_captures()
 	orphaned_registry.clear()
 	for zone: GameZone.e in GameZone.e.values():
 		if zone != GameZone.e.UNKNOWN:
@@ -232,6 +234,8 @@ func _refill_decks_at_end_of_turn() -> void:
 	decks.refill_at_end_of_turn()
 
 func _check_battle_end() -> bool:
+	if outcomes.has_pending_captures():
+		return false
 	var result: MatchOutcomeRules.Result = outcomes.result()
 	if result == MatchOutcomeRules.Result.ONGOING:
 		return false
@@ -241,6 +245,8 @@ func _check_battle_end() -> bool:
 	return true
 
 func apply_location_damage(index: int, damage: int, by_player: bool) -> void:
+	if is_gameplay_cancelled() or not data.get_combat_location(index):
+		return
 	outcomes.apply_location_damage(index, damage, by_player)
 	if damage > 0:
 		presentation.location_damage(index, damage, by_player)
@@ -481,6 +487,7 @@ func _get_all_player_card_data() -> Array[CardData]:
 
 
 func _apply_state_based_actions() -> void:
+	outcomes.collect_captures()
 	# Query GameData for all cards in play (MVC pattern)
 	var cards_in_play_data = game_data.get_cards_in_play()
 	print("🔍 [SBA] Checking ", cards_in_play_data.size(), " cards in play for state-based actions")
@@ -488,6 +495,9 @@ func _apply_state_based_actions() -> void:
 	# Phase 1: Collect all creatures that should die from lethal damage
 	var dying_creatures: Array[CardData] = []
 	for card_data in cards_in_play_data:
+		# Captured locations lose even lethally damaged permanents by sacrifice.
+		if outcomes.is_capture_pending(GameZone.location_index_of(card_data.current_zone)):
+			continue
 		var damage = card_data.getDamage()
 		var toughness: int = card_data.toughness
 
@@ -497,12 +507,14 @@ func _apply_state_based_actions() -> void:
 
 	# Phase 2: Process all deaths simultaneously (with replacement checks)
 	# Each death may be replaced - we handle them one by one but conceptually they die "at the same time"
+	presentation.begin_movement_batch()
 	event_batch_depth += 1
 	for card_data in dying_creatures:
 		await _process_creature_death(card_data)
 		if is_gameplay_cancelled():
 			break
 	event_batch_depth -= 1
+	await presentation.finish_movement_batch()
 	if is_gameplay_cancelled():
 		return
 
@@ -510,9 +522,8 @@ func _apply_state_based_actions() -> void:
 	# (Handled by CardMovementCoordinator's CARD_DIED event)
 	if dying_creatures.size() > 0:
 		print("  ✅ [SBA] Finished processing ", dying_creatures.size(), " death(s)")
-	if _check_battle_end():
+	if not outcomes.has_pending_captures() and _check_battle_end():
 		return
-	outcomes.check_captures()
 	# Check and highlight castable cards
 	presentation.refresh_highlights()
 

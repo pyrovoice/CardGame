@@ -24,6 +24,12 @@ func destroy_card(_card: CardData) -> void:
 func move_card(_card: CardData, _origin: GameZone.e, _destination: GameZone.e, _index: int) -> void:
 	pass
 
+func begin_effect_presentation() -> void:
+	pass
+
+func end_effect_presentation(_completed: bool = true) -> void:
+	pass
+
 func begin_movement_batch() -> void:
 	pass
 

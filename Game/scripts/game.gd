@@ -495,8 +495,8 @@ func _resolve_defender_block(attacker: CardData, defender: CardData):
 func _apply_damage_to_location(damage: int, is_player_damage: bool, combatZone: CombatZone):
 	outcomes.apply_location_damage(damage, is_player_damage, combatZone)
 
-func _handle_location_captured(combatZone: CombatZone, captured_by_player: bool):
-	outcomes.capture(combatZone, captured_by_player)
+func _handle_location_captured(combatZone: CombatZone, captured_by_player: bool) -> void:
+	await outcomes.capture(combatZone, captured_by_player)
 
 
 func resolveStateBasedAction():

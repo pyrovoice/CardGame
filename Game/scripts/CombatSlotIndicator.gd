@@ -2,9 +2,13 @@ extends Area3D
 class_name CombatSlotIndicator
 
 var column: int
+var slot_width: int = 1
+var _visual: MeshInstance3D
+var _clip_material: ShaderMaterial
 
 func setup(slot_column: int, width: int) -> void:
 	column = slot_column
+	slot_width = maxi(1, width)
 	collision_layer = 1
 	collision_mask = 0
 	var outline := ImmediateMesh.new()
@@ -20,11 +24,38 @@ func setup(slot_column: int, width: int) -> void:
 		outline.surface_add_vertex(corners[index])
 		outline.surface_add_vertex(corners[(index + 1) % 4])
 	outline.surface_end()
-	var visual := MeshInstance3D.new()
-	visual.mesh = outline
-	add_child(visual)
+	_visual = MeshInstance3D.new()
+	_visual.mesh = outline
+	add_child(_visual)
 	var collision := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = Vector3(half_width * 2, 0.08, 0.89)
 	collision.shape = box
 	add_child(collision)
+
+func get_overflow_end_column() -> int:
+	return column + slot_width
+
+func is_overflow_point_visible(world_point: Vector3) -> bool:
+	var grid: GridContainer3D = get_parent() as GridContainer3D
+	return not grid or grid.is_overflow_point_visible(world_point)
+
+func _process(_delta: float) -> void:
+	update_overflow()
+
+func update_overflow() -> void:
+	var grid: GridContainer3D = get_parent() as GridContainer3D
+	if not grid or not grid.overflow_window or not is_instance_valid(_visual):
+		return
+	position.x = (column + (slot_width - 1) / 2.0 - grid.overflow_window.visual_offset) * grid.spacing
+	position.z = 0.0
+	if not _clip_material:
+		_clip_material = ShaderMaterial.new()
+		_clip_material.shader = load("res://Assets/shaders/card_overflow_color.gdshader")
+		_clip_material.set_shader_parameter("tint", Color(1.0, 0.85, 0.2))
+		_visual.material_override = _clip_material
+	var bounds: Vector2 = grid.get_overflow_bounds()
+	var normal: Vector3 = (grid.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()
+	_clip_material.set_shader_parameter("overflow_normal", normal)
+	_clip_material.set_shader_parameter("overflow_min", grid.to_global(Vector3(bounds.x, 0.0, 0.0)).dot(normal))
+	_clip_material.set_shader_parameter("overflow_max", grid.to_global(Vector3(bounds.y, 0.0, 0.0)).dot(normal))

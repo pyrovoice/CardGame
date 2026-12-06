@@ -3,13 +3,28 @@ class_name MatchOutcomeRules
 
 enum Result { ONGOING, VICTORY, DEFEAT }
 
-## Emitted before rewards/reset, preserving the existing presentation ordering.
+## Emitted after sacrifice triggers settle, before rewards/reset. A tie emits both sides.
 signal location_capturing(index: int, by_player: bool)
 
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
+class CaptureResolution:
+	var data: GameData
+	var location: CombatLocationData
+	var index: int
+	var reset_revision: int
+	var player_won: bool
+	var opponent_won: bool
+	var cleanup_complete: bool = false
+
+var _captures: Array[CaptureResolution] = []
 var _runtime_ref: WeakRef
+var _runtime: MatchRuntime:
+	get:
+		return _runtime_ref.get_ref() as MatchRuntime
 var _data: GameData:
 	get:
-		return (_runtime_ref.get_ref() as MatchRuntime).data
+		return _runtime.data
 
 func _init(runtime: MatchRuntime) -> void:
 	_runtime_ref = weakref(runtime)
@@ -27,38 +42,115 @@ func apply_location_damage(index: int, damage: int, by_player: bool) -> void:
 	var location: CombatLocationData = _data.get_combat_location(index)
 	if not location:
 		return
-	var progress: SignalInt = location.player_capture_current if by_player else location.opponent_capture_current
-	progress.value += damage
+	if _runtime.is_gameplay_cancelled():
+		return
+	var life: SignalInt = location.opponent_life if by_player else location.player_life
+	life.value -= damage
+	_runtime.request_state_based_actions()
 
 func check_captures() -> void:
+	_runtime.request_state_based_actions()
+	await _runtime.resolve_queue()
+
+## State checks only enqueue captures; the queue owns cleanup and completion.
+func collect_captures() -> void:
 	for index: int in range(_data.combatLocationDatas.size()):
 		var location: CombatLocationData = _data.get_combat_location(index)
-		if location.opponent_capture_current.value >= location.opponent_capture_threshold.value:
-			capture(index, false)
-		elif location.player_capture_current.value >= location.player_capture_threshold.value:
-			capture(index, true)
+		if location.player_life.value > 0 and location.opponent_life.value > 0:
+			continue
+		_enqueue_capture(index, location.player_life.value >= location.opponent_life.value,
+			location.opponent_life.value >= location.player_life.value)
 
 func capture(index: int, by_player: bool) -> void:
+	_enqueue_capture(index, by_player, not by_player)
+	await _runtime.resolve_queue()
+
+func has_pending_captures() -> bool:
+	return not _captures.is_empty()
+
+func needs_capture_cleanup() -> bool:
+	return has_pending_captures() and not _captures[0].cleanup_complete
+
+func is_capture_pending(index: int) -> bool:
+	for pending: CaptureResolution in _captures:
+		if pending.data == _data and pending.index == index:
+			return true
+	return false
+
+func cancel_pending_captures() -> void:
+	_captures.clear()
+
+func _enqueue_capture(index: int, player_won: bool, opponent_won: bool) -> void:
 	var location: CombatLocationData = _data.get_combat_location(index)
-	if not location:
+	if not location or _runtime.is_gameplay_cancelled() or is_capture_pending(index):
 		return
-	location_capturing.emit(index, by_player)
-	var lieutenant: LieutenantData = _data.get_lieutenant_data_by_role(_lieutenant_role(index))
-	if by_player:
+	var pending: CaptureResolution = CaptureResolution.new()
+	pending.data = _data
+	pending.location = location
+	pending.index = index
+	pending.reset_revision = location.reset_revision
+	pending.player_won = player_won
+	pending.opponent_won = opponent_won
+	_captures.append(pending)
+
+## Called only by ResolutionCoordinator. Cleanup is a movement batch; queued
+## death/sacrifice triggers resolve before the queue calls this again to reward.
+func advance_capture() -> void:
+	if _captures.is_empty() or _runtime.is_gameplay_cancelled():
+		return
+	var pending: CaptureResolution = _captures[0]
+	if pending.data != _data or pending.location != _data.get_combat_location(pending.index) \
+			or pending.reset_revision != pending.location.reset_revision:
+		_captures.pop_front()
+		_runtime.request_state_based_actions()
+		return
+	if not pending.cleanup_complete:
+		var cards: Array[CardData] = []
+		for zone: GameZone.e in GameZone.zones_at_location(pending.index):
+			cards.append_array(_data.get_cards_in_zone(zone))
+		_runtime.presentation.begin_movement_batch()
+		_runtime.event_batch_depth += 1
+		for card: CardData in cards:
+			if _runtime.is_gameplay_cancelled():
+				break
+			var origin: GameZone.e = _data.get_card_zone(card)
+			if not GameZone.is_in_play(origin) or GameZone.location_index_of(origin) != pending.index:
+				continue
+			var context: ResolutionContext = ResolutionContext.new()
+			context.bind_interaction(_runtime.interactions)
+			context.event_owner = GameEventScript.Owner.PLAYER if card.playerControlled else GameEventScript.Owner.OPPONENT
+			context.owner_role = "" if card.playerControlled else card.lieutenant_role
+			await _runtime.execute_move_card(card,
+				GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT,
+				origin, -1, "Sacrifice", null, context)
+		_runtime.event_batch_depth -= 1
+		await _runtime.presentation.finish_movement_batch()
+		pending.cleanup_complete = true
+		return
+	if pending.player_won:
+		location_capturing.emit(pending.index, true)
+	if pending.opponent_won:
+		location_capturing.emit(pending.index, false)
+	if _runtime.is_gameplay_cancelled() or pending.data != _data \
+			or pending.location != _data.get_combat_location(pending.index) \
+			or pending.reset_revision != pending.location.reset_revision:
+		return
+	var lieutenant: LieutenantData = _data.get_lieutenant_data_by_role(_lieutenant_role(pending.index))
+	if pending.player_won:
 		_data.add_player_points(1)
-		_data.increase_danger_level()
-		location.player_capture_threshold.value += 5
 		if lieutenant:
 			lieutenant.reset_since_last_conquest()
 			lieutenant.player_wins += 1
-	else:
+	if pending.opponent_won:
 		_data.damage_player(1)
 		_data.add_gold(1)
-		location.opponent_capture_threshold.value += 5
 		if lieutenant:
 			lieutenant.lieutenant_wins += 1
-	location.opponent_capture_current.value = 0
-	location.player_capture_current.value = 0
+	pending.location.reset_life()
+	if pending.player_won:
+		_data.increase_danger_level()
+	_captures.pop_front()
+	_runtime.request_state_based_actions()
 
 static func _lieutenant_role(index: int) -> String:
 	match index:

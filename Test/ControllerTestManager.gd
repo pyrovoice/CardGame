@@ -21,6 +21,10 @@ func requires_game(test_method: String) -> bool:
 		"test_match_runtime_concurrent_selection_isolation",
 		"test_game_event_facade_preserves_runtime_cancellation_contract",
 		"test_match_runtime_outcome_rules_capture_without_scene",
+		"test_location_life_asymmetric_overkill",
+		"test_location_capture_sacrifices_and_settles_triggers",
+		"test_location_capture_respects_movement_replacement",
+		"test_location_capture_shutdown_prevents_rewards",
 		"test_match_runtime_outcome_rules_terminal_priority_and_state_identity",
 		"test_match_runtime_combat_locations_exist_without_scene",
 		"test_match_runtime_state_and_prompt_lifecycle_without_scene",
@@ -291,23 +295,23 @@ func test_match_runtime_combat_and_location_replacements_without_scene() -> bool
 	runtime.replacements.register_replacement_effect(replacement)
 	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
 	var location: CombatLocationData = runtime.data.get_combat_location(1)
-	if not assert_test_equal(location.player_capture_current.value, 0, "Unblocked location damage must still pass through replacements"):
+	if not assert_test_equal(location.opponent_life.value, 10, "Unblocked location damage must still pass through replacements"):
 		return false
 	runtime.replacements.unregister_replacement_effect(replacement)
 	location.isCombatResolved.value = false
 	await runtime.execute_move_card(unblocked, GameZone.e.COMBAT_PLAYER_2)
 	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
-	if not assert_test_equal(location.player_capture_current.value, 4, "Without prevention, unblocked power must advance the indexed location"):
+	if not assert_test_equal(location.opponent_life.value, 6, "Without prevention, unblocked power must damage the indexed location"):
 		return false
 	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
-	if not assert_test_equal(location.player_capture_current.value, 4, "Repeated completion must not deal location damage twice"):
+	if not assert_test_equal(location.opponent_life.value, 6, "Repeated completion must not deal location damage twice"):
 		return false
 	var defender: CardData = _runtime_creature(runtime, "Runtime camp defender", GameZone.e.LOCATION_3_PLAYER_CAMP, true, 10)
 	var enemy: CardData = _runtime_creature(runtime, "Runtime enemy", GameZone.e.COMBAT_OPPONENT_3, false, 2)
 	var defender_replacement := DefenderReplacementEffect.new(defender, {"EventType": EffectType.Type.CREATURE_ATTACK}, {})
 	runtime.replacements.register_replacement_effect(defender_replacement)
 	await runtime.combat.resolve_zone(GameZone.e.COMBAT_OPPONENT_3)
-	if not assert_test_equal(runtime.data.get_combat_location(2).opponent_capture_current.value, 2, "Defender must retain its combat-row requirement; a player Camp defender cannot intercept"):
+	if not assert_test_equal(runtime.data.get_combat_location(2).player_life.value, 8, "Defender must retain its combat-row requirement; a player Camp defender cannot intercept"):
 		return false
 	await runtime.execute_move_card(defender, GameZone.e.COMBAT_PLAYER_3)
 	var attack_context: Dictionary = {"attacking_card": enemy, "location_index": 2}
@@ -561,39 +565,153 @@ func test_match_runtime_outcome_rules_capture_without_scene() -> bool:
 	lieutenant.record_refill()
 	var notices: Array = []
 	runtime.outcomes.location_capturing.connect(func(index: int, by_player: bool) -> void:
-		notices.append([index, by_player, data.player_points.value, location.player_capture_current.value]))
+		notices.append([index, by_player, data.player_points.value, location.player_life.value, location.opponent_life.value]))
 	runtime.outcomes.apply_location_damage(2, 0, true)
 	runtime.outcomes.apply_location_damage(2, -2, false)
-	if not assert_test_equal([location.player_capture_current.value, location.opponent_capture_current.value], [0, 0], "Nonpositive damage must not add capture progress"):
+	if not assert_test_equal([location.player_life.value, location.opponent_life.value], [10, 10], "Nonpositive damage must not reduce life"):
 		return false
 	runtime.outcomes.apply_location_damage(2, 9, true)
-	runtime.outcomes.check_captures()
+	await runtime.outcomes.check_captures()
 	if not assert_test_true(notices.is_empty(), "Below-threshold progress must not capture"):
 		return false
 	runtime.outcomes.apply_location_damage(2, 1, true)
 	runtime.outcomes.apply_location_damage(2, 10, false)
 	var gold: int = data.player_gold.value
-	runtime.outcomes.check_captures()
-	if not assert_test_equal(notices, [[2, false, 0, 10]], "Opponent must keep tie priority and notify presentation before rewards/reset"):
+	await runtime.outcomes.check_captures()
+	if not assert_test_equal(notices, [[2, true, 0, 0, 0], [2, false, 0, 0, 0]], "A tie must notify both sides before rewards/reset"):
 		return false
 	if not assert_test_equal([data.player_gold.value, data.player_shield.value, data.player_life.value], [gold + 1, 2, 3], "Opponent conquest must grant gold and deal shield-first damage"):
 		return false
-	if not assert_test_equal([location.player_capture_threshold.value, location.opponent_capture_threshold.value,
-			location.player_capture_current.value, location.opponent_capture_current.value], [10, 15, 0, 0], "Conquest must raise only the winning threshold and reset both sides"):
+	if not assert_test_equal([data.player_points.value, data.danger_level.value, lieutenant.player_wins], [1, 1, 1], "Tie must also award the player point, danger and Lieutenant win"):
 		return false
-	if not assert_test_equal([lieutenant.lieutenant_wins, lieutenant.refills_since_reset], [1, 1], "Opponent conquest must preserve the player's refill counter"):
+	if not assert_test_equal([location.player_life.value, location.opponent_life.value], [10, 10], "Conquest must reset both life totals"):
+		return false
+	if not assert_test_equal([lieutenant.lieutenant_wins, lieutenant.refills_since_reset], [1, 0], "Tie must count both wins and reset the player's refill counter"):
 		return false
 	runtime.outcomes.apply_location_damage(2, 10, true)
-	runtime.outcomes.check_captures()
-	runtime.outcomes.check_captures()
-	if not assert_test_equal([data.player_points.value, lieutenant.player_wins, lieutenant.refills_since_reset], [1, 1, 0], "Player conquest must reward once, update its Lieutenant and reset its refill counter"):
+	await runtime.outcomes.check_captures()
+	await runtime.outcomes.check_captures()
+	if not assert_test_equal([data.player_points.value, lieutenant.player_wins, lieutenant.refills_since_reset], [2, 2, 0], "Player conquest must reward once, update its Lieutenant and reset its refill counter"):
 		return false
 	if not assert_test_equal(data.get_lieutenant_data_by_role("control").player_wins, 0, "Other Lieutenant counters must remain untouched"):
 		return false
-	if not assert_test_equal(notices.size(), 2, "Cleared progress must prevent duplicate captures"):
+	if not assert_test_equal(notices.size(), 3, "Reset life must prevent duplicate captures"):
 		return false
 	runtime.shutdown()
 	return true
+
+func test_location_life_asymmetric_overkill() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var notices: Array = []
+	runtime.outcomes.location_capturing.connect(func(_index: int, by_player: bool) -> void:
+		notices.append([by_player, location.player_life.value, location.opponent_life.value]))
+	runtime.outcomes.apply_location_damage(0, 13, true)
+	runtime.outcomes.apply_location_damage(0, 11, false)
+	if not assert_test_equal([location.player_life.value, location.opponent_life.value], [-1, -3], "Overkill must remain negative until capture resolution"):
+		return false
+	await runtime.outcomes.check_captures()
+	if not assert_test_equal(notices, [[true, -1, -3]], "Higher remaining life wins simultaneous overkill"):
+		return false
+	runtime.outcomes.apply_location_damage(0, 11, true)
+	runtime.outcomes.apply_location_damage(0, 13, false)
+	await runtime.outcomes.check_captures()
+	if not assert_test_equal(notices, [[true, -1, -3], [false, -3, -1]], "Reversing overkill must reverse the winner"):
+		return false
+	if not assert_test_equal([runtime.data.player_points.value, runtime.data.player_gold.value, location.player_life.value, location.opponent_life.value], [1, 4, 10, 10], "Each winner must receive only its own reward and reset life"):
+		return false
+	runtime.shutdown()
+	return true
+
+class _CaptureMovementObserver extends ReplacementEffect:
+	var events: Array = []
+
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return context.get("Cause") == "Sacrifice"
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		events.append([context.get("Targets", [])[0], context.get("OriginZone"), context.get("eventOwner"), context.get("eventOwnerRole")])
+		return context
+
+func test_location_capture_sacrifices_and_settles_triggers() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var zones: Array[GameZone.e] = [GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_1_PLAYER_CAMP,
+		GameZone.e.COMBAT_OPPONENT_1, GameZone.e.LOCATION_1_OPPONENT_CAMP]
+	var cards: Array[CardData] = []
+	for i: int in range(zones.size()):
+		if i == 3:
+			var relic := CardData.new()
+			relic.cardName = "Capture relic"
+			relic.addType(CardData.CardType.RELIC)
+			cards.append(runtime.createCardData(relic, zones[i], false))
+		else:
+			cards.append(_runtime_creature(runtime, "Capture victim %d" % i, zones[i], i < 2))
+	# An opponent-owned creature controlled by the player returns to its owner's graveyard.
+	cards[2].playerControlled = true
+	cards[3].lieutenant_role = "aggro"
+	var outside: CardData = _runtime_creature(runtime, "Outside", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var death := TriggeredAbility.new(cards[0], TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+	death.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	death.effect_parameters = {"Amount": 2}
+	cards[0].triggered_abilities.append(death)
+	death.register_to_game(runtime)
+	var observer := _CaptureMovementObserver.new(outside, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(observer)
+	var snapshots: Array = []
+	var data: GameData = runtime.data
+	var location: CombatLocationData = data.get_combat_location(0)
+	runtime.outcomes.location_capturing.connect(func(_index: int, _by_player: bool) -> void:
+		snapshots.append([data.player_gold.value, data.player_points.value, location.opponent_life.value]))
+	runtime.outcomes.apply_location_damage(0, 10, true)
+	await runtime.outcomes.check_captures()
+	runtime.replacements.unregister_replacement_effect(observer)
+	if not assert_test_equal(observer.events.size(), 4, "All four zones must use sacrifice movement events"):
+		return false
+	for i: int in range(cards.size()):
+		var matching: Array = observer.events.filter(func(entry: Array) -> bool: return entry[0] == cards[i])
+		if not assert_test_equal(matching.size(), 1, "Each permanent must have exactly one sacrifice event"):
+			return false
+		var event: Array = matching[0]
+		if not assert_test_equal(event, [cards[i], zones[i], Effect.GameEventScript.Owner.PLAYER if i < 3 else Effect.GameEventScript.Owner.OPPONENT, "" if i < 3 else "aggro"], "Sacrifice events must identify origin and controller"):
+			return false
+		if not assert_test_equal(cards[i].current_zone, GameZone.e.GRAVEYARD_PLAYER if i < 2 else GameZone.e.GRAVEYARD_OPPONENT, "Sacrificed cards must go to their owner's graveyard"):
+			return false
+	if not assert_test_equal(outside.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Other locations must remain untouched"):
+		return false
+	if not assert_test_equal(snapshots, [[5, 0, 0]], "Death triggers must settle before notification, rewards and life reset"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_location_capture_respects_movement_replacement() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = _runtime_creature(runtime, "Redirected sacrifice", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var protected: CardData = _runtime_creature(runtime, "Prevented sacrifice", GameZone.e.COMBAT_PLAYER_1, true)
+	var replacement := _RedirectMoveReplacementEffect.new(card, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	var prevention := _CancelHealReplacementEffect.new(protected, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	runtime.replacements.register_replacement_effect(prevention)
+	runtime.outcomes.apply_location_damage(0, 10, true)
+	await runtime.outcomes.check_captures()
+	runtime.replacements.unregister_replacement_effect(replacement)
+	runtime.replacements.unregister_replacement_effect(prevention)
+	if not assert_test_equal(card.current_zone, GameZone.e.HAND_PLAYER, "Capture sacrifice must respect movement replacement"):
+		return false
+	if not assert_test_equal(protected.current_zone, GameZone.e.COMBAT_PLAYER_1, "A prevented sacrifice must leave the permanent in play"):
+		return false
+	if not assert_test_equal(runtime.data.player_points.value, 1, "A redirected sacrifice must not prevent capture rewards"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_location_capture_shutdown_prevents_rewards() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var runtime_ref: WeakRef = weakref(runtime)
+	runtime.outcomes.location_capturing.connect(func(_index: int, _by_player: bool) -> void: runtime_ref.get_ref().shutdown())
+	runtime.outcomes.apply_location_damage(0, 10, true)
+	await runtime.outcomes.check_captures()
+	return assert_test_equal([runtime.data.player_points.value, runtime.data.danger_level.value, location.opponent_life.value], [0, 0, 0], "Shutdown during capture notification must prevent rewards and reset")
 
 func test_match_runtime_outcome_rules_terminal_priority_and_state_identity() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -610,10 +728,10 @@ func test_match_runtime_outcome_rules_terminal_priority_and_state_identity() -> 
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.ONGOING, "Rules must use the current runtime model rather than retain replaced state"):
 		return false
 	replacement.player_points.value = 5
-	replacement.get_combat_location(0).player_capture_current.value = 10
+	replacement.get_combat_location(0).opponent_life.value = 0
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.ONGOING, "Terminal query must not implicitly process captures or change established state-check ordering"):
 		return false
-	runtime.outcomes.check_captures()
+	await runtime.outcomes.check_captures()
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.VICTORY, "Explicit capture processing must update the next terminal query"):
 		return false
 	var rules_ref: WeakRef = weakref(runtime.outcomes)
@@ -631,22 +749,21 @@ func test_match_runtime_combat_locations_exist_without_scene() -> bool:
 		return false
 	for index: int in range(3):
 		var location: CombatLocationData = runtime.data.get_combat_location(index)
-		if not assert_test_equal([location.player_capture_current.value, location.opponent_capture_current.value,
-				location.player_capture_threshold.value, location.opponent_capture_threshold.value], [0, 0, 10, 10],
-				"Scene-free locations must preserve initial capture values"):
+		if not assert_test_equal([location.player_life.value, location.opponent_life.value], [10, 10],
+				"Scene-free locations must preserve initial life values"):
 			return false
 		if not assert_test_false(location.isCombatStarted or location.isCombatResolved.value, "Scene-free locations must start unresolved"):
 			return false
 	var location: CombatLocationData = runtime.data.get_combat_location(1)
-	location.player_capture_current.value = 7
-	location.opponent_capture_threshold.value = 15
+	location.opponent_life.value = 3
+	location.player_life.value = 4
 	location.isCombatResolved.value = true
-	if not assert_test_equal(runtime.data.get_combat_location(0).player_capture_current.value, 0, "Locations must not share capture state"):
+	if not assert_test_equal(runtime.data.get_combat_location(0).opponent_life.value, 10, "Locations must not share life state"):
 		return false
-	if not assert_test_equal(other.data.get_combat_location(1).player_capture_current.value, 0, "Matches must not share combat locations"):
+	if not assert_test_equal(other.data.get_combat_location(1).opponent_life.value, 10, "Matches must not share combat locations"):
 		return false
 	runtime.data.reset_game()
-	if not assert_test_equal([location.player_capture_current.value, location.opponent_capture_threshold.value], [0, 10], "Model reset must restore capture values without views"):
+	if not assert_test_equal([location.opponent_life.value, location.player_life.value], [10, 10], "Model reset must restore life values without views"):
 		return false
 	if not assert_test_false(location.isCombatResolved.value, "Model reset must reset completion without views"):
 		return false
@@ -862,7 +979,7 @@ func test_combat_controller_preserves_raw_and_completed_resolution_contracts() -
 	var controller: CombatController = game.combat
 	var completed: Array[GameZone.e] = []
 	game.end_of_combat.connect(func(_card: CardData, zone: GameZone.e) -> void: completed.append(zone))
-	var opponent: CardData = _rest_scenario_creature("Combat Owner Opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var opponent: CardData = _rest_scenario_creature("Combat Owner Opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 9)
 	await controller.start_zone(GameZone.e.COMBAT_OPPONENT_2)
 	if not assert_test_equal(opponent.current_zone, GameZone.e.COMBAT_OPPONENT_2, "Controller must deploy the opponent at the requested location"):
 		return false
@@ -890,7 +1007,7 @@ func test_combat_controller_resolve_all_preserves_raw_batch_contract() -> bool:
 	game.end_of_combat.connect(func(_card: CardData, zone: GameZone.e) -> void: completed.append(zone))
 	var fighters: Array[CardData] = []
 	for index: int in range(3):
-		fighters.append(_rest_scenario_creature("Batch Fighter " + str(index), GameZone.combat_zone_for(index, true), true))
+		fighters.append(_rest_scenario_creature("Batch Fighter " + str(index), GameZone.combat_zone_for(index, true), true, 9))
 	await game.resolveCombats()
 	for index: int in range(3):
 		if not assert_test_equal(fighters[index].current_zone, GameZone.camp_zone_for(index, true), "Raw batch must resolve mechanics in every location"):
@@ -1029,68 +1146,60 @@ func test_danger_increases_only_on_player_conquest() -> bool:
 	if not assert_test_equal([data.current_turn.value, data.channeling_remaining.value, data.danger_level.value], [turn + 1, 3, 2], "Starting a turn must reset uses without increasing danger"):
 		return false
 	var first: CombatLocationData = data.get_combat_location(0)
-	game.runtime.outcomes.apply_location_damage(0, first.player_capture_threshold.value - 1, true)
-	game.runtime.outcomes.check_captures()
+	game.runtime.outcomes.apply_location_damage(0, first.opponent_life.value - 1, true)
+	await game.runtime.outcomes.check_captures()
 	if not assert_test_equal(data.danger_level.value, 2, "Partial capture progress must not raise danger"):
 		return false
 	game.runtime.outcomes.apply_location_damage(0, 1, true)
-	game.runtime.outcomes.check_captures()
+	await game.runtime.outcomes.check_captures()
 	if not assert_test_equal(data.danger_level.value, 3, "Player conquest must raise danger exactly once"):
 		return false
-	game.runtime.outcomes.check_captures()
+	await game.runtime.outcomes.check_captures()
 	if not assert_test_equal(data.danger_level.value, 3, "Rechecking a captured location must not duplicate danger"):
 		return false
 	var second: CombatLocationData = data.get_combat_location(1)
-	game.runtime.outcomes.apply_location_damage(1, second.opponent_capture_threshold.value, false)
-	game.runtime.outcomes.check_captures()
+	game.runtime.outcomes.apply_location_damage(1, second.player_life.value, false)
+	await game.runtime.outcomes.check_captures()
 	if not assert_test_equal(data.danger_level.value, 3, "Opponent conquest must not raise danger"):
 		return false
-	game.runtime.outcomes.apply_location_damage(0, first.player_capture_threshold.value, true)
-	game.runtime.outcomes.check_captures()
+	game.runtime.outcomes.apply_location_damage(0, first.opponent_life.value, true)
+	await game.runtime.outcomes.check_captures()
 	return assert_test_equal(data.danger_level.value, 4, "A later player reconquest must award one more danger")
 
 func test_battle_outcome_capture_threshold_priority_and_reset() -> bool:
 	var location: CombatLocationData = game.game_data.combatLocationDatas[1]
 	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("control")
 	lieutenant.record_refill()
-	var player_threshold: int = location.player_capture_threshold.value
-	var opponent_threshold: int = location.opponent_capture_threshold.value
 	var gold: int = game.game_data.player_gold.value
 	var shield: int = game.game_data.player_shield.value
-	location.player_capture_current.value = player_threshold - 1
-	location.opponent_capture_current.value = opponent_threshold - 1
-	game.outcomes.check_captures()
+	location.player_life.value = 1
+	location.opponent_life.value = 1
+	await game.outcomes.check_captures()
 	if not assert_test_equal(game.game_data.player_points.value, 0, "Below-threshold capture must not award points"):
 		return false
 	if not assert_test_equal(lieutenant.lieutenant_wins, 0, "Below-threshold opponent capture must not count a win"):
 		return false
-	location.player_capture_current.value = player_threshold
-	location.opponent_capture_current.value = opponent_threshold
-	game.outcomes.check_captures()
-	if not assert_test_equal(lieutenant.lieutenant_wins, 1, "Opponent must retain priority when both sides reach threshold"):
+	location.player_life.value = 0
+	location.opponent_life.value = 0
+	await game.outcomes.check_captures()
+	if not assert_test_equal(lieutenant.lieutenant_wins, 1, "Tie must count an opponent win"):
 		return false
-	if not assert_test_equal(game.game_data.player_points.value, 0, "A tied capture must not also award a player conquest"):
+	if not assert_test_equal(game.game_data.player_points.value, 1, "A tied capture must also award a player conquest"):
 		return false
 	if not assert_test_equal(game.game_data.player_shield.value, shield - 1, "Opponent capture damage must use shield-first player damage"):
 		return false
 	if not assert_test_equal(game.game_data.player_gold.value, gold + 1, "Opponent capture must award one gold"):
 		return false
-	if not assert_test_equal(location.opponent_capture_threshold.value, opponent_threshold + 5, "Only the capturing side's threshold increases"):
+	if not assert_test_equal(lieutenant.refills_since_reset, 0, "A tied player conquest resets the refill counter"):
 		return false
-	if not assert_test_equal(location.player_capture_threshold.value, player_threshold, "Opponent capture must preserve the player threshold"):
+	if not assert_test_equal([location.player_life.value, location.opponent_life.value], [10, 10], "Capture must reset life for both sides"):
 		return false
-	if not assert_test_equal(lieutenant.refills_since_reset, 1, "Opponent conquest must not reset the player's conquest refill counter"):
+	location.opponent_life.value = 0
+	await game.outcomes.check_captures()
+	await game.outcomes.check_captures()
+	if not assert_test_equal(game.game_data.player_points.value, 2, "Player capture must award exactly one point and not repeat after reset"):
 		return false
-	if not assert_test_equal([location.player_capture_current.value, location.opponent_capture_current.value], [0, 0], "Capture must reset progress for both sides"):
-		return false
-	location.player_capture_current.value = player_threshold
-	game.outcomes.check_captures()
-	game.outcomes.check_captures()
-	if not assert_test_equal(game.game_data.player_points.value, 1, "Player capture must award exactly one point and not repeat after reset"):
-		return false
-	if not assert_test_equal(location.player_capture_threshold.value, player_threshold + 5, "Player capture must increase its threshold by five"):
-		return false
-	if not assert_test_equal(lieutenant.player_wins, 1, "Player conquest must update the matching Lieutenant"):
+	if not assert_test_equal(lieutenant.player_wins, 2, "Player conquest must update the matching Lieutenant"):
 		return false
 	if not assert_test_equal(lieutenant.refills_since_reset, 0, "Player conquest must reset the matching refill counter"):
 		return false
@@ -1256,7 +1365,7 @@ func test_started_combat_preserves_gaps_for_targeting_and_damage() -> bool:
 		return false
 	if not assert_test_equal(player_first.damage, 0, "The creature opposite the gap must not receive the shifted defender's strike"):
 		return false
-	if not assert_test_equal(game.game_data.combatLocationDatas[1].player_capture_current.value, 2, "An attacker opposite the gap must capture instead"):
+	if not assert_test_equal(game.game_data.combatLocationDatas[1].opponent_life.value, 8, "An attacker opposite the gap must damage the location instead"):
 		return false
 	return assert_test_true(game.game_data._locked_combat_zones.is_empty() and game.game_data._combat_columns.is_empty(), "Resolution must release all fixed column state")
 
@@ -1641,7 +1750,7 @@ func test_combat_location_independence():
 	
 	# Store initial combat zone data for comparison
 	var initial_zone_2_data = combat_zone_2.location_data
-	var initial_player_capture_current = initial_zone_2_data.player_capture_current
+	var initial_opponent_life: int = initial_zone_2_data.opponent_life.value
 	
 	# Click the first combat zone's button to resolve it
 	await clickCombatButton(combat_zone_1)
@@ -1654,8 +1763,8 @@ func test_combat_location_independence():
 	
 	# Verify that the second combat zone's data in GameData hasn't changed
 	var final_zone_2_data = combat_zone_2.location_data
-	if not assert_test_equal(final_zone_2_data.player_capture_current, initial_player_capture_current, 
-		"Second combat zone's player_capture_current should not have changed"):
+	if not assert_test_equal(final_zone_2_data.opponent_life.value, initial_opponent_life,
+		"Second combat zone's opponent life should not have changed"):
 		return false
 
 func test_giant_vs_one_small() -> bool:
@@ -2841,38 +2950,205 @@ func test_child_art_trigger_filters_subtype_and_card() -> bool:
 	await game.resolve_queue()
 	return assert_test_equal(notices.size(), 3, "Adding an already present subtype must not emit a new addition event")
 
+func _make_elder_test_child(zone: GameZone.e, owned: bool = true, controlled: bool = true, token: bool = true, grown_up: bool = false, card_name: String = "Punglynd Child") -> CardData:
+	var child: CardData = createCardFromName("Punglynd Child", zone, owned)
+	if not child:
+		return null
+	child.cardName = card_name
+	child.playerOwned = owned
+	child.playerControlled = controlled
+	child.isToken = token
+	if grown_up:
+		child.addSubtype("Grown-up")
+	return child
+
+func _connect_elder_selection_response(response: String, selected_card: CardData, observations: Array) -> void:
+	var on_selection: Callable = func() -> void:
+		var selection: PlayerSelection = game.selection_manager.current_selection as PlayerSelection
+		if not selection:
+			return
+		observations.append({
+			"pool": selection.possible_cards.duplicate(),
+			"optional": selection.request.is_optional,
+		})
+		if response == "select":
+			selection.try_select_card(selected_card)
+			game.selection_manager.call_deferred("validate_selection")
+		elif response == "decline":
+			game.selection_manager.call_deferred("validate_selection")
+		else:
+			game.interactions.call_deferred("cancel_current")
+	game.selection_manager.selection_started.connect(on_selection, CONNECT_ONE_SHOT)
+
 func test_elder_growth_changes_only_the_selected_child_art() -> bool:
-	var first: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var second: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_2_PLAYER_CAMP)
-	var opponent: CardData = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var first: CardData = _make_elder_test_child(GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var second: CardData = _make_elder_test_child(GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var opponent: CardData = _make_elder_test_child(GameZone.e.LOCATION_1_OPPONENT_CAMP, false, false)
 	var original: Texture2D = first.getArt()
 	var grownup: Texture2D = CardLoaderAL.load_card_art("Punglynd Child grownup")
 	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	var selection_observations: Array = []
+	_connect_elder_selection_response("select", second, selection_observations)
 	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_3_PLAYER_CAMP, null, false), "Elder must enter through real casting"):
 		return false
-	var grown_count: int = 0
-	for child: CardData in [first, second]:
-		var is_grown: bool = "Grown-up" in child.subtypes
-		grown_count += 1 if is_grown else 0
-		if not assert_test_equal(child.getArt(), grownup if is_grown else original, "Only the randomly grown Child must change artwork"):
-			return false
-	if not assert_test_equal(grown_count, 1, "Entry must grow exactly one friendly Child"):
+	if not assert_test_equal(selection_observations.size(), 1, "Elder must ask the player to choose when an eligible Child exists"):
+		return false
+	if not assert_test_equal(selection_observations[0]["pool"], [first, second], "The choice must include controlled eligible tokens and exclude the opposing token"):
+		return false
+	if not assert_test_true(selection_observations[0]["optional"], "Elder's growth selection must be optional"):
+		return false
+	if not assert_test_true("Grown-up" in second.subtypes and "Grown-up" not in first.subtypes, "Elder must grow the explicitly selected Child, not a random one"):
+		return false
+	if not assert_test_equal([first.getArt(), second.getArt()], [original, grownup], "Only the selected Child must change artwork"):
 		return false
 	await game.execute_move_card(elder, GameZone.e.GRAVEYARD_PLAYER)
 	await game.resolve_queue()
-	grown_count = 0
-	for child: CardData in [first, second]:
-		var is_grown: bool = "Grown-up" in child.subtypes
-		grown_count += 1 if is_grown else 0
-		if not assert_test_equal(child.getArt(), grownup if is_grown else original, "Elder's death must not change Child artwork"):
-			return false
-	if not assert_test_equal(grown_count, 1, "Elder's death must not grow another Child"):
+	if not assert_test_equal([first.getArt(), second.getArt()], [original, grownup], "Elder's death must not change Child artwork"):
 		return false
 	if not assert_test_true(opponent.getArt() == original and not "Grown-up" in opponent.subtypes, "Elder must not grow an opposing Child"):
 		return false
 	var children: Array[CardData] = game.game_data.get_cards_in_play().filter(
 		func(card: CardData) -> bool: return card.cardName == "Punglynd Child")
 	return assert_test_equal(children.size(), 3, "Successful growth must not create fallback tokens")
+
+func test_elder_selection_includes_controlled_token_even_when_owned_by_opponent() -> bool:
+	var controlled_opponent_owned: CardData = _make_elder_test_child(
+		GameZone.e.LOCATION_2_PLAYER_CAMP, false, true)
+	var opponent_controlled_player_owned: CardData = _make_elder_test_child(
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, true, false)
+	var grown_up: CardData = _make_elder_test_child(
+		GameZone.e.LOCATION_3_PLAYER_CAMP, true, true, true, true)
+	var non_token: CardData = _make_elder_test_child(
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, true, false)
+	var wrong_name: CardData = _make_elder_test_child(
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true, true, true, false, "Punglynd Child Echo")
+	var original: Texture2D = controlled_opponent_owned.getArt()
+	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	var selection_observations: Array = []
+	_connect_elder_selection_response("select", controlled_opponent_owned, selection_observations)
+	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_3_PLAYER_CAMP, null, false), "Elder must enter through real casting"):
+		return false
+	if not assert_test_equal(selection_observations.size(), 1, "Elder should present one choice for the eligible token"):
+		return false
+	if not assert_test_equal(selection_observations[0]["pool"], [controlled_opponent_owned], "SourceCtrl, Token, exact name, and !Grown-up must all constrain Elder's choice"):
+		return false
+	if not assert_test_true(selection_observations[0]["optional"], "The eligible-target selection remains optional"):
+		return false
+	if not assert_test_true("Grown-up" in controlled_opponent_owned.subtypes, "A controlled token is eligible regardless of who owns it"):
+		return false
+	if not assert_test_true(not "Grown-up" in opponent_controlled_player_owned.subtypes, "A player-owned token controlled by the opponent must be excluded"):
+		return false
+	if not assert_test_true("Grown-up" in grown_up.subtypes, "An already grown-up token must remain unchanged"):
+		return false
+	if not assert_test_false("Grown-up" in non_token.subtypes, "A same-named non-token Child must be excluded"):
+		return false
+	if not assert_test_false("Grown-up" in wrong_name.subtypes, "A differently named Punglynd token must be excluded"):
+		return false
+	if not assert_test_equal(controlled_opponent_owned.getArt(), CardLoaderAL.load_card_art("Punglynd Child grownup"), "The selected eligible token must receive the grown-up art effect"):
+		return false
+	if not assert_test_equal(opponent_controlled_player_owned.getArt(), original, "The excluded opposing token must retain its original art"):
+		return false
+	var created_tokens: Array[CardData] = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child" and card not in [
+			controlled_opponent_owned, opponent_controlled_player_owned, grown_up])
+	return assert_test_equal(created_tokens.size(), 0, "Choosing an eligible token must not create Elder's fallback token")
+
+func test_elder_decline_with_eligible_child_creates_token() -> bool:
+	var child: CardData = _make_elder_test_child(GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	var tokens_before: int = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child").size()
+	var selection_observations: Array = []
+	_connect_elder_selection_response("decline", null, selection_observations)
+	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_2_PLAYER_CAMP, null, false), "Elder must enter through real casting"):
+		return false
+	if not assert_test_equal(selection_observations.size(), 1, "An eligible Child must produce an optional selection prompt"):
+		return false
+	if not assert_test_equal(selection_observations[0]["pool"], [child], "The decline prompt must contain the eligible Child"):
+		return false
+	if not assert_test_true(selection_observations[0]["optional"], "The player must be allowed to decline Elder's growth"):
+		return false
+	if not assert_test_false("Grown-up" in child.subtypes, "Declining must leave the eligible Child unchanged"):
+		return false
+	var tokens_after: Array[CardData] = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child")
+	if not assert_test_equal(tokens_after.size(), tokens_before + 1, "Declining with an eligible Child must create one fallback token"):
+		return false
+	var fallback: CardData = tokens_after.back()
+	if not assert_test_true(not "Grown-up" in fallback.subtypes, "The fallback Child token must not be grown-up"):
+		return false
+	return assert_test_equal(fallback.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "The fallback token must enter beside Elder")
+
+func test_elder_no_eligible_child_creates_fallback_token() -> bool:
+	_make_elder_test_child(GameZone.e.LOCATION_1_PLAYER_CAMP, true, true, true, true)
+	_make_elder_test_child(GameZone.e.LOCATION_2_PLAYER_CAMP, true, true, false)
+	_make_elder_test_child(GameZone.e.LOCATION_1_OPPONENT_CAMP, false, false)
+	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	var tokens_before: int = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child").size()
+	var selection_observations: Array = []
+	_connect_elder_selection_response("cancel", null, selection_observations)
+	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_2_PLAYER_CAMP, null, false), "Elder must enter through real casting"):
+		return false
+	if not assert_test_true(selection_observations.is_empty(), "Elder must not prompt when all Children are grown-up, non-token, or opponent-controlled"):
+		return false
+	var tokens_after: Array[CardData] = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child")
+	if not assert_test_equal(tokens_after.size(), tokens_before + 1, "No eligible target must run the fallback and create a Child token"):
+		return false
+	return assert_test_true(not "Grown-up" in tokens_after.back().subtypes, "The no-target fallback must create an ordinary Child")
+
+func test_elder_cancelled_growth_does_not_create_fallback() -> bool:
+	var child: CardData = _make_elder_test_child(GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
+	var tokens_before: int = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child").size()
+	var selection_observations: Array = []
+	_connect_elder_selection_response("cancel", null, selection_observations)
+	if not assert_test_true(await game.runtime.casting.play(elder, GameZone.e.LOCATION_2_PLAYER_CAMP, null, false), "Cancelling the choice must not undo Elder's entry"):
+		return false
+	if not assert_test_equal(selection_observations.size(), 1, "Eligible growth must reach the player's selection"):
+		return false
+	if not assert_test_true(selection_observations[0]["optional"], "Cancellation case must use Elder's optional prompt"):
+		return false
+	if not assert_test_false("Grown-up" in child.subtypes, "Cancelling must not apply the subtype effect"):
+		return false
+	var tokens_after: int = game.game_data.get_cards_in_play().filter(
+		func(card: CardData) -> bool: return card.isToken and card.cardName == "Punglynd Child").size()
+	if not assert_test_equal(tokens_after, tokens_before, "Cancelling the selection must not be treated as a decline or create a fallback"):
+		return false
+	return assert_test_false(game.selection_manager.is_selecting(), "Cancellation must clean up Elder's selection state")
+
+func test_add_type_player_choice_without_optional_flag_remains_mandatory() -> bool:
+	var child: CardData = _make_elder_test_child(GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var other_child: CardData = _make_elder_test_child(GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var source: CardData = createCardFromName("Punglynd Elder", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var selection_observations: Array = []
+	var on_selection: Callable = func() -> void:
+		var selection: PlayerSelection = game.selection_manager.current_selection as PlayerSelection
+		if not selection:
+			return
+		selection_observations.append({
+			"pool": selection.possible_cards.duplicate(),
+			"optional": selection.request.is_optional,
+		})
+		selection.try_select_card(child)
+		game.selection_manager.call_deferred("validate_selection")
+	game.selection_manager.selection_started.connect(on_selection, CONNECT_ONE_SHOT)
+	await EffectFactory.execute_effect(EffectType.Type.ADD_TYPE, {
+		"ValidCard": "SourceCtrl+Token+Name<Punglynd Child>+!Grown-up",
+		"Types": "Grown-up", "Duration": "Permanent", "Choice": "Player", "NumCard": 1,
+	}, source, game)
+	await game.resolve_queue()
+	if not assert_test_equal(selection_observations.size(), 1, "A Player AddType choice must still ask for its target"):
+		return false
+	if not assert_test_equal(selection_observations[0]["pool"], [child, other_child], "Mandatory AddType must retain its matching target pool"):
+		return false
+	if not assert_test_false(selection_observations[0]["optional"], "AddType without Optional$ true must remain mandatory"):
+		return false
+	if not assert_test_true("Grown-up" in child.subtypes, "The selected mandatory AddType target must receive its subtype"):
+		return false
+	return assert_test_false("Grown-up" in other_child.subtypes, "Mandatory selection must affect only the chosen target")
 
 func test_elder_creates_token_on_entry_but_not_death() -> bool:
 	var elder: CardData = createCardFromName("Punglynd Elder", GameZone.e.HAND_PLAYER)
@@ -2882,7 +3158,7 @@ func test_elder_creates_token_on_entry_but_not_death() -> bool:
 		func(card: CardData) -> bool: return card.cardName == "Punglynd Child")
 	if not assert_test_equal(children.size(), 1, "Elder's actual entry fallback must create one child"):
 		return false
-	if not assert_test_true(not "Grown-up" in children[0].subtypes and children[0].getArt() == CardLoaderAL.load_card_art("Punglynd Child"), "Fallback must create an ordinary Child without grown-up artwork"):
+	if not assert_test_true(children[0].isToken and not "Grown-up" in children[0].subtypes and children[0].getArt() == CardLoaderAL.load_card_art("Punglynd Child"), "Fallback must create an ordinary Child token without grown-up artwork"):
 		return false
 	if not assert_test_equal(children[0].current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Entry token must appear beside Elder, not in the leftmost camp"):
 		return false
@@ -4389,9 +4665,9 @@ func test_relic_durability() -> bool:
 
 func test_alternative_resolve() -> bool:
 	"""Test the AlternativeResolve mechanism on a card with the same logic as Punglynd Elder.
-	Scenario 1: No Punglynd Children in play → AddType finds no valid targets → CreateToken fires.
-	Scenario 2: Only Grown-up Punglynd Children → excluded by !Grown-up → CreateToken fires.
-	Scenario 3: A non-Grown-up Punglynd Child in play → AddType fires and grants Grown-up, no token created."""
+	Scenario 1: No eligible Punglynd Child token → CreateToken fires.
+	Scenario 2: Only Grown-up tokens → excluded → CreateToken fires.
+	Scenario 3: Selecting an eligible Child token applies Grown-up without creating a token."""
 
 	var card_text = (
 		"Name:TestAlternativeResolveCard\n" +
@@ -4399,25 +4675,25 @@ func test_alternative_resolve() -> bool:
 		"Types:Creature\n" +
 		"Power:0\nToughness:0\n" +
 		"T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ ElderEffect\n" +
-		"SVar:ElderEffect$ AddType | ValidCard$ YouCtrl+Name<Punglynd Child>+!Grown-up | Types$ Grown-up | Duration$ Permanent | Choice$ Random | NumCard$ 1 | AlternativeResolve$ ElderFallback\n" +
+		"SVar:ElderEffect$ AddType | ValidCard$ SourceCtrl+Token+Name<Punglynd Child>+!Grown-up | Types$ Grown-up | Duration$ Permanent | Choice$ Player | Optional$ true | NumCard$ 1 | AlternativeResolve$ ElderFallback\n" +
 		"SVar:ElderFallback$ CreateToken | TokenScript$ Punglynd Child\n" +
 		"CardText:Test card"
 	)
 
 	var count_children = func() -> int:
 		return game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).filter(
-			func(c: CardData): return c.cardName.to_lower() == "punglynd child"
+			func(c: CardData): return c.cardName.to_lower() == "punglynd child" and c.isToken
 		).size()
 
 	var count_non_grownup = func() -> int:
 		return game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).filter(
-			func(c: CardData): return c.cardName.to_lower() == "punglynd child" and not ("Grown-up" in c.subtypes)
+			func(c: CardData): return c.cardName.to_lower() == "punglynd child" and c.isToken and not ("Grown-up" in c.subtypes)
 		).size()
 
 	# Promotes all existing Punglynd Children to Grown-up so the next scenario starts clean.
 	var promote_all = func():
 		for c in game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP):
-			if c.cardName.to_lower() == "punglynd child" and not ("Grown-up" in c.subtypes):
+			if c.cardName.to_lower() == "punglynd child" and c.isToken and not ("Grown-up" in c.subtypes):
 				c.addSubtype("Grown-up")
 
 	# --- Scenario 1: no children present → AlternativeResolve → token created ---
@@ -4440,8 +4716,8 @@ func test_alternative_resolve() -> bool:
 
 	# --- Scenario 2: only Grown-up children → excluded → AlternativeResolve → token created ---
 	print("--- AlternativeResolve S2: only Grown-up child → token created ---")
-	var grownup_child = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	grownup_child.addSubtype("Grown-up")
+	var grownup_child: CardData = _make_elder_test_child(
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, true, true, true)
 
 	var template2 = CardLoaderAL.parse_card_data(card_text)
 	var test_card2 = game.createCardData(template2, GameZone.e.HAND_PLAYER, true)
@@ -4461,7 +4737,7 @@ func test_alternative_resolve() -> bool:
 
 	# --- Scenario 3: non-Grown-up child present → AddType fires, no token ---
 	print("--- AlternativeResolve S3: non-Grown-up child → AddType fires ---")
-	var child = createCardFromName("Punglynd Child", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var child: CardData = _make_elder_test_child(GameZone.e.LOCATION_1_PLAYER_CAMP)
 	if not assert_test_false("Grown-up" in child.subtypes,
 			"S3 setup: fresh child should not have Grown-up yet"):
 		return false
@@ -4470,13 +4746,24 @@ func test_alternative_resolve() -> bool:
 	var test_card3 = game.createCardData(template3, GameZone.e.HAND_PLAYER, true)
 	var total_before_s3 = count_children.call()
 	var non_grownup_before_s3 = count_non_grownup.call()  # should be 1 (just `child`)
+	var selection_observations: Array = []
+	_connect_elder_selection_response("select", child, selection_observations)
 
 	await game.execute_move_card(test_card3, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
 
+	if not assert_test_equal(selection_observations.size(), 1,
+			"S3: the eligible token must be explicitly presented for selection"):
+		return false
+	if not assert_test_equal(selection_observations[0]["pool"], [child],
+			"S3: only the eligible token must be selectable"):
+		return false
+	if not assert_test_true(selection_observations[0]["optional"],
+			"S3: the Elder-like selection must remain optional"):
+		return false
 	if not assert_test_equal(count_children.call(), total_before_s3,
-			"S3: AddType fired (not AlternativeResolve), no new token"):
+			"S3: choosing growth must not run AlternativeResolve"):
 		return false
 	if not assert_test_equal(count_non_grownup.call(), non_grownup_before_s3 - 1,
 			"S3: one non-Grown-up child should have gained Grown-up"):
@@ -5452,7 +5739,7 @@ func _rest_scenario_move_on_event(source: CardData, target: CardData, event: Tri
 	return ability
 
 func test_rest_damage_before_combat_resolution() -> bool:
-	_rest_scenario_creature("Combat Anchor", GameZone.e.COMBAT_PLAYER_1, true)
+	_rest_scenario_creature("Combat Anchor", GameZone.e.COMBAT_PLAYER_1, true, 9)
 	var survivor: CardData = _rest_scenario_creature("Camp Survivor", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var after_start: CardData = _rest_scenario_creature("Damaged After Start", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var killed: CardData = _rest_scenario_creature("Killed Before Resolution", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
@@ -5476,7 +5763,7 @@ func test_rest_damage_before_combat_resolution() -> bool:
 	return assert_test_equal(lethal_after_start.getDamage(), 3, "A creature killed after start should not heal")
 
 func test_rest_damage_during_combat_phases() -> bool:
-	_rest_scenario_creature("Phase Anchor", GameZone.e.COMBAT_PLAYER_1, true)
+	_rest_scenario_creature("Phase Anchor", GameZone.e.COMBAT_PLAYER_1, true, 9)
 	var nonlethal: CardData = _rest_scenario_creature("Damaged Before Strikes", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var lethal: CardData = _rest_scenario_creature("Killed Before Strikes", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
 	game.before_strike.connect(func(_card: CardData, _zone: GameZone.e):
@@ -5514,7 +5801,7 @@ func test_rest_fighters_survive_or_die() -> bool:
 	return assert_test_equal(opponent.getDamage(), 5, "A fighter killed in combat should not rest")
 
 func test_rest_fighter_moved_to_camp_before_strike() -> bool:
-	var fighter: CardData = _rest_scenario_creature("Retreating Fighter", GameZone.e.COMBAT_PLAYER_1, true)
+	var fighter: CardData = _rest_scenario_creature("Retreating Fighter", GameZone.e.COMBAT_PLAYER_1, true, 9)
 	fighter.receiveDamage(2)
 	var ability: TriggeredAbility = _rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.BEFORE_STRIKE)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
@@ -5524,7 +5811,7 @@ func test_rest_fighter_moved_to_camp_before_strike() -> bool:
 	return assert_test_equal(fighter.getDamage(), 1, "A fighter moved into camp before rest should heal")
 
 func test_rest_fighter_moved_to_camp_on_strike() -> bool:
-	var fighter: CardData = _rest_scenario_creature("Retreating On Strike", GameZone.e.COMBAT_PLAYER_1, true)
+	var fighter: CardData = _rest_scenario_creature("Retreating On Strike", GameZone.e.COMBAT_PLAYER_1, true, 9)
 	fighter.receiveDamage(2)
 	var ability: TriggeredAbility = _rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.STRIKE)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
@@ -5534,8 +5821,8 @@ func test_rest_fighter_moved_to_camp_on_strike() -> bool:
 	return assert_test_equal(fighter.getDamage(), 1, "A fighter in camp at the rest check should heal")
 
 func test_rest_creature_moved_from_camp_to_combat() -> bool:
-	_rest_scenario_creature("Combat Anchor", GameZone.e.COMBAT_PLAYER_1, true)
-	var creature: CardData = _rest_scenario_creature("Late Fighter", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	_rest_scenario_creature("Combat Anchor", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var creature: CardData = _rest_scenario_creature("Late Fighter", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
 	creature.receiveDamage(2)
 	game.before_strike.connect(func(_card: CardData, _zone: GameZone.e):
 		game.execute_move_card(creature, GameZone.e.COMBAT_PLAYER_1), CONNECT_ONE_SHOT)
@@ -5633,7 +5920,7 @@ func test_rest_heals_camp_creatures_on_both_sides() -> bool:
 	template._toughness = 10
 	var player: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var opponent: CardData = game.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
-	var fighter: CardData = game.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var fighter: CardData = _rest_scenario_creature("Resting Fighter", GameZone.e.COMBAT_PLAYER_1, true, 9)
 	var other_location: CardData = game.createCardData(template, GameZone.e.LOCATION_2_PLAYER_CAMP, true)
 	var relic_template: CardData = CardData.new()
 	relic_template.cardName = "Resting Relic"
@@ -6965,10 +7252,10 @@ func test_unblocked_combat_location_damage_is_replaceable() -> bool:
 	game.runtime.replacements.register_replacement_effect(replacement)
 	var zone: CombatZone = game.game_view.get_zone_container(GameZone.e.COMBAT_PLAYER_1) as CombatZone
 	var location_data = zone.location_data
-	var before_capture: int = location_data.player_capture_current.value
+	var before_capture: int = location_data.opponent_life.value
 	await game.resolveCombatInZone(GameZone.e.COMBAT_PLAYER_1)
 	game.runtime.replacements.unregister_replacement_effect(replacement)
-	return assert_test_equal(location_data.player_capture_current.value, before_capture, "A replacement should be able to cancel unblocked location damage")
+	return assert_test_equal(location_data.opponent_life.value, before_capture, "A replacement should be able to cancel unblocked location damage")
 
 func test_effect_creation_only_builds_events() -> bool:
 	var source: CardData = _rest_scenario_creature("Event Builder", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -7316,12 +7603,12 @@ func test_controlled_opponent_owned_attacker_captures_for_attacking_side() -> bo
 	attacker.playerControlled = true
 	var zone: CombatZone = game.game_view.get_zone_container(GameZone.e.COMBAT_PLAYER_1) as CombatZone
 	var location_data = zone.location_data
-	var player_before: int = location_data.player_capture_current.value
-	var opponent_before: int = location_data.opponent_capture_current.value
+	var player_before: int = location_data.opponent_life.value
+	var opponent_before: int = location_data.player_life.value
 	await game.resolveCombatInZone(GameZone.e.COMBAT_PLAYER_1)
-	if not assert_test_equal(location_data.player_capture_current.value, player_before + 3, "Location capture belongs to the attacking side, not the card's original owner"):
+	if not assert_test_equal(location_data.opponent_life.value, player_before - 3, "Location damage belongs to the attacking side, not the card's original owner"):
 		return false
-	return assert_test_equal(location_data.opponent_capture_current.value, opponent_before, "Source ownership must remain independent of combat capture attribution")
+	return assert_test_equal(location_data.player_life.value, opponent_before, "Source ownership must remain independent of combat damage attribution")
 
 func test_numeric_modifier_rejects_fields_from_other_operations() -> bool:
 	var script = preload("res://Shared/scripts/Abilities/ReplacementEffects/ReplaceNumericParameterEffect.gd")
@@ -8861,10 +9148,10 @@ func test_location_capture_updates_only_own_lieutenant_budget() -> bool:
 	var zones: Array[CombatZone] = game.game_view.get_combat_zones()
 	var lieutenant: LieutenantData = game.game_data.get_lieutenant_data_by_role("control")
 	var budget: int = lieutenant.get_turn_budget()
-	game._handle_location_captured(zones[1], true)
+	await game._handle_location_captured(zones[1], true)
 	if not assert_test_equal(lieutenant.get_turn_budget(), budget + 1, "Player conquest raises the defending Lieutenant's budget"):
 		return false
-	game._handle_location_captured(zones[1], false)
+	await game._handle_location_captured(zones[1], false)
 	if not assert_test_equal(lieutenant.get_turn_budget(), budget, "Lieutenant conquest offsets the player win"):
 		return false
 	if not assert_test_equal(lieutenant.player_wins, 1, "Player wins are counted"):

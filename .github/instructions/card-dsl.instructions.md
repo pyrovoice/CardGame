@@ -163,15 +163,19 @@ Old cost format (still parsed, `+`-separated): `Sac.Self`, `Pay.N`, `Tap.Self`.
 - `Targets$` - (internal) pre-resolved target array; not written by card authors.
 - `Duration$` - `Permanent`, `EndOfTurn`, or `WhileSourceInPlay`.
 - `Choice$` - `Random` (default) or `Player`.
+- For `AddType` with `ValidCard$`, `Choice$ Player` selects `NumCard$` matching in-play cards (limited by availability). It is mandatory by default; `Optional$ true` or `Mandatory$ false` allows zero through that many and requires explicit confirmation, even with one eligible card. Confirming zero or pressing Cancel declines the instruction; no eligible cards fails it without a prompt. Either runs `AlternativeResolve$` or `IfYouDont$` if specified. Match/session cancellation instead cancels resolution without a fallback.
 - `NumCard$` / `Amount$` / `NumDamage$` / `PowerBonus$` - numeric parameters; most accept either a literal int or the formula string `Card.Remembered.Power`.
 - `subAbility$` / `followUp$` / `ifPaid$` - chain another SVar effect after this one resolves (aliases of the same mechanism).
-- `alternativeResolve$` - run a different SVar instead if this effect's `can_execute()` check fails (e.g. no valid targets).
+- `IfYouDo$` / `WhenYouDo$` / `IfYouDont$` - continue immediately on success, queue on success, or continue on failure/decline, respectively.
+- `AlternativeResolve$` - substitute a different SVar if the instruction fails or is declined, including when `can_execute()` fails or no events are produced. Match cancellation does not trigger the fallback.
 
 ## Filter / Criteria Syntax (`ValidCard$`, `ValidTargets$`, etc.)
 
 AND via `+`, OR via `/`, e.g. `Creature+YouCtrl+NonToken/Creature+Grown-up`.
 
 Supported tokens: `Card` (always true), `Creature`/`Instant`/`Spell`/`Sorcery` (type checks), `YouCtrl`/`OppCtrl`, `Token`/`NonToken`, `HasReplace`, `Cost.N`. Any other bare token is treated as a subtype check (e.g. `Goblin`, `Grown-up`).
+
+For `AddType`'s `ValidCard$` selection, `Name<Full Card Name>` matches the exact name case-insensitively and `!` negates a single criterion (e.g. `!Grown-up`). `SourceCtrl` matches the source card's controller; without a source it matches nothing. `YouCtrl` and `OppCtrl` remain absolute player and opponent control, respectively.
 
 ## Keywords (`K:`)
 
