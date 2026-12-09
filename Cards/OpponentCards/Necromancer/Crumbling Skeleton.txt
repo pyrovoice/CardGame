@@ -3,6 +3,6 @@ ManaCost:2
 Power:1
 Toughness:1
 Types:Creature Skeleton
-T:Mode$ DamageTaken | ValidTarget$ Card.Self | TriggerDescription$ When CARDNAME takes damage, create a Bone in my controller's graveyard. | Execute$ TrigCreateBone
-SVar:TrigCreateBone:AB$ CreateToken | TokenScript$ Bone | Destination$ Graveyard
+T:Mode$ DamageTaken | ValidCard$ Card.Self | ExhaustsOnUse$ False | TriggerDescription$ When CARDNAME takes damage, create a Bone in my controller's graveyard. | Execute$ TrigCreateBone
+SVar:TrigCreateBone$ CreateToken | TokenScript$ Bone | Destination$ Graveyard
 CardText:When I take damage, create a Bone in my controller's graveyard.

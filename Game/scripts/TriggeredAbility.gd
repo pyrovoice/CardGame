@@ -194,6 +194,11 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	
 	# Package the event context
 	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
+	if game_event_trigger == GameEventType.DAMAGE_DEALT:
+		# DamageTaken effects belong to the ability's controller, not the damage
+		# source (in EventContext) or the card's owner. Keep this after lethal damage.
+		event_context["eventOwner"] = Effect.GameEventScript.Owner.PLAYER if owner.playerControlled else Effect.GameEventScript.Owner.OPPONENT
+		event_context["eventOwnerRole"] = owner.lieutenant_role if not owner.playerControlled else ""
 	event_context["EventContext"]["event_type"] = game_event_trigger
 	event_context["EventContext"]["affected_card"] = event_card_data
 	if event_card_data:

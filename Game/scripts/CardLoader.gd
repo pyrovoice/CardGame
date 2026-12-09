@@ -484,6 +484,7 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 	var trigger_conditions: Dictionary = {}
 	var effect_parameters: Dictionary = {}
 	var effect_name: String = ""
+	var exhausts_on_use: bool = true
 	
 	var trigger_parts = trigger_text.split(" | ")
 	
@@ -509,6 +510,12 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 			trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = part.substr(11)
 		elif part.begins_with("Subtype$"):
 			trigger_conditions[TriggeredAbility.TriggerCondition.SUBTYPE] = part.substr(8).strip_edges()
+		elif part.begins_with("ExhaustsOnUse$"):
+			var value: String = part.substr(14).strip_edges().to_lower()
+			if value == "true" or value == "false":
+				exhausts_on_use = value == "true"
+			else:
+				push_warning("Invalid ExhaustsOnUse value '" + value + "' for card: " + card_data.cardName)
 		elif part.begins_with("Execute$"):
 			effect_name = part.substr(9)
 	
@@ -554,6 +561,7 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 	var ability = TriggeredAbility.new(card_data, game_event, effect_type)
 	ability.trigger_conditions = trigger_conditions
 	ability.effect_parameters = effect_parameters
+	ability.exhausts_on_use = exhausts_on_use
 	
 	return ability
 
@@ -577,6 +585,8 @@ func parse_game_event_from_string(event_str: String) -> TriggeredAbility.GameEve
 func _convert_trigger_type_to_game_event(trigger_type: TriggerType.Type, conditions: Dictionary) -> TriggeredAbility.GameEventType:
 	"""Convert TriggerType.Type enum to TriggeredAbility.GameEventType"""
 	match trigger_type:
+		TriggerType.Type.DAMAGE_TAKEN:
+			return TriggeredAbility.GameEventType.DAMAGE_DEALT
 		TriggerType.Type.SUBTYPE_ADDED:
 			return TriggeredAbility.GameEventType.SUBTYPE_ADDED
 		TriggerType.Type.CARD_ENTERS:

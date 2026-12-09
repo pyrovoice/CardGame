@@ -75,6 +75,7 @@ Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Exec
 | `WouldFight` | Before strikes at a location |
 | `Rests` | A creature rests in its Camp |
 | `CardHealed` | Damage is removed by a healing event |
+| `DamageTaken` | A creature receives positive applied damage (combat or effect); `ValidCard$` filters the victim, and `Card.Self` restricts it to this copy. Zero, prevented, or fully replaced damage does not fire. Queued abilities survive lethal damage and resolve for the ability's controller at trigger time, not the damage source or card owner. |
 | `CardChanneled` | A card is channeled from the player's hand |
 | `CountdownZero` | This card's own `Countdown` counter just reached 0 (fires before it's sacrificed) |
 | `SubtypeAdded` | An `AddType` effect adds a subtype the card did not already have; filter with `ValidCard$` and `Subtype$` |
@@ -85,6 +86,7 @@ Common trigger conditions (all optional):
 - `Origin$` / `Destination$` - zone filter strings (`Battlefield`, `Hand`, `Graveyard`, `Deck`, `Combat`) for zone-change triggers.
 - `TriggerZones$` - which zones the ability is "live" in (defaults to `Battlefield`, i.e. battlefield + combat zones).
   A channeled card's own `CardChanneled` trigger checks its hand of origin.
+- `ExhaustsOnUse$ True` / `False` - whether this trigger exhausts when queued (case-insensitive; default `True`, refreshing between turns). Invalid values warn and leave the setting unchanged. `False` allows every matching event to queue it, including multiple events before resolution. Applies to each ability produced by a chained `Execute$`. The card's `Exhaust` keyword overrides this setting and makes abilities exhaust until Rest.
 - `Phase$` - `BeginningOfTurn`, `EndOfTurn`, or `EndOfCombat` (only for `Mode$ Phase`).
 - `Condition$` - an extra boolean check, evaluated by `AbilityManager.evaluateCondition()`. Format: `Self.<Property>+<Timing>`, e.g.:
   - `Self.Attacked+ThisTurn`

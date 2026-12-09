@@ -26,8 +26,148 @@ const DRAG_OFFSET_X = 150  # Pixels to offset dragged card to the right
 const POPUP_LEFT_MARGIN = 5
 const ENLARGED_CARD_HEIGHT = 600
 
-func _ready():
-	pass  # CardPopupManager is now referenced via @onready
+const HOVER_PREVIEW_DELAY: float = 0.3
+const HOVER_PREVIEW_SCALE: float = 0.85
+const HOVER_PREVIEW_GAP: float = 18.0
+const HOVER_PREVIEW_SCENE: PackedScene = preload("res://Shared/scenes/Card2D.tscn")
+
+var _hover_preview_target: Card
+var _hover_preview_data: CardData
+var _hover_preview_zone_revision: int = -1
+var _hover_preview_elapsed: float = 0.0
+var _hover_preview: Card2D
+var _pointer_in_viewport: bool = true
+
+func _ready() -> void:
+	get_viewport().mouse_entered.connect(_on_viewport_mouse_entered)
+	get_viewport().mouse_exited.connect(_on_viewport_mouse_exited)
+
+func _exit_tree() -> void:
+	_reset_hover_preview()
+	get_viewport().mouse_entered.disconnect(_on_viewport_mouse_entered)
+	get_viewport().mouse_exited.disconnect(_on_viewport_mouse_exited)
+
+func _on_viewport_mouse_entered() -> void:
+	_pointer_in_viewport = true
+
+func _on_viewport_mouse_exited() -> void:
+	_pointer_in_viewport = false
+	_reset_hover_preview()
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		_reset_hover_preview()
+
+func _physics_process(delta: float) -> void:
+	var viewport: Viewport = get_viewport()
+	var pointer: Vector2 = viewport.get_mouse_position()
+	if not _pointer_in_viewport or not viewport.get_visible_rect().has_point(pointer) \
+			or viewport.gui_get_hovered_control() != null \
+			or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) \
+			or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) \
+			or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) \
+			or is_instance_valid(dragged_card) \
+			or is_instance_valid(card_popup_manager.card_in_popup):
+		_reset_hover_preview()
+		return
+
+	# Unlike getCardUnderMouse(), do not raycast through other objects.
+	var ray_origin: Vector3 = camera.project_ray_origin(pointer)
+	var ray_end: Vector3 = ray_origin + camera.project_ray_normal(pointer) * 1000.0
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ray_origin, ray_end, 1)
+	query.collide_with_areas = true
+	var hit: Dictionary = camera.get_world_3d().direct_space_state.intersect_ray(query)
+	var node: Node = hit.get("collider") as Node
+	while node != null and not node is Card:
+		node = node.get_parent()
+	var target: Card = node as Card
+	if not _can_preview_card(target):
+		_reset_hover_preview()
+		return
+	if target != _hover_preview_target or target.cardData != _hover_preview_data \
+			or target.cardData.zone_revision != _hover_preview_zone_revision:
+		_reset_hover_preview()
+		_hover_preview_target = target
+		_hover_preview_data = target.cardData
+		_hover_preview_zone_revision = target.cardData.zone_revision
+
+	if not is_instance_valid(_hover_preview):
+		_hover_preview_elapsed += delta
+		if _hover_preview_elapsed >= HOVER_PREVIEW_DELAY:
+			_show_hover_preview()
+	if is_instance_valid(_hover_preview):
+		_position_hover_preview(viewport.get_visible_rect())
+
+func _can_preview_card(card: Card) -> bool:
+	if not is_instance_valid(card) or card.is_queued_for_deletion() \
+			or not card.is_inside_tree() or not card.is_visible_in_tree() \
+			or card.cardData == null or card.cardData.is_facedown \
+			or not GameZone.is_in_play(card.cardData.current_zone):
+		return false
+	var animator: CardAnimator = card.getAnimator()
+	return is_instance_valid(animator) and animator.current_state == CardAnimator.AnimationState.IDLE \
+			and (animator.current_animation == null or animator.current_animation.status != CardAnimator.Playback.Status.RUNNING) \
+			and (animator.size_tween == null or not animator.size_tween.is_valid() or not animator.size_tween.is_running())
+
+func _show_hover_preview() -> void:
+	_hover_preview = HOVER_PREVIEW_SCENE.instantiate() as Card2D
+	card_popup_manager.get_parent().add_child(_hover_preview)
+	_ignore_preview_mouse(_hover_preview)
+	_hover_preview.scale = Vector2.ONE * HOVER_PREVIEW_SCALE
+	_hover_preview.set_card(_hover_preview_data)
+	_hover_preview_data.dirty_data.connect(_refresh_hover_preview)
+	_hover_preview_data.command_state_changed.connect(_refresh_hover_preview)
+
+func _ignore_preview_mouse(node: Node) -> void:
+	if node is Control:
+		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for child: Node in node.get_children():
+		_ignore_preview_mouse(child)
+
+func _refresh_hover_preview() -> void:
+	if not _can_preview_card(_hover_preview_target) \
+			or _hover_preview_target.cardData != _hover_preview_data \
+			or _hover_preview_data.zone_revision != _hover_preview_zone_revision:
+		_reset_hover_preview()
+	elif is_instance_valid(_hover_preview):
+		_hover_preview.set_card(_hover_preview_data)
+
+func _position_hover_preview(bounds: Rect2) -> void:
+	var card_size: Vector2 = _hover_preview.size
+	var preview_scale: float = minf(HOVER_PREVIEW_SCALE, minf(
+		bounds.size.x / maxf(card_size.x, 1.0), bounds.size.y / maxf(card_size.y, 1.0)))
+	_hover_preview.scale = Vector2.ONE * preview_scale
+	var preview_size: Vector2 = card_size * preview_scale
+	var mesh: MeshInstance3D = _hover_preview_target.card_representation
+	var card_bounds: AABB = mesh.get_aabb()
+	var projected_min: Vector2 = Vector2(INF, INF)
+	var projected_max: Vector2 = Vector2(-INF, -INF)
+	for index: int in range(8):
+		var point: Vector2 = camera.unproject_position(mesh.global_transform * card_bounds.get_endpoint(index))
+		projected_min = projected_min.min(point)
+		projected_max = projected_max.max(point)
+	var x: float = projected_max.x + HOVER_PREVIEW_GAP
+	if x + preview_size.x > bounds.end.x and projected_min.x - bounds.position.x > bounds.end.x - projected_max.x:
+		x = projected_min.x - HOVER_PREVIEW_GAP - preview_size.x
+	_hover_preview.global_position = Vector2(
+		clampf(x, bounds.position.x, maxf(bounds.position.x, bounds.end.x - preview_size.x)),
+		clampf(projected_min.y, bounds.position.y, maxf(bounds.position.y, bounds.end.y - preview_size.y))
+	)
+
+func _reset_hover_preview() -> void:
+	if _hover_preview_data != null:
+		if _hover_preview_data.dirty_data.is_connected(_refresh_hover_preview):
+			_hover_preview_data.dirty_data.disconnect(_refresh_hover_preview)
+		if _hover_preview_data.command_state_changed.is_connected(_refresh_hover_preview):
+			_hover_preview_data.command_state_changed.disconnect(_refresh_hover_preview)
+	if is_instance_valid(_hover_preview):
+		_hover_preview.hide()
+		_hover_preview.queue_free()
+	_hover_preview = null
+	_hover_preview_target = null
+	_hover_preview_data = null
+	_hover_preview_zone_revision = -1
+	_hover_preview_elapsed = 0.0
 
 var cardInHandUnderMouse: Card = null
 var currently_highlighted_card: Card = null

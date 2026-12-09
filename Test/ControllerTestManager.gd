@@ -5,6 +5,12 @@ class_name ControllerTestManager
 
 func requires_game(test_method: String) -> bool:
 	return test_method not in [
+		"test_crumbling_skeleton_real_card_parsing",
+		"test_crumbling_skeleton_only_own_actual_damage",
+		"test_crumbling_skeleton_repeated_damage",
+		"test_trigger_exhausts_on_use_dsl",
+		"test_crumbling_skeleton_replaced_and_prevented_damage",
+		"test_crumbling_skeleton_lethal_controller_graveyards",
 		"test_match_runtime_casting_spells_triggers_and_death_without_scene",
 		"test_match_runtime_combat_and_location_replacements_without_scene",
 		"test_match_runtime_payment_and_replacement_isolation_without_scene",
@@ -73,6 +79,224 @@ func runTests():
 	return {"passed": passed, "failed": failed, "results": test_results}
 
 # === CONTROLLER TESTS (All logic/state tests) ===
+
+func _skeleton_template() -> CardData:
+	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Crumbling Skeleton.txt"))
+
+func _skeleton_bones(runtime: MatchRuntime, player_side: bool) -> Array[CardData]:
+	var zone: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if player_side else GameZone.e.GRAVEYARD_OPPONENT
+	return runtime.data.get_cards_in_zone(zone).filter(func(card: CardData) -> bool: return card.cardName == "Bone")
+
+func test_crumbling_skeleton_real_card_parsing() -> bool:
+	var template: CardData = _skeleton_template()
+	if not assert_test_equal(template.triggered_abilities.size(), 1, "The real Skeleton file must parse one triggered ability"):
+		return false
+	var ability: TriggeredAbility = template.triggered_abilities[0]
+	if not assert_test_false(ability.exhausts_on_use, "Skeleton must trigger on every damage event"):
+		return false
+	if not assert_test_equal(ability.game_event_trigger, TriggeredAbility.GameEventType.DAMAGE_DEALT, "DamageTaken must use the existing victim-context signal"):
+		return false
+	if not assert_test_equal(ability.trigger_conditions.get(TriggeredAbility.TriggerCondition.VALID_CARD), "Card.Self", "Only this Skeleton's damage should match"):
+		return false
+	if not assert_test_equal([ability.effect_type, ability.effect_parameters.get("TokenScript"), ability.effect_parameters.get("Destination")],
+			[EffectType.Type.CREATE_TOKEN, "Bone", "Graveyard"], "The real SVar must create a Bone in a relative graveyard"):
+		return false
+	if not assert_test_equal(TriggerType.type_to_string(TriggerType.string_to_type("DamageTaken")), "DamageTaken", "DamageTaken must round-trip"):
+		return false
+	return assert_test_true("DamageTaken" in TriggerType.get_all_strings(), "DamageTaken must be advertised as supported")
+
+func test_crumbling_skeleton_only_own_actual_damage() -> bool:
+	for player_side: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_skeleton_only_own_actual_damage(runtime, player_side)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_skeleton_only_own_actual_damage(runtime: MatchRuntime, player_side: bool) -> bool:
+	var skeleton: CardData = runtime.createCardData(_skeleton_template(), GameZone.camp_zone_for(0, player_side), player_side)
+	var other_skeleton: CardData = runtime.createCardData(_skeleton_template(), GameZone.camp_zone_for(0, not player_side), not player_side)
+	var ally: CardData = _runtime_creature(runtime, "Skeleton ally", GameZone.camp_zone_for(1, player_side), player_side)
+	var enemy: CardData = _runtime_creature(runtime, "Skeleton enemy", GameZone.camp_zone_for(1, not player_side), not player_side)
+	# Keep the real 1/1 alive for the nonlethal case through the normal effect path.
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [skeleton], "ToughnessBonus": 2}, ally, runtime)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [ally], "NumDamage": 1}, enemy, runtime)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [enemy], "NumDamage": 1}, skeleton, runtime)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [skeleton], "NumDamage": 0}, enemy, runtime)
+	if not assert_test_equal([_skeleton_bones(runtime, true).size(), _skeleton_bones(runtime, false).size()], [0, 0], "Other creatures taking damage, Skeleton dealing damage, and zero damage must not create Bones"):
+		return false
+	if not assert_test_false(skeleton.triggered_abilities[0].exhausted, "Non-matching and zero damage must not consume the trigger"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [skeleton], "NumDamage": 1}, enemy, runtime)
+	if not assert_test_equal(skeleton.current_zone, GameZone.camp_zone_for(0, player_side), "Pumped Skeleton must survive nonlethal damage"):
+		return false
+	if not assert_test_equal([_skeleton_bones(runtime, player_side).size(), _skeleton_bones(runtime, not player_side).size()], [1, 0], "Only the damaged Skeleton must create one Bone for its controller"):
+		return false
+	return assert_test_false(other_skeleton.triggered_abilities[0].exhausted, "Another Skeleton copy must not trigger for this victim")
+
+func test_trigger_exhausts_on_use_dsl() -> bool:
+	var text: String = "Name:Trigger DSL\nTypes:Creature\n" \
+		+ "T:Mode$ DamageTaken | ExhaustsOnUse$ false | Execute$ A & B\n" \
+		+ "T:Mode$ DamageTaken | Execute$ A\n" \
+		+ "T:Mode$ DamageTaken | ExhaustsOnUse$ TRUE | Execute$ A\n" \
+		+ "SVar:A$ AddGold | Amount$ 1\nSVar:B$ AddGold | Amount$ 1\n"
+	var template: CardData = CardLoaderAL.parse_card_data(text)
+	if not assert_test_equal(template.triggered_abilities.size(), 4, "Chained Execute must create two abilities"):
+		return false
+	var copy: CardData = CardLoaderAL.duplicateCardScript(template)
+	for card: CardData in [template, copy]:
+		var actual: Array[bool] = []
+		for ability: TriggeredAbility in card.triggered_abilities:
+			if ability.game_event_trigger == TriggeredAbility.GameEventType.DAMAGE_DEALT:
+				actual.append(ability.exhausts_on_use)
+		if not assert_test_equal(actual, [false, false, true, true], "The option is per trigger, copied, and defaults to true"):
+			return false
+	var exhaust_card: CardData = CardLoaderAL.parse_card_data(text + "CardText:Exhaust\n")
+	for ability: TriggeredAbility in exhaust_card.triggered_abilities:
+		if not assert_test_true(ability.exhausts_on_use and not ability.refreshes_on_turn_start, "Exhaust must override the trigger option"):
+			return false
+	for card: CardData in [template, exhaust_card]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var expected: Array = [1, 1, 1, 1] if card == exhaust_card else [2, 2, 1, 1]
+		var passed: bool = await _check_trigger_dsl_queue(runtime, card, expected)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_trigger_dsl_queue(runtime: MatchRuntime, template: CardData, expected: Array) -> bool:
+	var card: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, card, {"actual_amount": 1})
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, card, {"actual_amount": 1})
+	var counts: Array[int] = []
+	for ability: TriggeredAbility in card.triggered_abilities:
+		if ability.game_event_trigger != TriggeredAbility.GameEventType.DAMAGE_DEALT:
+			continue
+		var count: int = 0
+		for queued: ResolvableQueue.QueuedResolvable in runtime.trigger_queue.get_all_resolvables():
+			if queued.ability == ability:
+				count += 1
+		counts.append(count)
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	return assert_test_equal(counts, expected, "Parsed options and Exhaust must control repeated queueing")
+
+func test_crumbling_skeleton_repeated_damage() -> bool:
+	for player_side: bool in [true, false]:
+		for batched: bool in [false, true]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_skeleton_repeated_damage(runtime, player_side, batched)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_skeleton_repeated_damage(runtime: MatchRuntime, player_side: bool, batched: bool) -> bool:
+	var skeleton: CardData = runtime.createCardData(_skeleton_template(), GameZone.camp_zone_for(0, player_side), player_side)
+	var enemy: CardData = _runtime_creature(runtime, "Repeated damage source", GameZone.camp_zone_for(1, not player_side), not player_side)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {"Targets": [skeleton], "ToughnessBonus": 2}, enemy, runtime)
+	if batched:
+		runtime.event_batch_depth += 1
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [skeleton], "NumDamage": 1}, enemy, runtime)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [skeleton], "NumDamage": 1}, enemy, runtime)
+	var queued: int = runtime.trigger_queue.size()
+	var bones_before_resolution: int = _skeleton_bones(runtime, player_side).size()
+	if batched:
+		runtime.event_batch_depth -= 1
+		await runtime.resolve_queue()
+	if not assert_test_equal([queued, bones_before_resolution], [2, 0] if batched else [0, 2], "Each hit must queue independently, even before resolution"):
+		return false
+	if not assert_test_equal([skeleton.damage, skeleton.current_zone, _skeleton_bones(runtime, player_side).size(), _skeleton_bones(runtime, not player_side).size()],
+			[2, GameZone.camp_zone_for(0, player_side), 2, 0], "Two nonlethal hits in one turn must create two controller-owned Bones"):
+		return false
+	return assert_test_true(skeleton.triggered_abilities[0].is_available() and not runtime.trigger_queue.has_resolvables(), "The trigger remains available and the queue settles")
+
+class _SkeletonDamageAmountReplacement extends ReplacementEffect:
+	func applies_to_specific(effect_context: Dictionary, _game_context: MatchRuntime) -> bool:
+		return source_card_data in effect_context.get("Targets", [])
+
+	func apply_modification(effect_context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
+		effect_context["NumDamage"] = modifications["NumDamage"]
+		return effect_context
+
+func test_crumbling_skeleton_replaced_and_prevented_damage() -> bool:
+	for player_side: bool in [true, false]:
+		for scenario: String in ["zeroed", "prevented", "substituted", "reduced"]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_skeleton_replaced_damage(runtime, player_side, scenario)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_skeleton_replaced_damage(runtime: MatchRuntime, player_side: bool, scenario: String) -> bool:
+	var skeleton: CardData = runtime.createCardData(_skeleton_template(), GameZone.camp_zone_for(0, player_side), player_side)
+	var enemy: CardData = _runtime_creature(runtime, "Skeleton damage source", GameZone.camp_zone_for(0, not player_side), not player_side)
+	var replacement: ReplacementEffect
+	var conditions: Dictionary = {"EventType": EffectType.Type.DEAL_DAMAGE}
+	if scenario in ["zeroed", "reduced"]:
+		replacement = _SkeletonDamageAmountReplacement.new(skeleton, conditions, {"NumDamage": 0 if scenario == "zeroed" else 1})
+	else:
+		var modifications: Dictionary = {}
+		if scenario == "substituted":
+			modifications["svar_data"] = {"effect_type": "AddGold", "parameters": {"Amount": 1}}
+		replacement = _SubstituteEventReplacement.new(skeleton, conditions, modifications)
+	runtime.replacements.register_replacement_effect(replacement)
+	var capture := _CaptureTriggerContextReplacement.new(skeleton, {"EventType": EffectType.Type.CREATE_TOKEN}, {})
+	runtime.replacements.register_replacement_effect(capture)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [skeleton], "NumDamage": 3}, enemy, runtime)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	runtime.replacements.unregister_replacement_effect(capture)
+	var expected: int = 1 if scenario == "reduced" else 0
+	if not assert_test_equal([skeleton.damage, _skeleton_bones(runtime, player_side).size(), _skeleton_bones(runtime, not player_side).size()],
+			[expected, expected, 0], "Only positive applied damage may create a Bone: " + scenario):
+		return false
+	if not assert_test_equal(capture.contexts.size(), expected, "Only actual damage may enqueue the Bone effect: " + scenario):
+		return false
+	if expected > 0:
+		return assert_test_equal([capture.contexts[0].get("affected_card"), capture.contexts[0].get("source"),
+				capture.contexts[0].get("requested_amount"), capture.contexts[0].get("actual_amount")],
+			[skeleton, enemy, 3, 1], "DamageTaken must preserve victim, source, requested and actual damage through the queue")
+	return assert_test_false(skeleton.triggered_abilities[0].exhausted, "Prevented or replaced damage must not consume the trigger")
+
+func test_crumbling_skeleton_lethal_controller_graveyards() -> bool:
+	for player_side: bool in [true, false]:
+		for player_owned: bool in [true, false]:
+			for cause: String in ["Effect", "Combat"]:
+				var port := _RuntimePresentation.new()
+				var runtime := MatchRuntime.new(port)
+				var passed: bool = await _check_skeleton_lethal_damage(runtime, port, player_side, player_owned, cause)
+				runtime.shutdown()
+				if not passed:
+					return false
+	return true
+
+func _check_skeleton_lethal_damage(runtime: MatchRuntime, port: _RuntimePresentation, player_side: bool, player_owned: bool, cause: String) -> bool:
+	var skeleton: CardData = runtime.createCardData(_skeleton_template(), GameZone.camp_zone_for(0, player_side), player_owned)
+	skeleton.playerControlled = player_side
+	var enemy: CardData = _runtime_creature(runtime, "Lethal Skeleton damage source", GameZone.camp_zone_for(0, not player_side), not player_side)
+	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [skeleton], "NumDamage": 1, "Cause": cause}, enemy, runtime)
+	if not assert_test_equal(skeleton.current_zone, GameZone.e.GRAVEYARD_PLAYER if player_owned else GameZone.e.GRAVEYARD_OPPONENT, "Lethal damage must still send the real 1/1 to its owner's graveyard"):
+		return false
+	var bones: Array[CardData] = _skeleton_bones(runtime, player_side)
+	if not assert_test_equal([bones.size(), _skeleton_bones(runtime, not player_side).size()], [1, 0], "The queued lethal trigger must create exactly one Bone for the Skeleton's controller, not owner or damage source"):
+		return false
+	if not assert_test_equal([bones[0].playerOwned, bones[0].playerControlled, bones[0].isToken], [player_side, player_side, true], "Bone ownership and control must belong to the Skeleton's controller"):
+		return false
+	var death_index: int = -1
+	var token_index: int = -1
+	for index: int in range(port.records.size()):
+		var record: Dictionary = port.records[index]
+		if record.get("event_type") == EffectType.Type.MOVE_CARD and skeleton in record.get("affected_cards", []):
+			death_index = index
+		if record.get("event_type") == EffectType.Type.CREATE_TOKEN and record.get("source") == skeleton:
+			token_index = index
+	if not assert_test_true(death_index >= 0 and token_index > death_index, "State checks must finish death before the queued Bone resolves"):
+		return false
+	return assert_test_false(runtime.trigger_queue.has_resolvables(), "Lethal trigger queue must fully settle")
 
 func _runtime_creature(runtime: MatchRuntime, card_name: String, zone: GameZone.e, player_side: bool, power: int = 5, cost: int = 0) -> CardData:
 	var template := CardData.new()
