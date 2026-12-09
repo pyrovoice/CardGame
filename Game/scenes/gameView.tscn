@@ -22,25 +22,21 @@
 [sub_resource type="BoxShape3D" id="BoxShape3D_vc2ns"]
 size = Vector3(20, 20, 0.01)
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_s4hdo"]
-size = Vector3(1, 0.06323242, 1.8572998)
-
 [node name="GameView" type="Node3D" unique_id=900956015]
 script = ExtResource("1_s4hdo")
 battlefield_center = Vector3(-0.112, -0.001, 0.5769086)
 
 [node name="combatZone" parent="." unique_id=501387510 instance=ExtResource("2_lpwbj")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.112, -0.001, 0.5769086)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.297, -0.001, 0.5769086)
 
 [node name="combatZone2" parent="." unique_id=1519672183 instance=ExtResource("2_lpwbj")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.888, -0.001, 0.5769086)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.112, -0.001, 0.5769086)
 
 [node name="combatZone3" parent="." unique_id=1089126440 instance=ExtResource("2_lpwbj")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 21.888, -0.001, 0.5769086)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.073, -0.001, 0.5769086)
 
 [node name="EditorPreviewHelper" type="Node" parent="." unique_id=1515677288]
 script = ExtResource("2_editorpreview")
-focused_location = 0
 
 [node name="Deck" parent="." unique_id=1516384541 instance=ExtResource("4_inj8b")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2970405, 0, 3.2395992)
@@ -201,6 +197,7 @@ offset_top = -6.10352e-05
 offset_bottom = -6.10352e-05
 
 [node name="AdminButton" type="Button" parent="UI" unique_id=1950146988]
+visible = false
 layout_mode = 1
 anchors_preset = -1
 anchor_right = 1.0
@@ -247,10 +244,3 @@ visible = false
 
 [node name="CommanderHand" parent="." unique_id=808588348 instance=ExtResource("15_4ovxi")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.97, -0.7)
-
-[node name="channelArea" type="Area3D" parent="." unique_id=389250420]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.8420663, 0.6343217, 0)
-
-[node name="CollisionShape3D" type="CollisionShape3D" parent="channelArea" unique_id=1106008894]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.13473535, -0.23394704, 0.42865002)
-shape = SubResource("BoxShape3D_s4hdo")

@@ -22,7 +22,7 @@ signal grid_transforms_changed
 
 ## Overview mode narrows the floor and moves card grids to a shared local x anchor.
 const COMPACT_WIDTH_SCALE := 0.33
-const COMPACT_GRID_X := -0.605
+const COMPACT_GRID_X := -1.105
 const _DEFAULT_RESIZE_DURATION := 0.35
 # One third of the standard CardRepresentation plane's 0.55-unit width.
 const OVERFLOW_EDGE_MARGIN: float = 0.55 / 3.0
@@ -31,6 +31,8 @@ var is_compact: bool = false
 var _base_mesh_size: Vector2
 var _base_collision_size: Vector3
 var _resize_tween: Tween = null
+var _floor_material: BaseMaterial3D
+var _highlight_floor_material: StandardMaterial3D
 var _authored_grid_x: Dictionary[GridContainer3D, float] = {}
 var location_data: CombatLocationData
 
@@ -72,12 +74,18 @@ func set_location_highlight(active: bool) -> void:
 	"""Simple yellow tint on the location floor to show it's a valid discounted drop target"""
 	if not is_instance_valid(floor_mesh):
 		return
+	if not _floor_material:
+		push_error("CombatZone.set_location_highlight: floor requires an active BaseMaterial3D")
+		return
 	if active:
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(1.0, 0.9, 0.2)
-		floor_mesh.material_override = mat
+		if not _highlight_floor_material:
+			_highlight_floor_material = StandardMaterial3D.new()
+			_highlight_floor_material.albedo_color = Color(1.0, 0.9, 0.2)
+		floor_mesh.material_override = _highlight_floor_material
 	else:
-		floor_mesh.material_override = null
+		floor_mesh.material_override = _floor_material
+	if floor_mesh.mesh is QuadMesh:
+		_set_floor_width((floor_mesh.mesh as QuadMesh).size.x)
 
 func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> void:
 	"""Smoothly shrink (or restore) this zone's floor and collision width for the overview.
@@ -101,24 +109,41 @@ func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> v
 	if duration <= 0.0:
 		_set_grid_positions(1.0, starting_grid_x, starting_grid_width, compact)
 		if floor_mesh.mesh is QuadMesh:
-			floor_mesh.mesh.size.x = target_mesh_width
+			_set_floor_width(target_mesh_width)
 		if collision_shape.shape is BoxShape3D:
 			collision_shape.shape.size.x = target_collision_width
 		return
 	_resize_tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 
 	if floor_mesh.mesh is QuadMesh:
-		_resize_tween.tween_property(floor_mesh.mesh, "size:x", target_mesh_width, duration)
+		_resize_tween.tween_method(_set_floor_width, (floor_mesh.mesh as QuadMesh).size.x, target_mesh_width, duration)
 
 	if collision_shape.shape is BoxShape3D:
 		_resize_tween.tween_property(collision_shape.shape, "size:x", target_collision_width, duration)
 	_resize_tween.tween_method(_set_grid_positions.bind(starting_grid_x, starting_grid_width, compact), 0.0, 1.0, duration)
 
+func _set_floor_width(width: float) -> void:
+	var quad: QuadMesh = floor_mesh.mesh as QuadMesh
+	if not quad:
+		push_error("CombatZone: floor must use a QuadMesh for centered cropping")
+		return
+	quad.size.x = width
+	var scale_x: float = width / _base_mesh_size.x
+	if _floor_material:
+		_set_floor_uv(_floor_material, scale_x)
+	if _highlight_floor_material:
+		_set_floor_uv(_highlight_floor_material, scale_x)
+
+func _set_floor_uv(material: BaseMaterial3D, scale_x: float) -> void:
+	# Only the horizontal transform changes; retain authored vertical/depth UVs.
+	material.uv1_scale.x = scale_x
+	material.uv1_offset.x = (1.0 - scale_x) / 2.0
+
 func _set_grid_positions(progress: float, starting_grid_x: Dictionary[GridContainer3D, float], starting_grid_width: Dictionary[GridContainer3D, float], compact: bool) -> void:
 	for grid: GridContainer3D in _authored_grid_x:
 		var target_x: float = COMPACT_GRID_X if compact else _authored_grid_x[grid]
 		grid.position.x = lerpf(starting_grid_x[grid], target_x, progress)
-		var target_width: float = (3.0 if compact else 6.0) * grid.spacing
+		var target_width: float = (4.0 if compact else 10.0) * grid.spacing
 		grid.overflow_width = lerpf(starting_grid_width[grid], target_width, progress)
 	grid_transforms_changed.emit()
 
@@ -132,13 +157,24 @@ func _ready() -> void:
 	if floor_mesh.mesh:
 		floor_mesh.mesh = floor_mesh.mesh.duplicate()
 		_base_mesh_size = (floor_mesh.mesh as QuadMesh).size
+		# Cache the authored active appearance, including overrides, rather than
+		# revealing the potentially different mesh material after highlighting.
+		var active_material: Material = floor_mesh.get_active_material(0)
+		if active_material is BaseMaterial3D:
+			_floor_material = active_material.duplicate() as BaseMaterial3D
+			floor_mesh.material_override = _floor_material
+			_set_floor_width(_base_mesh_size.x)
+		else:
+			push_error("CombatZone: floor surface 0 requires an active BaseMaterial3D for centered cropping")
+	else:
+		push_error("CombatZone: floor mesh is missing; cannot initialize centered cropping")
 	if collision_shape.shape:
 		collision_shape.shape = collision_shape.shape.duplicate()
 		_base_collision_size = (collision_shape.shape as BoxShape3D).size
 
 	for grid: GridContainer3D in [ally_side, opponent_side, ally_camp, opponent_camp]:
 		_authored_grid_x[grid] = grid.position.x
-		grid.overflow_width = 6.0 * grid.spacing
+		grid.overflow_width = 10.0 * grid.spacing
 		grid.overflow_edge_margin = OVERFLOW_EDGE_MARGIN
 
 	# Connect to child changes for both sides
@@ -205,5 +241,5 @@ func place_in_camp(card: Card) -> void:
 	_place_in_grid(card, ally_camp if ally_team else opponent_camp)
 
 func update_resolve_fight_display(is_resolved: bool):
-	"""Update the appearance of the resolve fight label based on resolution status"""
-	resolve_fight_button.set_ready(is_resolved)
+	"""Update the fight label for the location's current combat state."""
+	resolve_fight_button.set_state(location_data.isCombatStarted, is_resolved)

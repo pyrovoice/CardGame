@@ -87,7 +87,7 @@ func _start_zone(zone: GameZone.e) -> void:
 	if location.isCombatStarted or location.isCombatResolved.value:
 		return
 	location.isCombatStarted = true
-	_game.presentation.focus_combat_location(index)
+	_game.presentation.combat_location_started(index)
 	_game.game_data.lock_combat_positions(index)
 	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
 	var combat: GameZone.e = GameZone.combat_zone_for(index, false)

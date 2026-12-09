@@ -259,8 +259,8 @@ func test_precombat_preview_scroll_extent_clip_and_wheel() -> bool:
 	if not assert_test_true(zone.opponent_side.overflow_window == window
 			and zone.opponent_camp.overflow_window == window
 			and zone.opponent_camp.get_overflow_reference() == zone.opponent_side
-			and window.content_columns == 6 and window.capacity == 3
-			and is_equal_approx(window.get_maximum_offset(), 3.0),
+			and window.content_columns == 6 and window.capacity == 4
+			and is_equal_approx(window.get_maximum_offset(), 2.0),
 			"Combat and camp previews including the Giant must determine the shared extent without expanding capacity"):
 		return false
 	for data: CardData in preview_data:
@@ -334,8 +334,8 @@ func test_precombat_preview_scroll_extent_clip_and_wheel() -> bool:
 	await game.execute_move_card(preview_data[3], GameZone.e.GRAVEYARD_OPPONENT)
 	view.refresh_overflow_grid(zone.opponent_camp)
 	view._advance_overflow_windows(0.0)
-	return assert_test_true(window.content_columns == 5 and is_equal_approx(window.offset, 2.0)
-			and is_equal_approx(window.visual_offset, 2.0),
+	return assert_test_true(window.content_columns == 5 and is_equal_approx(window.offset, 1.0)
+			and is_equal_approx(window.visual_offset, 1.0),
 			"Removing the last preview must clamp both target and visual offset to the combined extent")
 
 func test_precombat_preview_restores_independent_camp_window() -> bool:
@@ -392,7 +392,7 @@ func test_visual_overflow_wheel_focus_and_independent_windows() -> bool:
 	for index: int in range(7):
 		createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
 		createCardFromName("Goblin", GameZone.combat_zone_for(0, false), false)
-	for index: int in range(4):
+	for index: int in range(5):
 		createCardFromName("Goblin", GameZone.camp_zone_for(0, true), true)
 		createCardFromName("Goblin", GameZone.camp_zone_for(0, false), false)
 	view.refresh_overflow_grid(allied_side)
@@ -408,8 +408,8 @@ func test_visual_overflow_wheel_focus_and_independent_windows() -> bool:
 			and allied_camp.overflow_window != allied_side.overflow_window,
 			"Camps and combat sides must use independent scroll windows"):
 		return false
-	if not assert_test_true(is_equal_approx(allied_side.get_overflow_width(), 3.0 * allied_side.spacing),
-			"Wide battlefield view must expose three combat columns"):
+	if not assert_test_true(is_equal_approx(allied_side.get_overflow_width(), 4.0 * allied_side.spacing),
+			"Wide battlefield view must expose four combat columns"):
 		return false
 	if not assert_test_true(allied_side.overflow_window.content_columns >= 7,
 			"Grid extent must be calculated from actual card formation"):
@@ -449,8 +449,8 @@ func test_visual_overflow_wheel_focus_and_independent_windows() -> bool:
 	for focused_zone: CombatZone in view.combat_zones:
 		for grid: GridContainer3D in [focused_zone.ally_side, focused_zone.opponent_side,
 				focused_zone.ally_camp, focused_zone.opponent_camp]:
-			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 6.0 * grid.spacing),
-					"Keyboard focus must expand every battlefield window to six columns"):
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 10.0 * grid.spacing),
+					"Keyboard focus must expand every battlefield window to ten columns"):
 				return false
 	var wide_key := InputEventKey.new()
 	wide_key.pressed = true
@@ -460,8 +460,8 @@ func test_visual_overflow_wheel_focus_and_independent_windows() -> bool:
 	for overview_zone: CombatZone in view.combat_zones:
 		for grid: GridContainer3D in [overview_zone.ally_side, overview_zone.opponent_side,
 				overview_zone.ally_camp, overview_zone.opponent_camp]:
-			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 3.0 * grid.spacing),
-					"Returning to overview must restore every three-column window"):
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 4.0 * grid.spacing),
+					"Returning to overview must restore every four-column window"):
 				return false
 	return true
 
@@ -554,7 +554,7 @@ func test_focus_overflow_halfway_tracks_resize_and_clip_planes() -> bool:
 	if not assert_test_true(is_equal_approx(floor_progress, 0.5),
 			"Expansion sample must be halfway through the floor resize"):
 		return false
-	if not _assert_progressive_overflow_sample(view, card, 3.0 + 3.0 * floor_progress, "Halfway expansion"):
+	if not _assert_progressive_overflow_sample(view, card, 4.0 + 6.0 * floor_progress, "Halfway expansion"):
 		return false
 	_step_focus_for_overflow(view, 0.5)
 	view.set_battlefield_focus(-1, 1.0)
@@ -564,7 +564,7 @@ func test_focus_overflow_halfway_tracks_resize_and_clip_planes() -> bool:
 	if not assert_test_true(is_equal_approx(floor_progress, 0.5),
 			"Shrink sample must be halfway through the floor resize"):
 		return false
-	return _assert_progressive_overflow_sample(view, card, 6.0 - 3.0 * floor_progress, "Halfway shrink")
+	return _assert_progressive_overflow_sample(view, card, 10.0 - 6.0 * floor_progress, "Halfway shrink")
 
 func _assert_focus_hand_unchanged(hand: CardHand, bounds: Vector2, positions: Dictionary[Card, Vector3], stage: String) -> bool:
 	if not assert_test_true(hand.overflow_window.capacity == 7 and hand.overflow_window.offset == 1
@@ -585,10 +585,10 @@ func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
 	game.game_data.get_combat_location(0).isCombatStarted = true
 	var allied: Array[Card] = []
 	var opposing: Array[Card] = []
-	for index: int in range(8):
+	for index: int in range(12):
 		allied.append(view.get_card_view(createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)))
 		opposing.append(view.get_card_view(createCardFromName("Goblin", GameZone.combat_zone_for(0, false), false)))
-	for index: int in range(7):
+	for index: int in range(11):
 		createCardFromName("Goblin", GameZone.camp_zone_for(0, true), true)
 		createCardFromName("Goblin", GameZone.camp_zone_for(0, false), false)
 	for index: int in range(9):
@@ -609,13 +609,13 @@ func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
 	view.snap_hand_overflow(hand)
 	var hand_bounds: Vector2 = hand.get_overflow_bounds()
 	var hand_positions: Dictionary[Card, Vector3] = hand.get_card_positions()
-	if not assert_test_true(is_equal_approx(window.offset, 5.0) and is_equal_approx(window.visual_offset, 5.0),
+	if not assert_test_true(is_equal_approx(window.offset, 8.0) and is_equal_approx(window.visual_offset, 8.0),
 			"Shared combat must begin at its settled overview end"):
 		return false
 	view.set_battlefield_focus(0, 1.0)
 	_step_focus_for_overflow(view, 0.5)
-	if not assert_test_true(is_equal_approx(window.offset, 3.5)
-			and is_equal_approx(window.visual_offset, 3.5)
+	if not assert_test_true(is_equal_approx(window.offset, 5.0)
+			and is_equal_approx(window.visual_offset, 5.0)
 			and is_equal_approx(zone.ally_camp.overflow_window.offset, 2.0)
 			and is_equal_approx(zone.opponent_camp.overflow_window.offset, 1.0),
 			"Expansion must clamp the shared scrolled end fractionally without coupling camps"):
@@ -624,17 +624,17 @@ func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
 		return false
 	view.set_battlefield_focus(-1, 1.0)
 	_step_focus_for_overflow(view, 0.5)
-	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 3.75 * zone.ally_side.spacing)
-			and is_equal_approx(window.offset, 3.5) and is_equal_approx(window.visual_offset, 3.5)
-			and is_equal_approx(window.get_maximum_offset(), 4.25),
+	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 5.5 * zone.ally_side.spacing)
+			and is_equal_approx(window.offset, 5.0) and is_equal_approx(window.visual_offset, 5.0)
+			and is_equal_approx(window.get_maximum_offset(), 6.5),
 			"Reversing expansion must resize from the current width without restoring a discarded offset"):
 		return false
 	if not _assert_focus_hand_unchanged(hand, hand_bounds, hand_positions, "Interrupted shrink"):
 		return false
 	view.set_battlefield_focus(2, 1.0)
 	_step_focus_for_overflow(view, 0.5)
-	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 4.875 * zone.ally_side.spacing)
-			and is_equal_approx(window.offset, 3.125) and is_equal_approx(window.visual_offset, 3.125),
+	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 7.75 * zone.ally_side.spacing)
+			and is_equal_approx(window.offset, 4.25) and is_equal_approx(window.visual_offset, 4.25),
 			"Reversing shrink must continue from its sampled width and reclamp both offsets"):
 		return false
 	if not _assert_focus_hand_unchanged(hand, hand_bounds, hand_positions, "Reversed expansion"):
@@ -648,13 +648,13 @@ func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
 	for focused_zone: CombatZone in view.combat_zones:
 		for grid: GridContainer3D in [focused_zone.ally_side, focused_zone.opponent_side,
 				focused_zone.ally_camp, focused_zone.opponent_camp]:
-			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 6.0 * grid.spacing),
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 10.0 * grid.spacing),
 					"Interrupted expansion must settle every grid at its full width"):
 				return false
 	view.set_battlefield_focus(-1, 1.0)
 	_step_focus_for_overflow(view, 1.0)
 	await test_runner.get_tree().create_timer(0.5).timeout
-	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 3.0 * zone.ally_side.spacing)
+	if not assert_test_true(is_equal_approx(zone.ally_side.get_overflow_width(), 4.0 * zone.ally_side.spacing)
 			and is_equal_approx(window.offset, 2.0) and is_equal_approx(window.visual_offset, 2.0)
 			and zone.opponent_side.overflow_window == window
 			and is_equal_approx(zone.ally_camp.overflow_window.offset, 1.0)
@@ -664,7 +664,7 @@ func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
 	for overview_zone: CombatZone in view.combat_zones:
 		for grid: GridContainer3D in [overview_zone.ally_side, overview_zone.opponent_side,
 				overview_zone.ally_camp, overview_zone.opponent_camp]:
-			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 3.0 * grid.spacing),
+			if not assert_test_true(is_equal_approx(grid.get_overflow_width(), 4.0 * grid.spacing),
 					"Completed shrink must restore every compact grid width"):
 				return false
 	for index: int in range(allied.size()):
@@ -678,7 +678,7 @@ func test_focus_overflow_reversal_preserves_scrolled_windows_and_hand() -> bool:
 
 func test_visual_overflow_giant_clipping_and_collision_isolation() -> bool:
 	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_side
-	for index: int in range(2):
+	for index: int in range(3):
 		createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
 	var giant_data: CardData = createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
 	giant_data._keywords.append("Giant")
@@ -692,7 +692,7 @@ func test_visual_overflow_giant_clipping_and_collision_isolation() -> bool:
 	if not assert_test_equal(giant_data.get_combat_size(), 2,
 			"Giant must occupy two logical combat columns"):
 		return false
-	if not assert_test_true(grid.get_required_columns() >= 7,
+	if not assert_test_true(grid.get_required_columns() >= 8,
 			"Grid extent must account for both Giant columns"):
 		return false
 
@@ -1082,7 +1082,7 @@ func test_visual_overflow_scroll_moves_both_combat_sides_smoothly() -> bool:
 	var window: VisualOverflowWindow = allied_side.overflow_window
 	if not assert_test_true(window != null and opposing_side.overflow_window == window
 			and window.content_columns >= 6
-			and is_equal_approx(allied_side.get_overflow_width(), 3.0 * allied_side.spacing),
+			and is_equal_approx(allied_side.get_overflow_width(), 4.0 * allied_side.spacing),
 			"Combat overflow must have a shared, scrollable window"):
 		return false
 	var allied_start: Vector3 = allied_cards[0].position
@@ -1219,11 +1219,18 @@ func test_initial_battlefield_layout_matches_global_view() -> bool:
 		var zone: CombatZone = view.combat_zones[index]
 		if not assert_test_true(zone.is_compact, "Every location must start in compact overview mode"):
 			return false
-		var expected: Vector3 = view.battlefield_center + Vector3((index - 1) * zone.get_compact_width(), 0, 0)
-		if not assert_test_true(zone.position.is_equal_approx(expected), "Initial overview locations must tile at compact-width spacing"):
+		var expected: Vector3 = view.battlefield_center + Vector3((index - 1) * (zone.get_compact_width() + GameView._GLOBAL_LOCATION_GAP), 0, 0)
+		if not assert_test_true(zone.position.is_equal_approx(expected), "Initial overview locations must include the configured gap"):
 			return false
 		if not assert_test_true(is_equal_approx((zone.floor_mesh.mesh as QuadMesh).size.x, zone.get_compact_width()), "Initial overview floors must have compact width"):
 			return false
+		if index > 0:
+			var previous: CombatZone = view.combat_zones[index - 1]
+			var half_widths: float = ((previous.floor_mesh.mesh as QuadMesh).size.x
+				+ (zone.floor_mesh.mesh as QuadMesh).size.x) / 2.0
+			if not assert_test_true(is_equal_approx(zone.position.x - previous.position.x - half_widths, GameView._GLOBAL_LOCATION_GAP),
+					"Adjacent overview floor edges must have the configured gap without resizing the floors"):
+				return false
 		if not assert_test_true(is_equal_approx((zone.collision_shape.shape as BoxShape3D).size.x,
 				zone._base_collision_size.x * CombatZone.COMPACT_WIDTH_SCALE),
 				"Initial overview collisions must have compact width"):
@@ -1231,19 +1238,205 @@ func test_initial_battlefield_layout_matches_global_view() -> bool:
 		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
 			initial_transforms.append(grid.transform)
 			initial_world_bases.append(grid.global_transform.basis)
-			if not assert_test_true(is_equal_approx(grid.position.x, CombatZone.COMPACT_GRID_X),
-					"Every combat/camp grid must share the compact local x anchor in wide view"):
+			if not assert_test_true(is_equal_approx(grid.position.x, -1.105),
+					"Every combat/camp grid must be shifted 0.5 units left in wide view"):
 				return false
 	view.set_battlefield_focus(1)
 	await game.get_tree().create_timer(0.4).timeout
 	if not _assert_battlefield_grid_geometry(view, initial_transforms, initial_world_bases, false, "Focused view"):
 		return false
+	for zone: CombatZone in view.combat_zones:
+		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
+			if not assert_test_true(is_equal_approx(grid.position.x, -4.0),
+					"Every combat/camp grid must retain the authored focused x of -4"):
+				return false
 	if not _assert_battlefield_zone_widths(view, false, "Focused view"):
 		return false
 	view.set_battlefield_focus(-1)
 	await game.get_tree().create_timer(0.4).timeout
 	return _assert_battlefield_grid_geometry(view, initial_transforms, initial_world_bases, true,
 		"Returning to wide view") and _assert_battlefield_zone_widths(view, true, "Returning to wide view")
+
+func _assert_combat_floor_crop(zone: CombatZone, authored: StandardMaterial3D, stage: String,
+		expected_ratio: float = -1.0) -> bool:
+	var quad: QuadMesh = zone.floor_mesh.mesh as QuadMesh
+	var active: BaseMaterial3D = zone.floor_mesh.get_active_material(0) as BaseMaterial3D
+	var cached: BaseMaterial3D = zone._floor_material
+	if not assert_test_true(quad != null and active != null and cached != null,
+			"%s requires a real floor mesh and active/cached materials" % stage):
+		return false
+	# Use the scene's actual width, not the production compact constant, as the density oracle.
+	if not assert_test_true(is_equal_approx(zone._base_mesh_size.x, 9.5),
+			"%s must retain the authored 9.5-unit floor width" % stage):
+		return false
+	if expected_ratio >= 0.0 and not assert_test_true(is_equal_approx(quad.size.x, 9.5 * expected_ratio),
+			"%s must reach the requested mesh width" % stage):
+		return false
+	for material: BaseMaterial3D in [active, cached]:
+		if not assert_test_true(is_equal_approx(material.uv1_scale.x / quad.size.x, 1.0 / 9.5)
+				and is_equal_approx(material.uv1_offset.x + material.uv1_scale.x * 0.5, 0.5),
+				"%s must keep texture density and UV center synchronized with the mesh" % stage):
+			return false
+		if expected_ratio >= 0.0 and not assert_test_true(
+				is_equal_approx(material.uv1_scale.x, expected_ratio)
+				and is_equal_approx(material.uv1_offset.x, (1.0 - expected_ratio) / 2.0),
+				"%s must reach the centered crop endpoint" % stage):
+			return false
+	for property: String in ["albedo_texture", "albedo_color", "roughness", "metallic", "texture_filter",
+			"transparency", "cull_mode"]:
+		if not assert_test_equal(cached.get(property), authored.get(property),
+				"%s must preserve authored %s on the cached textured material" % [stage, property]):
+			return false
+	return assert_test_true(is_equal_approx(cached.uv1_scale.y, authored.uv1_scale.y)
+			and is_equal_approx(cached.uv1_scale.z, authored.uv1_scale.z)
+			and is_equal_approx(cached.uv1_offset.y, authored.uv1_offset.y)
+			and is_equal_approx(cached.uv1_offset.z, authored.uv1_offset.z),
+			"%s must preserve authored UV y/z" % stage)
+
+func test_combat_floor_centered_crop_tracks_focus_and_interruption() -> bool:
+	var view: GameView = game.game_view
+	var scene: PackedScene = load("res://Game/scenes/combat_zone.tscn")
+	var source: CombatZone = scene.instantiate() as CombatZone
+	var authored: StandardMaterial3D = (source.get_node("combatZone") as MeshInstance3D).material_override as StandardMaterial3D
+	source.free()
+	if not assert_test_not_null(authored, "Crop regression requires the scene's authored active override"):
+		return false
+	if not assert_test_not_null(authored.albedo_texture, "The authored override must retain its source texture"):
+		return false
+	for zone: CombatZone in view.combat_zones:
+		if not _assert_combat_floor_crop(zone, authored, "Initial global view", 0.33):
+			return false
+		for sibling: CombatZone in view.combat_zones:
+			if sibling != zone and not assert_test_true(zone._floor_material != sibling._floor_material,
+					"Each scene instance must own an independent active floor material"):
+				return false
+
+	view.set_battlefield_focus(1, 1.0)
+	for delta: float in [0.25, 0.25]:
+		_step_focus_for_overflow(view, delta)
+		for zone: CombatZone in view.combat_zones:
+			if not assert_test_true((zone.floor_mesh.mesh as QuadMesh).size.x > 9.5 * 0.33
+					and (zone.floor_mesh.mesh as QuadMesh).size.x < 9.5,
+					"Paused custom_step must sample a genuinely intermediate expansion"):
+				return false
+			if not _assert_combat_floor_crop(zone, authored, "Expanding floor"):
+				return false
+	var interrupted_width: float = (view.combat_zones[1].floor_mesh.mesh as QuadMesh).size.x
+	var interrupted_scale: Vector3 = view.combat_zones[1]._floor_material.uv1_scale
+	var interrupted_offset: Vector3 = view.combat_zones[1]._floor_material.uv1_offset
+	var discarded: Tween = view.combat_zones[1]._resize_tween
+	view.set_battlefield_focus(-1, 1.0)
+	if not assert_test_true(not discarded.is_valid()
+			and is_equal_approx((view.combat_zones[1].floor_mesh.mesh as QuadMesh).size.x, interrupted_width)
+			and view.combat_zones[1]._floor_material.uv1_scale == interrupted_scale
+			and view.combat_zones[1]._floor_material.uv1_offset == interrupted_offset,
+			"Reversing focus must kill the old tween without jumping mesh or crop"):
+		return false
+	_step_focus_for_overflow(view, 0.25)
+	for zone: CombatZone in view.combat_zones:
+		if not assert_test_true((zone.floor_mesh.mesh as QuadMesh).size.x < interrupted_width
+				and (zone.floor_mesh.mesh as QuadMesh).size.x > 9.5 * 0.33,
+				"Replacement tween must shrink from the interrupted width"):
+			return false
+		if not _assert_combat_floor_crop(zone, authored, "Interrupted shrink"):
+			return false
+	_step_focus_for_overflow(view, 0.76)
+	for zone: CombatZone in view.combat_zones:
+		if not _assert_combat_floor_crop(zone, authored, "Completed global crop", 0.33):
+			return false
+	view.set_battlefield_focus(2, 1.0)
+	_step_focus_for_overflow(view, 1.01)
+	for zone: CombatZone in view.combat_zones:
+		if not _assert_combat_floor_crop(zone, authored, "Completed focused crop", 1.0):
+			return false
+
+	view.set_battlefield_focus(-1, 1.0)
+	_step_focus_for_overflow(view, 0.5)
+	var snapped_tween: Tween = view.combat_zones[1]._resize_tween
+	# EditorPreviewHelper uses this same zero-duration entry point.
+	view.set_battlefield_focus(0, 0.0)
+	if not assert_test_true(not snapped_tween.is_valid() and view._focus_tween == null,
+			"Instant/editor focus must cancel an in-flight transition"):
+		return false
+	for zone: CombatZone in view.combat_zones:
+		if not _assert_combat_floor_crop(zone, authored, "Instant/editor focused crop", 1.0):
+			return false
+	view.set_battlefield_focus(-1, 0.0)
+	_step_focus_for_overflow(view, 2.0)
+	for zone: CombatZone in view.combat_zones:
+		if not assert_test_null(zone._resize_tween, "Zero-duration overview must leave no stale resize tween"):
+			return false
+		if not _assert_combat_floor_crop(zone, authored, "Stable instant/editor global crop", 0.33):
+			return false
+	return true
+
+func test_combat_floor_crop_isolates_material_and_survives_highlight() -> bool:
+	var scene: PackedScene = load("res://Game/scenes/combat_zone.tscn")
+	var zone: CombatZone = scene.instantiate() as CombatZone
+	var sibling: CombatZone = scene.instantiate() as CombatZone
+	var floor: MeshInstance3D = zone.get_node("combatZone") as MeshInstance3D
+	var authored: StandardMaterial3D = (floor.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
+	# A shared pre-ready override with distinctive settings detects destructive UV/material resets.
+	authored.uv1_scale = Vector3(1.0, 1.7, 0.8)
+	authored.uv1_offset = Vector3(0.0, 0.2, 0.3)
+	authored.roughness = 0.37
+	authored.metallic = 0.21
+	floor.material_override = authored
+	(sibling.get_node("combatZone") as MeshInstance3D).material_override = authored
+	# Parent both fixtures to the fresh game so harness cleanup also handles assertion failures.
+	game.add_child(zone)
+	game.add_child(sibling)
+	if not assert_test_not_null(authored.albedo_texture, "Isolation fixture must use the real scene texture"):
+		return false
+	if not assert_test_true(zone._floor_material != authored and sibling._floor_material != authored
+			and zone._floor_material != sibling._floor_material
+			and zone.floor_mesh.mesh != sibling.floor_mesh.mesh,
+			"Ready must duplicate each instance's active override and mesh"):
+		return false
+	var cached: BaseMaterial3D = zone._floor_material
+	var sibling_material: Material = sibling.floor_mesh.get_active_material(0)
+	zone.set_compact(true, 0.0)
+	if not _assert_combat_floor_crop(zone, authored, "Isolated instant crop", 0.33):
+		return false
+	if not _assert_combat_floor_crop(sibling, authored, "Sibling during isolated compact crop", 1.0):
+		return false
+	zone.set_location_highlight(true)
+	if not assert_test_true(zone.floor_mesh.get_active_material(0) != cached,
+			"Highlight must actually switch the active floor material"):
+		return false
+	if not _assert_combat_floor_crop(zone, authored, "Highlighted compact crop", 0.33):
+		return false
+	zone.set_compact(false, 1.0)
+	zone._resize_tween.pause()
+	zone._resize_tween.custom_step(0.5)
+	if not _assert_combat_floor_crop(zone, authored, "Highlighted animated crop", 0.665):
+		return false
+	if not _assert_combat_floor_crop(sibling, authored, "Sibling during highlighted animation", 1.0):
+		return false
+	zone.set_location_highlight(false)
+	if not assert_test_equal(zone.floor_mesh.get_active_material(0), cached,
+			"Highlight off must restore the same cached authored override, not the mesh material"):
+		return false
+	if not _assert_combat_floor_crop(zone, authored, "Restored intermediate texture", 0.665):
+		return false
+	zone.set_location_highlight(true)
+	zone.set_compact(true, 0.0)
+	zone.set_location_highlight(false)
+	if not _assert_combat_floor_crop(zone, authored, "Restored interrupted crop", 0.33):
+		return false
+	zone.set_compact(false, 0.0)
+	zone.set_location_highlight(true)
+	zone.set_location_highlight(false)
+	if not _assert_combat_floor_crop(zone, authored, "Restored focused texture", 1.0):
+		return false
+	if not assert_test_equal(sibling.floor_mesh.get_active_material(0), sibling_material,
+			"Resizing/highlighting one instance must not replace its sibling's active material"):
+		return false
+	if not _assert_combat_floor_crop(sibling, authored, "Untouched sibling", 1.0):
+		return false
+	return assert_test_true(authored.uv1_scale == Vector3(1.0, 1.7, 0.8)
+			and authored.uv1_offset == Vector3(0.0, 0.2, 0.3),
+			"Cropping instances must never mutate their shared source material")
 
 func _assert_battlefield_grid_geometry(
 	view: GameView,
@@ -1309,7 +1502,7 @@ func _assert_battlefield_resize_intermediate(view: GameView, target_compact: boo
 
 func _assert_battlefield_zone_positions(view: GameView, focus_index: int, stage: String) -> bool:
 	for index: int in range(view.combat_zones.size()):
-		var offset: float = (index - 1) * view.combat_zones[1].get_compact_width() \
+		var offset: float = (index - 1) * (view.combat_zones[1].get_compact_width() + GameView._GLOBAL_LOCATION_GAP) \
 			if focus_index == -1 else (index - focus_index) * GameView._FOCUS_SPACING
 		var expected: Vector3 = view.battlefield_center + Vector3(offset, 0.0, 0.0)
 		if not assert_test_true(view.combat_zones[index].position.is_equal_approx(expected),
@@ -1556,7 +1749,7 @@ func test_ai_formation_preview_respects_started_resolved_and_next_turn_states() 
 	var frontline: GridContainer3D = game.game_view.combat_zones[0].opponent_side
 	var before: Vector3 = frontline.to_local(game.game_view.get_card_view(last).global_position)
 	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
-	if not assert_test_true(frontline.to_local(game.game_view.get_card_view(last).global_position).is_equal_approx(before), "Real combat entry must match the predicted frontline position while the battlefield focuses"):
+	if not assert_test_true(frontline.to_local(game.game_view.get_card_view(last).global_position).is_equal_approx(before), 	"Real combat entry must match the predicted frontline position without changing the battlefield view"):
 		return false
 	await game.execute_move_card(first, GameZone.e.GRAVEYARD_OPPONENT)
 	var late: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
@@ -2325,7 +2518,12 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 		return false
 	if not assert_test_equal([view.location_fill_opponent.control.current_value, view.location_fill_opponent.control.max_value], [7.0, 10.0], "Bound opponent life bar must follow runtime state"):
 		return false
-	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "DONE", "Bound completion button must follow runtime state"):
+	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "Done", "Bound completion button must follow runtime state"):
+		return false
+	original.isCombatResolved.value = false
+	original.isCombatStarted = true
+	game.presentation.combat_location_started(1)
+	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "Resolve", "A started fight must show the resolve action"):
 		return false
 	var replacement := CombatLocationData.new()
 	replacement.player_life.value = 2
@@ -2335,7 +2533,7 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 	original.isCombatResolved.value = true
 	if not assert_test_equal(view.location_fill_player.control.current_value, 2.0, "Rebinding must initialize the new model and disconnect the old capture bar"):
 		return false
-	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "FIGHT", "Rebinding must initialize unresolved button state"):
+	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "Fight", "Rebinding must initialize unresolved button state"):
 		return false
 	if not assert_test_false(original.player_life.value_changed.is_connected(view.location_fill_player.setCurrentValue), "Old model must not retain view subscriptions"):
 		return false
@@ -3283,8 +3481,8 @@ func test_immediately_rejected_drop_restores_layout_without_overriding_owners() 
 		return false
 	card.card_representation.global_position += Vector3(1, 1, 0)
 	game.game_view.finish_player_card_drag(card, false)
-	var rejected: PlayerCommand = game.submit_player_drop(data, game.game_view.channel_area)
-	if not assert_test_equal(rejected.status, PlayerCommand.Status.REJECTED, "Camp-to-channel drop must fail admission"):
+	var rejected: PlayerCommand = game.submit_player_drop(data, game.game_view.extra_deck)
+	if not assert_test_equal(rejected.status, PlayerCommand.Status.REJECTED, "Camp-to-extra-deck drop must fail admission"):
 		return false
 	var restoring: CardAnimator.Playback = card.getAnimator().current_animation
 	if not assert_test_not_null(restoring, "Rejected drop must start a smooth return"):
@@ -3296,13 +3494,13 @@ func test_immediately_rejected_drop_restores_layout_without_overriding_owners() 
 	var pending: PlayerCommand = game.submit_player_drop(data, game.game_view.combat_zones[0])
 	card.card_representation.position = Vector3(1, 1, 0)
 	var preview: Vector3 = card.card_representation.position
-	game.submit_player_drop(data, game.game_view.channel_area)
+	game.submit_player_drop(data, game.game_view.extra_deck)
 	if not assert_test_equal(card.card_representation.position, preview, "Rejected duplicate must not restore a preview owned by another queued action"):
 		return false
 	data.playerControlled = false
 	data.playerControlled = true
 	var newer: CardAnimator.Playback = card.getAnimator().move_to_position(card.position, 0.1)
-	game.submit_player_drop(data, game.game_view.channel_area)
+	game.submit_player_drop(data, game.game_view.extra_deck)
 	if not assert_test_equal(card.getAnimator().current_animation, newer, "Admission rejection must not interrupt newer gameplay"):
 		return false
 	await newer.wait()
@@ -3318,7 +3516,9 @@ func test_queued_hand_actions_survive_switching_displayed_hand() -> bool:
 	await game.get_tree().create_timer(0.1).timeout
 	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
 	var play: PlayerCommand = game.submit_player_drop(played, game.game_view.combat_zones[0])
-	var channel: PlayerCommand = game.submit_player_drop(channelled, game.game_view.channel_area)
+	var channel: PlayerCommand = game.submit_player_drop(channelled, game.game_view.extra_deck)
+	if not assert_test_equal(channel.kind, PlayerCommand.Kind.CHANNEL, "Dropping a hand card on the extra deck must channel it"):
+		return false
 	game.game_view.extra_deck.outline.show()
 	await game._toggleExtraDeckView()
 	if not assert_test_equal(game.activeHand, game.game_view.extra_hand, "Test must actually switch away from the player hand"):
@@ -3448,18 +3648,27 @@ func test_end_turn_resolves_ai_attack_despite_player_camp_creatures() -> bool:
 		return false
 	return assert_test_equal(game.game_data.current_turn.value, before + 1, "Player Camp membership must not interrupt normal turn completion")
 
-func test_starting_combat_focuses_its_location() -> bool:
+func test_starting_combat_preserves_selected_view() -> bool:
+	var view: GameView = game.game_view
 	for index: int in range(3):
-		game.game_view.set_battlefield_focus(-1)
-		await game.get_tree().create_timer(0.4).timeout
+		view.set_battlefield_focus(index - 1, 0.0)
+		createCardFromName("Goblin", GameZone.combat_zone_for(index, true), true)
+		var positions: Array[Vector3] = []
+		var widths: Array[float] = []
+		for zone: CombatZone in view.combat_zones:
+			positions.append(zone.position)
+			widths.append((zone.floor_mesh.mesh as QuadMesh).size.x)
 		await game.start_combat_for_zone(GameZone.combat_zone_for(index, true))
 		await game.get_tree().create_timer(0.4).timeout
-		var focused: CombatZone = game.game_view.combat_zones[index]
-		if not assert_test_true(focused.position.is_equal_approx(game.game_view._reference_zone_position) and not focused.is_compact, "Starting combat must center and expand that location even while combat owns the control lock"):
+		if not assert_test_true(game.game_data.get_combat_location(index).isCombatStarted,
+				"Combat must still start at the requested location"):
 			return false
 		for other: int in range(3):
-			var expected: Vector3 = game.game_view._reference_zone_position + Vector3((other - index) * game.game_view._FOCUS_SPACING, 0, 0)
-			if not assert_test_true(game.game_view.combat_zones[other].position.is_equal_approx(expected), "Other locations must follow the existing focused layout"):
+			var zone: CombatZone = view.combat_zones[other]
+			if not assert_test_true(zone.position.is_equal_approx(positions[other])
+					and is_equal_approx((zone.floor_mesh.mesh as QuadMesh).size.x, widths[other])
+					and zone.is_compact == (index == 0),
+					"Starting combat must preserve both overview and manually selected focused layouts"):
 				return false
 	return true
 
@@ -3762,6 +3971,26 @@ func test_lieutenant_ai_casts_from_count_only_hand() -> bool:
 	if not assert_test_true(card.current_zone == GameZone.e.LOCATION_1_OPPONENT_CAMP or card.current_zone == GameZone.e.COMBAT_OPPONENT_1, "AI must cast its actual model card at its own location"):
 		return false
 	return assert_test_true(is_instance_valid(game.game_view.get_card_view(card)) and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before - 1), "Casting must create the battlefield view and decrement the hand count")
+
+func test_card_popup_displays_giant_reminder() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	data._keywords.append("Giant")
+	data.text_box = "Giant."
+	var card: Card = game.game_view.get_card_view(data)
+	card.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_equal(popup.keyword_panels.size(), 1, "Inspecting a Giant must display its hint panel"):
+		return false
+	var panel: KeywordPanel = popup.keyword_panels[0] as KeywordPanel
+	if not assert_test_true(panel != null and panel.is_visible_in_tree()
+			and panel.keyword_title.text == "Giant"
+			and panel.description_text.text.contains("two combat columns"),
+			"The visible Giant hint must explain its two-column combat size"):
+		return false
+	popup.hide_popup()
+	return assert_test_true(popup.keyword_panels.is_empty(), "Closing the card view must remove the Giant hint")
 
 func test_card_popup_respects_hidden_state_and_live_reveal() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_COMMANDER, false)
@@ -4388,6 +4617,232 @@ func test_drag_rechecks_permission_before_animation() -> bool:
 	input._try_start_drag(Vector2(20, 0))
 	return assert_test_null(input.dragged_card, "Movement restrictions introduced after pressing must be checked again")
 
+func test_drop_target_searches_past_first_object_for_extra_deck() -> bool:
+	var input: PlayerControl = game.player_control
+	var extra_deck: ExtraDeck = game.game_view.extra_deck as ExtraDeck
+	var mouse_position: Vector2 = input.camera.unproject_position(extra_deck.global_position)
+	var ray_origin: Vector3 = input.camera.project_ray_origin(mouse_position)
+	var ray_direction: Vector3 = input.camera.project_ray_normal(mouse_position)
+	var blocker_distance: float = ray_origin.distance_to(extra_deck.global_position) - 0.25
+	if not assert_test_true(blocker_distance > 0.0, "Extra deck must be in front of the camera"):
+		return false
+
+	var blocker := StaticBody3D.new()
+	var collision := CollisionShape3D.new()
+	var shape := SphereShape3D.new()
+	shape.radius = 0.08
+	collision.shape = shape
+	blocker.add_child(collision)
+	game.game_view.add_child(blocker)
+	blocker.global_position = ray_origin + ray_direction * blocker_distance
+	await test_runner.get_tree().physics_frame
+
+	var first_hit: Node3D = input.getObjectAtScreenPosition(mouse_position)
+	var drop_target: Node3D = input.getDropTargetAtScreenPosition(mouse_position)
+	input._update_drop_preview(mouse_position, true)
+	var indicator: DropTargetIndicator = extra_deck.get_node("DropTargetIndicator") as DropTargetIndicator
+	var preview_matches: bool = input._drop_preview_indicator == indicator and indicator.targeted
+	input._set_drop_preview_target(null)
+	blocker.queue_free()
+	if not assert_test_false(first_hit == extra_deck, "An unrelated first hit must not be mistaken for the extra deck"):
+		return false
+	if not assert_test_equal(drop_target, extra_deck, "Drop targeting must continue raycasting until it finds the extra deck"):
+		return false
+	if not assert_test_true(preview_matches, "Preview must use the same search past an unrelated first hit as release"):
+		return false
+	input._update_drop_preview(mouse_position, false)
+	var explicit_inside_hand: bool = input._resolve_player_drop(mouse_position, false) == extra_deck \
+		and input._drop_preview_indicator == indicator and indicator.targeted
+	input._set_drop_preview_target(null)
+	return assert_test_true(explicit_inside_hand, "Explicit drop targets remain available inside the hand-zone cutoff")
+
+func test_drop_target_extra_deck_release_below_hand_cutoff_channels() -> bool:
+	var input: PlayerControl = game.player_control
+	var extra_deck: ExtraDeck = game.game_view.extra_deck as ExtraDeck
+	var original_transform: Transform3D = extra_deck.global_transform
+	var viewport_size: Vector2 = input.get_viewport().get_visible_rect().size
+	var release_y: float = minf(700.0, viewport_size.y - 20.0)
+	if not assert_test_true(release_y > PlayerControl.HAND_ZONE_CUTTOFF, "Test viewport must include screen space below the hand cutoff"):
+		return false
+	var release_position := Vector2(viewport_size.x / 2.0, release_y)
+	var ray_origin: Vector3 = input.camera.project_ray_origin(release_position)
+	var ray_direction: Vector3 = input.camera.project_ray_normal(release_position)
+	extra_deck.global_position = ray_origin + ray_direction * ray_origin.distance_to(original_transform.origin)
+	release_position = input.camera.unproject_position(extra_deck.global_position)
+	var projected_below_cutoff: bool = release_position.y > PlayerControl.HAND_ZONE_CUTTOFF
+
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var card: Card = game.game_view.get_card_view(data)
+	var layout: CardAnimator.Playback = card.getAnimator().current_animation
+	if layout and layout.status == CardAnimator.Playback.Status.RUNNING:
+		await layout.wait()
+	input._begin_press(card, Vector2.ZERO)
+	input._try_start_drag(Vector2(20.0, 0.0))
+	if not assert_test_equal(input.dragged_card, card, "The release scenario requires an active card drag"):
+		extra_deck.global_transform = original_transform
+		return false
+	var emitted_targets: Array[Node3D] = []
+	var observer: Callable = func(_card_data: CardData, target: Node3D) -> void:
+		emitted_targets.append(target)
+	input.tryMoveCard.connect(observer)
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.position = release_position
+	input._unhandled_input(release)
+	input.tryMoveCard.disconnect(observer)
+	extra_deck.global_transform = original_transform
+	await test_runner.get_tree().physics_frame
+	for attempt: int in range(100):
+		if data.current_zone == GameZone.e.UNKNOWN:
+			break
+		await test_runner.get_tree().create_timer(0.02).timeout
+	if not assert_test_true(projected_below_cutoff, "The extra-deck screen center must be below the hand cutoff"):
+		return false
+	if not assert_test_equal(emitted_targets, [extra_deck], "A real release at the projected extra deck must dispatch its explicit channel target"):
+		return false
+	return assert_test_equal(data.current_zone, GameZone.e.UNKNOWN, "The real release must channel the hand card")
+
+func test_drop_preview_switch_cancel_and_drag_end() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var card: Card = game.game_view.get_card_view(data)
+	var input: PlayerControl = game.player_control
+	input._begin_press(card, Vector2.ZERO)
+	input._try_start_drag(Vector2(20, 0))
+	if not assert_test_equal(input.dragged_card, card, "The preview test needs an active player drag"):
+		return false
+	var deck: ExtraDeck = game.game_view.extra_deck as ExtraDeck
+	var zone: CombatZone = game.game_view.combat_zones[0]
+	var deck_indicator: DropTargetIndicator = deck.get_node("DropTargetIndicator") as DropTargetIndicator
+	var row_indicator: DropTargetIndicator = zone.ally_side.get_node("DropTargetIndicator") as DropTargetIndicator
+	input._set_drop_preview_target(deck)
+	if not assert_test_true(deck_indicator.targeted and not row_indicator.targeted, "Only the entered target should light up"):
+		return false
+	input._set_drop_preview_target(zone.ally_side)
+	if not assert_test_true(not deck_indicator.targeted and row_indicator.targeted, "An in-play card must highlight its destination row"):
+		return false
+	input.cancel_player_drag()
+	if not assert_test_true(not row_indicator.targeted and input._drop_preview_indicator == null, "Cancelling must clear the preview"):
+		return false
+	# A system-driven end emits the same cleanup even without a mouse release.
+	input._begin_press(card, Vector2.ZERO)
+	input._try_start_drag(Vector2(20, 0))
+	if not assert_test_equal(input.dragged_card, card, "Card must be draggable again"):
+		return false
+	input._set_drop_preview_target(deck)
+	game.game_view.finish_player_card_drag(card, false)
+	input.dragged_card = null
+	return assert_test_true(not deck_indicator.targeted and input._drop_preview_indicator == null, "A system-ended drag must clear its preview")
+
+func test_drop_preview_uses_location_for_casts_and_valid_rows_for_movement() -> bool:
+	var input: PlayerControl = game.player_control
+	var zone: CombatZone = game.game_view.combat_zones[0]
+	var location_indicator: DropTargetIndicator = zone.get_node("DropTargetIndicator") as DropTargetIndicator
+	var combat_indicator: DropTargetIndicator = zone.ally_side.get_node("DropTargetIndicator") as DropTargetIndicator
+	var camp_indicator: DropTargetIndicator = zone.ally_camp.get_node("DropTargetIndicator") as DropTargetIndicator
+	var opponent_indicator: DropTargetIndicator = zone.opponent_side.get_node("DropTargetIndicator") as DropTargetIndicator
+
+	var hand_data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	input.dragged_card = game.game_view.get_card_view(hand_data)
+	input._set_drop_preview_target(zone.ally_camp)
+	if not assert_test_true(location_indicator.targeted and not camp_indicator.targeted,
+			"Hand casts onto any row must retain the whole-location preview"):
+		input.dragged_card = null
+		input._set_drop_preview_target(null)
+		return false
+	input._set_drop_preview_target(null)
+	var extra_data: CardData = createCardFromName("Goblin", GameZone.e.EXTRA_DECK_PLAYER)
+	input.dragged_card = game.game_view.get_card_view(extra_data)
+	input._set_drop_preview_target(zone.ally_side)
+	if not assert_test_true(location_indicator.targeted and not combat_indicator.targeted,
+			"Extra-deck casts must also highlight the whole location"):
+		input.dragged_card = null
+		input._set_drop_preview_target(null)
+		return false
+
+	var camp_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	input.dragged_card = game.game_view.get_card_view(camp_data)
+	input._set_drop_preview_target(zone)
+	if not assert_test_true(combat_indicator.targeted and not location_indicator.targeted,
+			"Bare location hits for camp cards must preview the combat destination"):
+		input.dragged_card = null
+		input._set_drop_preview_target(null)
+		return false
+	input._set_drop_preview_target(zone.opponent_side)
+	if not assert_test_true(input._drop_preview_indicator == null and not opponent_indicator.targeted,
+			"Opponent grids must not be presented as valid player movement destinations"):
+		input.dragged_card = null
+		input._set_drop_preview_target(null)
+		return false
+
+	var combat_data: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	input.dragged_card = game.game_view.get_card_view(combat_data)
+	input._set_drop_preview_target(zone)
+	if not assert_test_true(camp_indicator.targeted and not location_indicator.targeted,
+			"Bare location hits for combat cards must preview the camp retreat destination"):
+		input.dragged_card = null
+		input._set_drop_preview_target(null)
+		return false
+	input._set_drop_preview_target(null)
+	input.dragged_card = null
+	var was_compact: bool = zone.is_compact
+	zone.set_compact(false, 0.0)
+	combat_indicator._refresh_size()
+	var full_width: float = combat_indicator._plane.size.x
+	zone.set_compact(true, 0.0)
+	combat_indicator._refresh_size()
+	var compact_width: float = combat_indicator._plane.size.x
+	zone.set_compact(was_compact, 0.0)
+	combat_indicator._refresh_size()
+	return assert_test_true(compact_width < full_width,
+		"Grid halos must follow the actual row width as locations compact")
+
+func test_drop_preview_fades_and_tracks_location_width() -> bool:
+	var zone: CombatZone = game.game_view.combat_zones[0]
+	var indicator: DropTargetIndicator = zone.get_node("DropTargetIndicator") as DropTargetIndicator
+	indicator.set_targeted(true)
+	indicator._fade.pause()
+	indicator._fade.custom_step(indicator.fade_duration / 2.0)
+	if not assert_test_true(indicator._mesh.visible and indicator._opacity > 0.0 and indicator._opacity < 1.0,
+			"Entering must fade the independent halo in"):
+		return false
+	zone.set_compact(true, 0.0)
+	indicator._refresh_size()
+	if not assert_test_true(is_equal_approx(indicator._plane.size.x, (zone.floor_mesh.mesh as QuadMesh).size.x),
+			"The halo must follow the resized location floor"):
+		return false
+	indicator.set_targeted(false)
+	indicator._fade.pause()
+	indicator._fade.custom_step(indicator.fade_duration + 0.01)
+	return assert_test_true(is_zero_approx(indicator._opacity) and not indicator._mesh.visible, "Exiting must fade the halo out")
+
+func test_drop_preview_target_destruction_and_card_attachment() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var card: Card = game.game_view.get_card_view(data)
+	var input: PlayerControl = game.player_control
+	if not assert_test_true(game.game_view.try_start_player_card_drag(card), "The preview test needs a drag"):
+		return false
+	input.dragged_card = card
+	var target := Node3D.new()
+	var scene: PackedScene = preload("res://Game/scenes/drop_target_indicator.tscn")
+	var indicator: DropTargetIndicator = scene.instantiate() as DropTargetIndicator
+	target.add_child(indicator)
+	game.game_view.add_child(target)
+	input._set_drop_preview_target(target)
+	if not assert_test_true(indicator.targeted, "An independently attached component must be usable"):
+		return false
+	target.queue_free()
+	await test_runner.get_tree().process_frame
+	if not assert_test_null(input._drop_preview_indicator, "Destroying a target must clear its preview reference"):
+		return false
+	var other_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var other: Card = game.game_view.get_card_view(other_data)
+	var card_indicator: DropTargetIndicator = other.get_node("CardRepresentation/DropTargetIndicator") as DropTargetIndicator
+	input._set_drop_preview_target(other)
+	if not assert_test_true(card_indicator.targeted, "The reusable component must also attach to a card"):
+		return false
+	input.cancel_player_drag()
+	return assert_test_false(card_indicator.targeted, "Cancelling must clear a card indicator too")
+
 func test_drag_threshold_keeps_the_pressed_card() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var second: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
@@ -4751,7 +5206,7 @@ func test_channeling_cleans_up_card_view() -> bool:
 	var card: CardData = createTestCard("Test Channel Card", 0, 2)
 	var card_view: Card = game.game_view.get_card_view(card)
 	game.activeHand = game.game_view.player_hand
-	await game.tryMoveCard(card, game.game_view.channel_area)
+	await game.tryMoveCard(card, game.game_view.extra_deck)
 	await test_runner.get_tree().process_frame
 	if not assert_test_equal(game.game_data.get_card_zone(card), GameZone.e.UNKNOWN, "Channeled card should be removed from the game"):
 		return false

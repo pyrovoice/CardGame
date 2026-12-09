@@ -31,7 +31,6 @@ signal blocking_presentation_changed
 @onready var graveyard: Graveyard = $graveyard
 @onready var graveyard_opponent: Graveyard = $graveyardOpponent
 var combat_zones: Array[CombatZone] = []
-@onready var channel_area: Area3D = $channelArea
 @onready var card_choice_picker: CardChoicePicker = $UI/CardChoicePicker
 
 # UI references
@@ -248,7 +247,8 @@ var _reference_zone_position: Vector3 = Vector3.ZERO
 var _focus_tween: Tween = null
 const _FOCUSED_SCALE := Vector3(1.0, 1.0, 1.0)
 const _FOCUS_TWEEN_DURATION := 0.35
-const _FOCUS_SPACING := 11
+const _FOCUS_SPACING := 14
+const _GLOBAL_LOCATION_GAP := 0.05
 
 func _init():
 	pass
@@ -1728,9 +1728,9 @@ func set_battlefield_focus(index: int, duration: float = _FOCUS_TWEEN_DURATION) 
 		tween = create_tween().set_parallel(true).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
 		_focus_tween = tween
 	if index == -1:
-		# Wide view: shrink all zones to a third of their width and tile them edge-to-edge
+		# Wide view: shrink all zones to a third of their width with a small gap between them
 		# so location 1/2/3 each occupy the left/middle/right third of the screen.
-		var wide_spacing := combat_zones[1].get_compact_width()
+		var wide_spacing := combat_zones[1].get_compact_width() + _GLOBAL_LOCATION_GAP
 		for i in range(combat_zones.size()):
 			combat_zones[i].set_compact(true, duration)
 			for grid: GridContainer3D in [combat_zones[i].ally_side, combat_zones[i].opponent_side,

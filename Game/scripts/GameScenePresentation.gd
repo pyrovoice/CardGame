@@ -66,10 +66,11 @@ func create_card(card: CardData, zone: GameZone.e) -> void:
 	if not _effect_scroll_stack.is_empty():
 		_maybe_scroll_to_movement(card)
 
-func focus_combat_location(index: int) -> void:
+func combat_location_started(index: int) -> void:
 	if not _game.game_view.headless:
+		var location: CombatLocationData = _game.game_data.get_combat_location(index)
+		_game.game_view.combat_zones[index].update_resolve_fight_display(location.isCombatResolved.value)
 		_game.game_view._refresh_end_turn_button()
-		_game.game_view.set_battlefield_focus(index)
 
 func destroy_card(card: CardData) -> void:
 	if not _effect_scroll_stack.is_empty():

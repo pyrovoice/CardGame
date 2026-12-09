@@ -349,7 +349,7 @@ func submit_player_drop(card: CardData, target: Node3D) -> PlayerCommand:
 	command.source_revision = card.zone_revision
 	command.destination = _get_target_zone(target) if target else (
 		GameZone.e.LOCATION_1_PLAYER_CAMP if _canPlayCard(command.source_zone) else GameZone.e.UNKNOWN)
-	if target == game_view.channel_area:
+	if target == game_view.extra_deck:
 		command.kind = PlayerCommand.Kind.CHANNEL
 	elif _canPlayCard(command.source_zone):
 		command.kind = PlayerCommand.Kind.PLAY

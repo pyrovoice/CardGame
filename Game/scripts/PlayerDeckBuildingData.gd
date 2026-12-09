@@ -9,11 +9,14 @@ var color_rarity_limits: Dictionary = {}
 # All card names the player currently owns (unique names only).
 var owned_card_names: Array[String] = []
 
+# Explicit defaults from the deck configuration, when present.
+var configured_card_counts: Dictionary = {}  # String -> int
+
 # All consumable cards owned/available for the match.
 var consumable_cards: Array[CardData] = []
 
 # Player overrides: card_name -> desired copy count.
-# Only entries that differ from the calculated maximum are stored here.
+# Only entries that differ from the default copy count are stored here.
 var player_modifications: Dictionary = {}  # String -> int
 
 # ---------------------------------------------------------------------------
@@ -41,8 +44,16 @@ func add_owned_card(card_name: String) -> void:
 	if card_name not in owned_card_names:
 		owned_card_names.append(card_name)
 
+func add_configured_card(card_name: String, count: int) -> void:
+	if count < 0:
+		push_error("PlayerDeckBuildingData: configured count must be nonnegative")
+		return
+	add_owned_card(card_name)
+	configured_card_counts[card_name] = count
+
 func remove_owned_card(card_name: String) -> void:
 	owned_card_names.erase(card_name)
+	configured_card_counts.erase(card_name)
 	player_modifications.erase(card_name)
 
 func owns_card(card_name: String) -> bool:
@@ -53,16 +64,16 @@ func owns_card(card_name: String) -> bool:
 # ---------------------------------------------------------------------------
 
 # Override how many copies of a specific card go into the deck.
-# Pass -1 to reset back to the calculated maximum.
+# Pass -1 to reset back to the default copy count.
 func set_card_count_override(card_name: String, count: int) -> void:
 	if count < 0:
 		player_modifications.erase(card_name)
 		return
 
-	var max_count = get_max_copies_for_card(card_name)
-	var clamped = min(count, max_count)
+	var max_count: int = get_max_copies_for_card(card_name)
+	var clamped: int = min(count, max_count)
 
-	if clamped == max_count:
+	if clamped == get_default_card_copy_count(card_name):
 		# No need to store — same as default
 		player_modifications.erase(card_name)
 	else:
@@ -77,11 +88,16 @@ func get_card_count_override(card_name: String) -> int:
 # ---------------------------------------------------------------------------
 
 # Returns how many copies of a card should appear in the deck,
-# applying the color/rarity rules and any player override.
+# applying any player override to the configured or limit-based default.
 func get_card_copy_count(card_name: String) -> int:
-	var override = player_modifications.get(card_name, -1)
+	var override: int = player_modifications.get(card_name, -1)
 	if override >= 0:
 		return override
+	return get_default_card_copy_count(card_name)
+
+func get_default_card_copy_count(card_name: String) -> int:
+	if configured_card_counts.has(card_name):
+		return configured_card_counts[card_name]
 	return get_max_copies_for_card(card_name)
 
 # Returns the maximum copies allowed by the current limits for a card,

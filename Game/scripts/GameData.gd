@@ -309,46 +309,70 @@ func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1, de
 	if not card_data:
 		push_error("GameData.add_card_to_zone: card_data is null")
 		return -1
+	if not _cards_by_zone.has(zone):
+		push_error("GameData.add_card_to_zone: Cannot add to UNKNOWN or invalid zone")
+		return -1
+	return _commit_card_to_zone(card_data, zone, index, -1, deferred_draw)
+
+## Shared add/move commit path; callers validate destination and selected column first.
+func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, combat_column: int, deferred_draw: bool) -> int:
+	var from_zone: GameZone.e = card_data.current_zone
 	
 	# Remove from previous zone if exists
-	if card_data.current_zone != GameZone.e.UNKNOWN:
-		var removalSuccess = remove_card_from_zone(card_data)
+	if from_zone != GameZone.e.UNKNOWN:
+		var removalSuccess: bool = _detach_card_from_zone(card_data)
 		if !removalSuccess:
 			return -1
 	
 	# Add to zone array
-	if zone == GameZone.e.UNKNOWN:
-		push_error("GameData.add_card_to_zone: Cannot add to UNKNOWN zone")
-		return -1
-	
 	# Insert at specified index or append to end
 	if zone in _locked_combat_zones:
 		var column: int = 0
 		for existing: CardData in get_cards_in_zone(zone):
 			column = maxi(column, _combat_columns[existing] + existing.get_combat_size())
 		_combat_columns[card_data] = column
+	if combat_column >= 0:
+		_combat_columns[card_data] = combat_column
 	card_data.current_zone = zone
+	var result: int
 	if index >= 0 and index < _cards_by_zone[zone].size():
 		_cards_by_zone[zone].insert(index, card_data)
-		zone_card_changed.emit(zone, card_data, true, deferred_draw)
-		return index
+		result = index
 	else:
 		_cards_by_zone[zone].append(card_data)
-		zone_card_changed.emit(zone, card_data, true, deferred_draw)
-		return _cards_by_zone[zone].size()
+		result = _cards_by_zone[zone].size()
+	# Publish only the real transition, after membership and placement are committed.
+	if from_zone != zone:
+		card_data.zone_changed.emit(from_zone, zone)
+	zone_card_changed.emit(zone, card_data, true, deferred_draw)
+	return result
 
-## Remove a card from its current zone
-func remove_card_from_zone(card_data: CardData) -> bool:
+## Remove a card from its current zone. The legacy destination hint is retained
+## for call compatibility; this operation always commits a real removal to UNKNOWN.
+@warning_ignore("unused_parameter")
+func remove_card_from_zone(card_data: CardData, destination: GameZone.e = GameZone.e.UNKNOWN) -> bool:
+	if not card_data:
+		return false
+	var from_zone: GameZone.e = card_data.current_zone
+	if not _detach_card_from_zone(card_data):
+		return false
+	card_data.zone_changed.emit(from_zone, GameZone.e.UNKNOWN)
+	return true
+
+## Internal detachment preserves membership notifications without publishing a
+## transient UNKNOWN transition during a move.
+func _detach_card_from_zone(card_data: CardData) -> bool:
 	if not card_data:
 		return false
 	
 	var zone: GameZone.e = card_data.current_zone
 	if zone == GameZone.e.UNKNOWN:
 		return false
+	if not _cards_by_zone.has(zone) or not _cards_by_zone[zone].has(card_data):
+		return false
 	
 	# Remove from zone array
-	if _cards_by_zone.has(zone):
-		_cards_by_zone[zone].erase(card_data)
+	_cards_by_zone[zone].erase(card_data)
 	_combat_columns.erase(card_data)
 	
 	# Clear card's zone tracking
@@ -358,15 +382,18 @@ func remove_card_from_zone(card_data: CardData) -> bool:
 
 ## Move a card from one zone to another
 func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1, deferred_draw: bool = false) -> int:
+	if not card_data:
+		push_error("GameData.move_card: card_data is null")
+		return -1
+	if not _cards_by_zone.has(to_zone):
+		push_error("GameData.move_card: Cannot move to UNKNOWN or invalid zone")
+		return -1
 	if combat_column >= 0 and combat_column not in get_available_combat_columns(card_data, to_zone):
 		push_warning("GameData.move_card: selected combat column is no longer available")
 		return -1
-	if remove_card_from_zone(card_data):
-		var result: int = add_card_to_zone(card_data, to_zone, index, deferred_draw)
-		if result >= 0 and combat_column >= 0:
-			_combat_columns[card_data] = combat_column
-		return result
-	return -1
+	if card_data.current_zone == GameZone.e.UNKNOWN:
+		return -1
+	return _commit_card_to_zone(card_data, to_zone, index, combat_column, deferred_draw)
 
 ## Completely destroy a card - remove from all tracking
 func destroy_card(card_data: CardData) -> bool:

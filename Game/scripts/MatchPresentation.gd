@@ -48,7 +48,7 @@ func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _or
 func refresh_highlights() -> void:
 	pass
 
-func focus_combat_location(_index: int) -> void:
+func combat_location_started(_index: int) -> void:
 	pass
 
 func begin_combat() -> void:

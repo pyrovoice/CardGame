@@ -31,7 +31,13 @@ func requires_game(test_method: String) -> bool:
 		"test_match_runtime_selection_preserves_results_and_nested_sessions",
 		"test_match_runtime_shutdown_settles_suspended_prompt_without_scene",
 		"test_managed_interaction_early_return_cleans_before_unlocking",
-		"test_managed_interaction_rejects_concurrent_roots_and_closes_once"
+		"test_managed_interaction_rejects_concurrent_roots_and_closes_once",
+		"test_player_deck_config_counts_load_punglynd",
+		"test_player_deck_config_counts_reject_invalid_atomically",
+		"test_player_deck_config_counts_limits_overrides_and_copies",
+		"test_player_deck_config_counts_coordinator_initial_and_refill",
+		"test_model_zone_notifications_are_committed_once",
+		"test_intrinsic_zone_cleanup_is_instance_local"
 	]
 
 func is_headless_mode() -> bool:
@@ -1281,6 +1287,13 @@ func test_deck_coordinator_preserves_population_refill_thresholds_and_ownership(
 
 func test_movement_coordinator_preserves_entry_retreat_and_self_death() -> bool:
 	var card: CardData = _rest_scenario_creature("Movement Lifecycle", GameZone.e.HAND_PLAYER, true)
+	var transitions: Array = []
+	card.zone_changed.connect(func(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+		transitions.append(["model", from_zone, to_zone]))
+	var zone_observer: Callable = func(moved_card: CardData, from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+		if moved_card == card:
+			transitions.append(["gameplay", from_zone, to_zone])
+	game.card_changed_zones.connect(zone_observer)
 	var death := TriggeredAbility.new(card, TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
 	death.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
 	death.effect_parameters = {"Amount": 2}
@@ -1297,6 +1310,14 @@ func test_movement_coordinator_preserves_entry_retreat_and_self_death() -> bool:
 		return false
 	await game.execute_move_card(card, GameZone.e.COMBAT_PLAYER_2)
 	await game.execute_move_card(card, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	game.card_changed_zones.disconnect(zone_observer)
+	if not assert_test_equal(transitions, [
+		["model", GameZone.e.HAND_PLAYER, GameZone.e.LOCATION_2_PLAYER_CAMP],
+		["model", GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_2],
+		["gameplay", GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_2],
+		["model", GameZone.e.COMBAT_PLAYER_2, GameZone.e.LOCATION_2_PLAYER_CAMP]
+	], "Model transitions must precede the existing combat gameplay event without adding camp gameplay events"):
+		return false
 	if not assert_test_equal(entries.size(), 1, "Advance and retreat must not emit another enter-play event"):
 		return false
 	var opponent: CardData = _rest_scenario_creature("Direct Combat Entry", GameZone.e.HAND_COMMANDER, false)
@@ -1683,7 +1704,16 @@ func test_punglynd_default_deck_lists_available_cards() -> bool:
 		return false
 
 	var deck_data: Dictionary = json.data
-	var card_names: Array = deck_data.get("cards", [])
+	var card_names: Array[String] = []
+	for entry: Variant in deck_data.get("cards", []):
+		if not assert_test_equal(typeof(entry), TYPE_DICTIONARY, "Configured cards must be objects, not legacy strings"):
+			return false
+		if not assert_test_equal(typeof(entry.get("card")), TYPE_STRING, "Configured card objects must name a card"):
+			return false
+		var count: Variant = entry.get("count")
+		if not assert_test_true((typeof(count) == TYPE_INT or typeof(count) == TYPE_FLOAT) and count >= 0 and floor(count) == count, "Configured cards must specify a nonnegative integer count"):
+			return false
+		card_names.append(entry["card"])
 	if not assert_test_true("Warflag" not in card_names, "Removed Warflag must not remain in the Punglynd deck list"):
 		return false
 	if not assert_test_true("For those who come after" not in card_names, "Removed For those who come after must not remain in the Punglynd deck list"):
@@ -1700,6 +1730,237 @@ func test_punglynd_default_deck_lists_available_cards() -> bool:
 		return false
 	return assert_test_false(FileAccess.file_exists("res://Cards/Cards/bolt.txt"),
 			"Bolt should no longer be stored at the Cards/Cards root")
+
+const DECK_COUNT_CONFIG_SCRIPT = preload("res://Shared/scripts/DeckConfig.gd")
+
+func _read_punglynd_count_definition() -> Dictionary:
+	var file: FileAccess = FileAccess.open("res://DeckData/Punglynd.json", FileAccess.READ)
+	if not assert_test_not_null(file, "Actual Punglynd configuration must be readable"):
+		return {}
+	var json: JSON = JSON.new()
+	var error: Error = json.parse(file.get_as_text())
+	file.close()
+	if not assert_test_equal(error, OK, "Actual Punglynd configuration must parse"):
+		return {}
+	return json.data
+
+# Use a private loader instance, never the scene-persistent DeckConfigAL.
+# The fixture exists only in user:// during this call and is removed even on rejection.
+func _load_deck_count_fixture(config: Node, definition: Dictionary) -> bool:
+	var path: String = "user://player_deck_count_regression.json"
+	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if not assert_test_not_null(file, "Deck count fixture must be writable"):
+		return false
+	file.store_string(JSON.stringify(definition))
+	file.close()
+	var loaded: bool = config.load_deck_from_file(path)
+	assert_test_equal(DirAccess.remove_absolute(path), OK, "Transient deck count fixture must be removed")
+	assert_test_false(FileAccess.file_exists(path), "Deck count fixture must not survive the test")
+	return loaded
+
+func _deck_count_fixture_definition() -> Dictionary:
+	return {
+		"name": "Count Regression",
+		"limits": [
+			{"color": "Red", "rarity": "Common", "count": 1},
+			{"color": "Red", "rarity": "Mythic", "count": 0}
+		],
+		"cards": [
+			{"card": "Bolt", "count": 2},
+			{"card": "Punglynd Prince", "count": 2},
+			{"card": "Punglynd Elder", "count": 0}
+		]
+	}
+
+func test_player_deck_config_counts_load_punglynd() -> bool:
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var loaded: bool = config.load_deck_from_file("res://DeckData/Punglynd.json")
+	assert_test_true(loaded, "The actual Punglynd file must load through DeckConfig")
+	if loaded:
+		var builder: PlayerDeckBuildingData = config.player_deck_building_data
+		assert_test_equal(config.current_archetype_id, "punglynd", "Loader must select the archetype")
+		var definition: Dictionary = _read_punglynd_count_definition()
+		var names: Array[String] = []
+		var expected_total: int = 0
+		for entry: Dictionary in definition.get("cards", []):
+			names.append(entry["card"])
+			expected_total += int(entry["count"])
+			assert_test_equal(builder.configured_card_counts.get(entry["card"]), int(entry["count"]), "Loader must preserve the actual file's explicit count")
+		assert_test_equal(builder.owned_card_names, names, "Loader must own the configured names exactly once")
+		var limits: Array[int] = []
+		for rarity: CardData.Rarity in [CardData.Rarity.COMMON, CardData.Rarity.UNCOMMON, CardData.Rarity.RARE, CardData.Rarity.MYTHIC]:
+			limits.append(builder.get_limit(CardData.CardColor.RED, rarity))
+		assert_test_equal(limits, [3, 2, 1, 1], "Existing Punglynd limits must remain unchanged")
+		var built: DeckList = builder.build_deck_list()
+		assert_test_equal(built.deck_cards.size(), expected_total, "Explicit file counts, not rarity limits, define one batch")
+		assert_test_equal(built.extra_deck_cards.size(), 0, "Current default Punglynd cards are not legendary")
+		for entry: Dictionary in definition.get("cards", []):
+			assert_test_equal(_count_cards_by_name(built.deck_cards, entry["card"]), int(entry["count"]), "Built list must reflect the actual configured count: " + entry["card"])
+	config.free()
+	return not current_test_failed
+
+func test_player_deck_config_counts_reject_invalid_atomically() -> bool:
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var loaded: bool = _load_deck_count_fixture(config, _deck_count_fixture_definition())
+	assert_test_true(loaded, "An existing valid configuration must be installed before rejection tests")
+	if loaded:
+		var previous: PlayerDeckBuildingData = config.player_deck_building_data
+		previous.set_card_count_override("Bolt", 1)
+		var previous_names: Array[String] = previous.owned_card_names.duplicate()
+		var previous_counts: Dictionary = previous.configured_card_counts.duplicate()
+		var previous_limits: Dictionary = previous.color_rarity_limits.duplicate()
+		var previous_archetype: String = config.current_archetype_id
+		var previous_built_count: int = previous.build_deck_list().deck_cards.size()
+		var invalid_definitions: Array[Dictionary] = []
+		# Negative, fractional and string counts must fail for both schema arrays.
+		for invalid_count: Variant in [-1, 1.5, "2"]:
+			for field: String in ["cards", "limits"]:
+				var definition: Dictionary = _deck_count_fixture_definition()
+				# Reject after a valid entry has already been processed, not just at index zero.
+				definition[field][1]["count"] = invalid_count
+				invalid_definitions.append(definition)
+		for invalid_entry: Variant in ["Punglynd Prince", {"card": "Punglynd Prince"}, {"card": ""}, {"card": "Bolt", "count": 2}]:
+			var definition: Dictionary = _deck_count_fixture_definition()
+			definition["cards"][1] = invalid_entry
+			invalid_definitions.append(definition)
+		for index: int in range(invalid_definitions.size()):
+			invalid_definitions[index]["name"] = "Rejected Configuration"
+			# Like the existing unsupported-filter negative test, let push_error remain
+			# visible. Expected: 3 invalid-limit, 6 invalid-card, 1 duplicate-name errors.
+			var category: String = "invalid card entry"
+			if index < 6 and index % 2 == 1:
+				category = "invalid limit entry"
+			elif index == 9:
+				category = "empty or duplicate card name"
+			print("EXPECTED NEGATIVE DIAGNOSTIC: DeckConfig: %s in 'user://player_deck_count_regression.json'" % category)
+			assert_test_false(_load_deck_count_fixture(config, invalid_definitions[index]), "Malformed schema/count must be rejected: case %d" % index)
+			assert_test_true(config.player_deck_building_data == previous, "Rejection must preserve the previous builder identity")
+			assert_test_equal(config.current_archetype_id, previous_archetype, "Rejected file must not replace the archetype")
+			assert_test_equal(previous.owned_card_names, previous_names, "Rejection must not leak partial ownership")
+			assert_test_equal(previous.configured_card_counts, previous_counts, "Rejection must preserve configured counts")
+			assert_test_equal(previous.color_rarity_limits, previous_limits, "Rejection must preserve limits")
+			assert_test_equal(previous.get_card_count_override("Bolt"), 1, "Rejection must preserve player overrides")
+			assert_test_equal(previous.build_deck_list().deck_cards.size(), previous_built_count, "Previous configuration must still build after rejection")
+	config.free()
+	return not current_test_failed
+
+func test_player_deck_config_counts_limits_overrides_and_copies() -> bool:
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var loaded: bool = _load_deck_count_fixture(config, _deck_count_fixture_definition())
+	assert_test_true(loaded, "Integer-valued JSON counts, including zero, must load")
+	if loaded:
+		var builder: PlayerDeckBuildingData = config.player_deck_building_data
+		assert_test_equal(builder.get_max_copies_for_card("Bolt"), 1, "Bolt still has maximum one")
+		assert_test_equal(builder.get_max_copies_for_card("Punglynd Prince"), 0, "Prince still has maximum zero")
+		assert_test_true(builder.owns_card("Punglynd Elder"), "Configured zero must retain ownership")
+		var built: DeckList = builder.build_deck_list()
+		assert_test_equal(_count_cards_by_name(built.deck_cards, "Bolt"), 2, "Configured two must ignore maximum one")
+		assert_test_equal(_count_cards_by_name(built.extra_deck_cards, "Punglynd Prince"), 2, "Legendary configured two must ignore maximum zero")
+		assert_test_equal(_count_cards_by_name(built.deck_cards, "Punglynd Elder"), 0, "Configured zero must ignore positive limits")
+		assert_test_equal([built.deck_cards.size(), built.extra_deck_cards.size()], [2, 2], "Legendary routing must not duplicate into the main deck")
+		var rebuilt: DeckList = builder.build_deck_list()
+		if built.deck_cards.size() == 2 and built.extra_deck_cards.size() == 2 and rebuilt.deck_cards.size() == 2 and rebuilt.extra_deck_cards.size() == 2:
+			for copies: Array[CardData] in [built.deck_cards, built.extra_deck_cards]:
+				assert_test_true(copies[0] != copies[1], "Each configured copy must have independent CardData")
+				var original_name: String = copies[1].cardName
+				copies[0].cardName = "Mutated configured copy"
+				copies[0].damage = 7
+				copies[0].colors.clear()
+				assert_test_equal(copies[1].cardName, original_name, "Name mutation must not leak to a sibling")
+				assert_test_equal(copies[1].damage, 0, "Damage mutation must not leak to a sibling")
+				assert_test_equal(copies[1].colors, [CardData.CardColor.RED], "Mutable color arrays must be isolated")
+			assert_test_true(built.deck_cards[0] != rebuilt.deck_cards[0] and built.extra_deck_cards[0] != rebuilt.extra_deck_cards[0], "Separate builds must create independent cards")
+			assert_test_equal(rebuilt.deck_cards[0].cardName, "Bolt", "Mutations must not leak across builds")
+			assert_test_equal(rebuilt.extra_deck_cards[0].cardName, "Punglynd Prince", "Extra-deck mutations must not leak across builds")
+			assert_test_equal(CardLoaderAL.getCardByName("Bolt").colors, [CardData.CardColor.RED], "Building/mutating copies must not alter the loader template")
+		builder.set_card_count_override("Bolt", 1)
+		assert_test_equal(builder.get_card_count_override("Bolt"), 1, "Override equal to maximum must not be erased when configured default is two")
+		assert_test_equal(_count_cards_by_name(builder.build_deck_list().deck_cards, "Bolt"), 1, "User override one must not silently revert to two")
+		builder.set_card_count_override("Bolt", 99)
+		assert_test_equal(builder.get_card_copy_count("Bolt"), 1, "User overrides still clamp to the existing maximum")
+		builder.set_card_count_override("Bolt", 0)
+		assert_test_equal(builder.build_deck_list().deck_cards.size(), 0, "Explicit override zero must omit the card")
+		builder.set_card_count_override("Bolt", -1)
+		assert_test_equal(builder.get_card_count_override("Bolt"), -1, "Reset must remove the stored override")
+		assert_test_equal(builder.get_card_copy_count("Bolt"), 2, "Reset must restore configured two, not maximum one")
+		builder.set_limit(CardData.CardColor.RED, CardData.Rarity.COMMON, 3)
+		assert_test_equal(builder.get_card_copy_count("Bolt"), 2, "In-run limit changes must not rewrite configured defaults")
+		builder.set_card_count_override("Bolt", 2)
+		assert_test_equal(builder.get_card_count_override("Bolt"), -1, "Override equal to configured default needs no stored entry")
+		builder.set_card_count_override("Bolt", 1)
+		builder.remove_owned_card("Bolt")
+		assert_test_false(builder.owns_card("Bolt"), "Removal must clear ownership")
+		assert_test_false(builder.configured_card_counts.has("Bolt"), "Removal must clear configured defaults")
+		assert_test_equal(builder.get_card_count_override("Bolt"), -1, "Removal must clear overrides")
+		assert_test_equal(builder.build_deck_list().deck_cards.size(), 0, "Removed cards must not appear in builds")
+		builder.add_owned_card("Bolt")
+		assert_test_equal(builder.get_card_copy_count("Bolt"), 3, "Legacy/in-run ownership without configuration must fall back to current limits")
+		assert_test_equal(builder.build_deck_list().deck_cards.size(), 3, "Legacy fallback must still build limit-derived copies")
+	config.free()
+	return not current_test_failed
+
+func test_player_deck_config_counts_coordinator_initial_and_refill() -> bool:
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var definition: Dictionary = _read_punglynd_count_definition()
+	# Keep the requested count-two scenario stable if a user edits their default
+	# quantities. This fixture still passes through the actual file loader/builder.
+	for entry: Dictionary in definition.get("cards", []):
+		entry["count"] = 2
+	var loaded: bool = _load_deck_count_fixture(config, definition)
+	assert_test_true(loaded, "Coordinator regression must load explicit count-two configuration")
+	if loaded:
+		var builder: PlayerDeckBuildingData = config.player_deck_building_data
+		# The default file has no legendary; use the real legendary card definition
+		# to exercise the unchanged extra-deck one-batch behavior too.
+		builder.add_configured_card("Punglynd Prince", 2)
+		var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+		runtime.game_data.playerDeckList = builder.build_deck_list()
+		var batch_size: int = runtime.game_data.playerDeckList.deck_cards.size()
+		assert_test_equal(batch_size, (builder.owned_card_names.size() - 1) * 2, "Built batch must contain exactly configured two per nonlegendary")
+		runtime.decks.populate()
+		var main: Array[CardData] = runtime.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)
+		var extra: Array[CardData] = runtime.game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER)
+		assert_test_equal(main.size(), batch_size * 2, "Initial population must create two configured batches")
+		assert_test_equal(extra.size(), 2, "Legendary initial population remains one batch of two")
+		for card_name: String in builder.owned_card_names:
+			if card_name != "Punglynd Prince":
+				assert_test_equal(_count_cards_by_name(main, card_name), 4, "Initial actual player deck must have four: " + card_name)
+		var identities: Dictionary = {}
+		for card: CardData in main + extra:
+			assert_test_false(identities.has(card.get_instance_id()), "Every populated card must be independent")
+			identities[card.get_instance_id()] = true
+			assert_test_true(card.playerOwned and card.playerControlled, "Coordinator must use real player-owned card creation")
+			assert_test_false(card in runtime.game_data.playerDeckList.deck_cards or card in runtime.game_data.playerDeckList.extra_deck_cards, "Populated cards must not reuse built-list templates")
+		runtime.decks.refill_at_end_of_turn()
+		assert_test_equal(main.size(), batch_size * 2, "Above the one-batch threshold there must be no refill")
+		# Move two of each through the real movement path so the threshold is exact
+		# and per-name refill quantities do not depend on shuffled order.
+		for card_name: String in builder.owned_card_names:
+			if card_name == "Punglynd Prince":
+				continue
+			var moved: int = 0
+			for card: CardData in main.duplicate():
+				if card.cardName == card_name and moved < 2:
+					assert_test_true(await runtime.execute_move_card(card, GameZone.e.HAND_PLAYER), "Deck depletion must use real zone movement")
+					moved += 1
+		assert_test_equal(main.size(), batch_size, "Exactly one configured batch must remain before refill")
+		runtime.decks.refill_at_end_of_turn()
+		assert_test_equal(main.size(), batch_size * 2, "Threshold refill must add exactly one configured batch")
+		for card_name: String in builder.owned_card_names:
+			if card_name != "Punglynd Prince":
+				assert_test_equal(_count_cards_by_name(main, card_name), 4, "Refill adds configured two to remaining two: " + card_name)
+		assert_test_equal(extra.size(), 2, "Main-deck refills must not replenish the legendary extra deck")
+		await runtime.drawCard(batch_size * 2, true)
+		assert_test_equal(main.size(), 0, "Normal draws must deplete the actual deck")
+		runtime.decks.refill_at_end_of_turn()
+		assert_test_equal(main.size(), batch_size, "Empty-deck refill must add only one batch, not initial two batches")
+		for card_name: String in builder.owned_card_names:
+			if card_name != "Punglynd Prince":
+				assert_test_equal(_count_cards_by_name(main, card_name), 2, "Each refill must add configured two: " + card_name)
+		assert_test_equal(extra.size(), 2, "Repeated refills preserve the existing legendary quantity")
+		runtime.shutdown()
+	config.free()
+	return not current_test_failed
 
 
 
@@ -2540,6 +2801,215 @@ func test_stat_bonuses_and_expiry_are_independent() -> bool:
 		return false
 	await game.trigger_phase("EndOfTurn")
 	return assert_test_equal([card.power, card.toughness, card.damage], [3, 6, 1], "Expiring bonus toughness must consume only its own bonus damage")
+
+func _zone_cleanup_effects(card: CardData) -> Array[TemporaryEffect]:
+	var effects: Array[TemporaryEffect] = [
+		TemporaryEffect.create_power_boost_effect(2, TemporaryEffect.Duration.END_OF_TURN),
+		TemporaryEffect.create_toughness_boost_effect(4, TemporaryEffect.Duration.END_OF_COMBAT),
+		TemporaryEffect.create_keyword_effect("Flying", TemporaryEffect.Duration.CUSTOM),
+		TemporaryEffect.create_type_effect("Relic", false, TemporaryEffect.Duration.END_OF_TURN),
+		TemporaryEffect.create_power_boost_effect(1, TemporaryEffect.Duration.PERMANENT),
+		TemporaryEffect.create_toughness_boost_effect(3, TemporaryEffect.Duration.PERMANENT),
+		TemporaryEffect.create_type_effect("Grown-up", true, TemporaryEffect.Duration.PERMANENT)
+	]
+	for effect: TemporaryEffect in effects:
+		card.add_temporary_effect(effect)
+	return effects
+
+func test_model_zone_notifications_are_committed_once() -> bool:
+	var data := GameData.new()
+	var card := CardData.new()
+	var neighbor := CardData.new()
+	var blocker := CardData.new()
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	data.add_card_to_zone(neighbor, camp)
+	data.add_card_to_zone(blocker, combat)
+	data.lock_combat_positions(0)
+	var events: Array = []
+	var observer: Callable = func(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+		var memberships: Array = []
+		for zone: GameZone.e in GameZone.e.values():
+			if zone != GameZone.e.UNKNOWN and card in data.get_cards_in_zone(zone):
+				memberships.append(zone)
+		events.append([from_zone, to_zone, card.current_zone, memberships, data.get_combat_column(card)])
+	card.zone_changed.connect(observer)
+	var added: int = data.add_card_to_zone(card, camp)
+	var moved: int = data.move_card(card, combat, -1, 1)
+	var direct_add: int = data.add_card_to_zone(card, camp, 0)
+	var reordered: int = data.move_card(card, camp, 1)
+	var order: Array[CardData] = data.get_cards_in_zone(camp).duplicate()
+	var removed: bool = data.remove_card_from_zone(card)
+	var removed_again: bool = data.remove_card_from_zone(card)
+	var readded: int = data.add_card_to_zone(card, camp)
+	var destroyed: bool = data.destroy_card(card)
+	card.zone_changed.disconnect(observer)
+	if not assert_test_true(added >= 0 and moved >= 0 and direct_add >= 0 and reordered >= 0 and removed and not removed_again and readded >= 0 and destroyed, "Real operations must succeed; removing an absent card must fail"):
+		return false
+	if not assert_test_equal(order, [neighbor, card], "Same-zone movement must actually reorder"):
+		return false
+	return assert_test_equal(events, [
+		[GameZone.e.UNKNOWN, camp, camp, [camp], -1],
+		[camp, combat, combat, [combat], 1],
+		[combat, camp, camp, [camp], -1],
+		[camp, GameZone.e.UNKNOWN, GameZone.e.UNKNOWN, [], -1],
+		[GameZone.e.UNKNOWN, camp, camp, [camp], -1],
+		[camp, GameZone.e.UNKNOWN, GameZone.e.UNKNOWN, [], -1]
+	], "Each real transition must publish once with committed membership and combat column; reorder and failed removal publish nothing")
+
+func test_intrinsic_zone_cleanup_is_instance_local() -> bool:
+	var source := CardData.new()
+	source.power = 3
+	source.toughness = 4
+	var source_effects: Array[TemporaryEffect] = _zone_cleanup_effects(source)
+	var clone: CardData = CardLoaderAL.duplicateCardScript(source)
+	var other := CardData.new()
+	other.power = 3
+	other.toughness = 4
+	var clone_effects: Array[TemporaryEffect] = _zone_cleanup_effects(clone)
+	var other_effects: Array[TemporaryEffect] = _zone_cleanup_effects(other)
+	source.damage = 6
+	clone.damage = 6
+	other.damage = 6
+	var clone_dirty: Array[int] = []
+	var source_dirty: Array[int] = []
+	clone.dirty_data.connect(func() -> void: clone_dirty.append(1))
+	source.dirty_data.connect(func() -> void: source_dirty.append(1))
+	clone.zone_changed.emit(GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_1)
+	clone.zone_changed.emit(GameZone.e.HAND_PLAYER, GameZone.e.GRAVEYARD_PLAYER)
+	if not assert_test_equal([clone.temporary_effects, clone.damage, clone_dirty.size()], [clone_effects, 6, 0], "In-play and outside-play signals must not clean up"):
+		return false
+	clone.zone_changed.emit(GameZone.e.COMBAT_PLAYER_1, GameZone.e.HAND_PLAYER)
+	if not assert_test_equal([clone.temporary_effects, clone.power, clone.toughness, clone.damage, clone_dirty.size()], [clone_effects.slice(4), 4, 7, 2, 1], "An unbound clone must clean itself on an exit signal exactly once"):
+		return false
+	if not assert_test_equal([source.temporary_effects, source.damage, source_dirty.size(), other.temporary_effects, other.damage], [source_effects, 6, 0, other_effects, 6], "A clone's intrinsic listener must not clean its source or another card"):
+		return false
+	source.zone_changed.emit(GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.UNKNOWN)
+	return assert_test_equal([source.temporary_effects, source.damage, source_dirty.size(), clone.temporary_effects, clone_dirty.size(), other.temporary_effects], [source_effects.slice(4), 2, 1, clone_effects.slice(4), 1, other_effects], "The source's own intrinsic listener must remain independent of its clone")
+
+func test_zone_cleanup_move_exit_and_return() -> bool:
+	var card: CardData = createTestCard("Cleanup exit", 0, 3)
+	card.toughness = 4
+	await game.execute_move_card(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var effects: Array[TemporaryEffect] = _zone_cleanup_effects(card)
+	card.damage = 6
+	var dirty: Array[int] = []
+	card.dirty_data.connect(func() -> void: dirty.append(1))
+	if not assert_test_equal([card.power, card.toughness, card.has_keyword("Flying"), card.hasType(CardData.CardType.RELIC), "Grown-up" in card.subtypes], [6, 11, true, true, true], "All effects must apply before leaving play"):
+		return false
+	if not assert_test_true(await game.execute_move_card(card, GameZone.e.HAND_PLAYER), "The actual move must leave play"):
+		return false
+	if not assert_test_equal([card.current_zone, card.power, card.toughness, card.damage], [GameZone.e.HAND_PLAYER, 4, 7, 2], "Exit must retain permanent bonuses and consume damage equal to lost bonus health"):
+		return false
+	if not assert_test_equal([card.has_keyword("Flying"), card.hasType(CardData.CardType.RELIC), "Grown-up" in card.subtypes], [false, false, true], "Exit must remove temporary keyword and type while retaining the permanent subtype"):
+		return false
+	if not assert_test_equal(card.temporary_effects, effects.slice(4), "Exit must remove every non-permanent effect and retain the original permanent instances"):
+		return false
+	if not assert_test_equal(dirty.size(), 1, "Removing multiple effects must emit dirty_data exactly once"):
+		return false
+	card.clear_non_permanent_temporary_effects()
+	if not assert_test_equal(dirty.size(), 1, "Cleanup with only permanent effects must not emit dirty_data"):
+		return false
+	if not assert_test_true(await game.execute_move_card(card, GameZone.e.LOCATION_2_PLAYER_CAMP), "The card must be able to return to play"):
+		return false
+	return assert_test_equal([card.power, card.toughness, card.damage, card.temporary_effects, dirty.size()], [4, 7, 2, effects.slice(4), 1], "Returning must not restore removed effects or emit another cleanup notification")
+
+func test_zone_cleanup_in_play_transfers_and_reorder() -> bool:
+	var card: CardData = createTestCard("Cleanup transfer", 0, 3)
+	card.toughness = 4
+	await game.execute_move_card(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var effects: Array[TemporaryEffect] = _zone_cleanup_effects(card)
+	card.damage = 6
+	var dirty: Array[int] = []
+	card.dirty_data.connect(func() -> void: dirty.append(1))
+	for destination: GameZone.e in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP]:
+		if not assert_test_true(await game.execute_move_card(card, destination), "In-play movement must succeed"):
+			return false
+		if not assert_test_equal([card.current_zone, card.power, card.toughness, card.damage, card.temporary_effects, dirty.size()], [destination, 6, 11, 6, effects, 0], "Every in-play transfer must preserve all effect instances, stats, damage and notifications"):
+			return false
+		if not assert_test_true(card.has_keyword("Flying") and card.hasType(CardData.CardType.RELIC) and "Grown-up" in card.subtypes, "Every in-play transfer must preserve granted keyword, type and subtype"):
+			return false
+	if not assert_test_true(game.game_data.add_card_to_zone(card, GameZone.e.LOCATION_2_PLAYER_CAMP) >= 0, "Direct in-play add must succeed"):
+		return false
+	if not assert_test_equal([card.current_zone, card.temporary_effects, card.damage, dirty.size()], [GameZone.e.LOCATION_2_PLAYER_CAMP, effects, 6, 0], "Direct in-play add must preserve effects"):
+		return false
+	if not assert_test_true(game.game_data.add_card_to_zone(card, GameZone.e.LOCATION_3_PLAYER_CAMP) >= 0, "Direct in-play add back must succeed"):
+		return false
+	var other: CardData = createTestCard("Reorder neighbor", 0, 1)
+	game.game_data.add_card_to_zone(other, GameZone.e.LOCATION_3_PLAYER_CAMP)
+	if not assert_test_true(game.game_data.move_card(card, GameZone.e.LOCATION_3_PLAYER_CAMP, 1) >= 0, "Same-zone reorder must succeed"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.LOCATION_3_PLAYER_CAMP), [other, card], "Same-zone move must actually reorder the cards"):
+		return false
+	return assert_test_equal([card.power, card.toughness, card.damage, card.temporary_effects, dirty.size()], [6, 11, 6, effects, 0], "Reordering must preserve every effect instance without cleanup")
+
+func test_zone_cleanup_direct_exit_paths() -> bool:
+	for path: String in ["add", "remove", "destroy"]:
+		var card: CardData = createTestCard("Cleanup " + path, 0, 3)
+		card.toughness = 4
+		game.game_data.add_card_to_zone(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+		var effects: Array[TemporaryEffect] = _zone_cleanup_effects(card)
+		card.damage = 6
+		var dirty: Array[int] = []
+		card.dirty_data.connect(func() -> void: dirty.append(1))
+		var succeeded: bool = false
+		match path:
+			"add":
+				succeeded = game.game_data.add_card_to_zone(card, GameZone.e.GRAVEYARD_PLAYER) >= 0
+			"remove":
+				succeeded = game.game_data.remove_card_from_zone(card)
+			"destroy":
+				succeeded = game.game_data.destroy_card(card)
+		if not assert_test_true(succeeded, "Direct " + path + " must succeed"):
+			return false
+		var destination: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if path == "add" else GameZone.e.UNKNOWN
+		if not assert_test_equal([card.current_zone, card.power, card.toughness, card.damage, card.temporary_effects, dirty.size()], [destination, 4, 7, 2, effects.slice(4), 1], "Direct " + path + " must clear non-permanent effects once and retain permanent instances"):
+			return false
+		if not assert_test_true(not card.has_keyword("Flying") and not card.hasType(CardData.CardType.RELIC) and "Grown-up" in card.subtypes, "Direct exit must remove temporary keyword/type and retain permanent subtype"):
+			return false
+	var outside: CardData = createTestCard("Outside play", 0, 3)
+	var outside_effects: Array[TemporaryEffect] = _zone_cleanup_effects(outside)
+	var outside_dirty: Array[int] = []
+	outside.dirty_data.connect(func() -> void: outside_dirty.append(1))
+	if not assert_test_true(game.game_data.move_card(outside, GameZone.e.GRAVEYARD_PLAYER) >= 0, "Non-play movement must succeed"):
+		return false
+	if not assert_test_true(game.game_data.remove_card_from_zone(outside), "Direct removal from outside play must succeed"):
+		return false
+	if not assert_test_equal([outside.temporary_effects, outside_dirty.size()], [outside_effects, 0], "Non-play movement and removal must not clear effects"):
+		return false
+	var empty: CardData = createTestCard("No effects", 0, 3)
+	var empty_dirty: Array[int] = []
+	empty.dirty_data.connect(func() -> void: empty_dirty.append(1))
+	empty.clear_non_permanent_temporary_effects()
+	return assert_test_equal(empty_dirty.size(), 0, "Cleanup with no effects must not emit dirty_data")
+
+func test_zone_cleanup_rejected_moves_are_atomic() -> bool:
+	var card: CardData = createTestCard("Cleanup rejected", 0, 3)
+	card.toughness = 4
+	game.game_data.add_card_to_zone(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var effects: Array[TemporaryEffect] = _zone_cleanup_effects(card)
+	card.damage = 6
+	var dirty: Array[int] = []
+	var changes: Array[int] = []
+	var model_changes: Array = []
+	card.dirty_data.connect(func() -> void: dirty.append(1))
+	card.zone_changed.connect(func(from_zone: GameZone.e, to_zone: GameZone.e) -> void: model_changes.append([from_zone, to_zone]))
+	var observer: Callable = func(_zone: GameZone.e, _card: CardData, _added: bool, _deferred: bool) -> void: changes.append(1)
+	game.game_data.zone_card_changed.connect(observer)
+	var revision: int = card.zone_revision
+	var invalid_move: int = game.game_data.move_card(card, GameZone.e.UNKNOWN)
+	var invalid_add: int = game.game_data.add_card_to_zone(card, GameZone.e.UNKNOWN)
+	var invalid_column: int = game.game_data.move_card(card, GameZone.e.COMBAT_PLAYER_1, -1, 99)
+	var replacement: _CancelHealReplacementEffect = _CancelHealReplacementEffect.new(card, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	game.runtime.replacements.register_replacement_effect(replacement)
+	var cancelled: bool = await game.execute_move_card(card, GameZone.e.GRAVEYARD_PLAYER)
+	game.runtime.replacements.unregister_replacement_effect(replacement)
+	game.game_data.zone_card_changed.disconnect(observer)
+	if not assert_test_equal([invalid_move, invalid_add, invalid_column, cancelled], [-1, -1, -1, false], "Invalid destinations, rejected placement and cancelled movement must fail"):
+		return false
+	if not assert_test_equal([card.current_zone, card.zone_revision, card.power, card.toughness, card.damage, card.temporary_effects, dirty.size(), changes.size(), model_changes], [GameZone.e.LOCATION_1_PLAYER_CAMP, revision, 6, 11, 6, effects, 0, 0, []], "Rejected moves must not mutate card state or emit cleanup/zone notifications"):
+		return false
+	return assert_test_true(card in game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP) and card not in game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER), "Rejected moves must leave zone membership unchanged")
 
 func test_clone_excludes_stat_modifiers_and_recalculates_continuous_bonus() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
@@ -9433,7 +9903,7 @@ func test_player_commands_queue_advance_retreat_and_channel() -> bool:
 	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
 	var advance: PlayerCommand = game.submit_player_drop(advancing, game.game_view.combat_zones[0])
 	var retreat: PlayerCommand = game.submit_player_drop(retreating, game.game_view.combat_zones[1].ally_camp)
-	var channel: PlayerCommand = game.submit_player_drop(channelled, game.game_view.channel_area)
+	var channel: PlayerCommand = game.submit_player_drop(channelled, game.game_view.extra_deck)
 	game.playerControlLock.removeLock(lock)
 	await _wait_for_player_command(channel)
 	for command: PlayerCommand in [advance, retreat, channel]:

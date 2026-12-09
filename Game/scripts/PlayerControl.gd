@@ -66,8 +66,18 @@ var dragged_card: Card = null
 var mouseDownButtonPos: Vector2 = Vector2.INF
 var _pressed_target: Node3D = null
 var _pressed_movable_card: Card = null
+var _drop_preview_indicator: DropTargetIndicator = null
+
+func _process(_delta: float) -> void:
+	if is_instance_valid(_drop_preview_indicator) and (not is_instance_valid(dragged_card) \
+			or not dragged_card.getAnimator().is_being_dragged()):
+		_set_drop_preview_target(null)
+
+func _exit_tree() -> void:
+	_set_drop_preview_target(null)
 
 func cancel_player_drag() -> void:
+	_set_drop_preview_target(null)
 	if is_instance_valid(dragged_card) and dragged_card.getAnimator().is_being_dragged():
 		game_view.finish_player_card_drag(dragged_card)
 	dragged_card = null
@@ -87,7 +97,63 @@ func _try_start_drag(pointer_position: Vector2) -> void:
 		return
 	if is_instance_valid(_pressed_movable_card) and game_view.try_start_player_card_drag(_pressed_movable_card):
 		dragged_card = _pressed_movable_card
+		var animator: CardAnimator = dragged_card.getAnimator()
+		if not animator.drag_ended.is_connected(_on_player_drag_ended):
+			animator.drag_ended.connect(_on_player_drag_ended, CONNECT_ONE_SHOT)
 	_pressed_movable_card = null
+
+func _on_player_drag_ended(_card: Card) -> void:
+	_set_drop_preview_target(null)
+
+func _on_drop_indicator_exiting() -> void:
+	_drop_preview_indicator = null
+
+func _set_drop_preview_target(target: Node3D) -> void:
+	# Cards played from hand target a location as a whole. Cards already in play
+	# target only the player's valid movement row within that location.
+	var visual: Node3D = target
+	if visual is GridContainer3D and visual.get_parent() is CombatZone:
+		var grid: GridContainer3D = visual as GridContainer3D
+		var zone: CombatZone = grid.get_parent() as CombatZone
+		if is_instance_valid(dragged_card) and GameZone.is_in_play(dragged_card.cardData.current_zone):
+			var destination_grid: GridContainer3D = _get_player_movement_grid(zone, dragged_card.cardData.current_zone)
+			visual = grid if grid == destination_grid else null
+		else:
+			visual = zone
+	elif visual is CombatZone and is_instance_valid(dragged_card) \
+			and GameZone.is_in_play(dragged_card.cardData.current_zone):
+		visual = _get_player_movement_grid(visual as CombatZone, dragged_card.cardData.current_zone)
+	var indicator: DropTargetIndicator = null
+	if is_instance_valid(visual):
+		indicator = visual.get_node_or_null("DropTargetIndicator") as DropTargetIndicator
+		if not indicator and visual is Card:
+			indicator = visual.get_node_or_null("CardRepresentation/DropTargetIndicator") as DropTargetIndicator
+	if indicator == _drop_preview_indicator:
+		return
+	if is_instance_valid(_drop_preview_indicator):
+		if _drop_preview_indicator.tree_exiting.is_connected(_on_drop_indicator_exiting):
+			_drop_preview_indicator.tree_exiting.disconnect(_on_drop_indicator_exiting)
+		_drop_preview_indicator.set_targeted(false)
+	_drop_preview_indicator = indicator
+	if is_instance_valid(indicator):
+		indicator.tree_exiting.connect(_on_drop_indicator_exiting, CONNECT_ONE_SHOT)
+		indicator.set_targeted(true)
+
+func _get_player_movement_grid(zone: CombatZone, source_zone: GameZone.e) -> GridContainer3D:
+	if GameZone.is_camp_zone(source_zone):
+		return zone.ally_side
+	if GameZone.is_combat_zone(source_zone):
+		return zone.ally_camp
+	return null
+
+func _resolve_player_drop(mouse_position: Vector2, outside_hand: bool) -> Node3D:
+	var explicit_target: Node3D = _getObjectAtScreenPosition(mouse_position, [ExtraDeck, GridContainer3D, CombatZone])
+	if explicit_target:
+		return explicit_target
+	return getObjectAtScreenPosition(mouse_position) if outside_hand else null
+
+func _update_drop_preview(mouse_position: Vector2, outside_hand: bool) -> void:
+	_set_drop_preview_target(_resolve_player_drop(mouse_position, outside_hand))
 
 func _unhandled_input(event):
 	if is_instance_valid(cardInHandUnderMouse) and cardInHandUnderMouse.hand_group_hidden:
@@ -130,10 +196,9 @@ func _unhandled_input(event):
 			# Mouse released
 			if is_instance_valid(dragged_card):
 				# Check if card was dropped on a valid target
-				var is_outside_hand = !isMousePointerInHandZone()
-				var drop_target = null
-				if is_outside_hand:
-					drop_target = getObjectUnderMouse(Node3D) 
+				var is_outside_hand: bool = event.position.y <= HAND_ZONE_CUTTOFF
+				var drop_target: Node3D = _resolve_player_drop(event.position, is_outside_hand)
+				_set_drop_preview_target(null)
 				
 				# End drag with target information
 				var has_drop: bool = drop_target != null or is_outside_hand
@@ -178,6 +243,7 @@ func _unhandled_input(event):
 					leftClick.emit(_pressed_target)
 			mouseDownButtonPos = Vector2.INF
 			dragged_card = null
+			_set_drop_preview_target(null)
 			_pressed_target = null
 			_pressed_movable_card = null
 			
@@ -203,7 +269,7 @@ func _unhandled_input(event):
 		_try_start_drag(event.position)
 		if is_instance_valid(dragged_card):
 			# Update drag position directly on the card
-			var is_outside_hand = !isMousePointerInHandZone()
+			var is_outside_hand: bool = event.position.y <= HAND_ZONE_CUTTOFF
 			var target_pos = getMousePosition3D()
 			
 			# Skip update if position is invalid
@@ -211,6 +277,10 @@ func _unhandled_input(event):
 				if not game_view.update_player_card_drag(dragged_card, target_pos, is_outside_hand):
 					dragged_card = null
 					mouseDownButtonPos = Vector2.INF
+			if is_instance_valid(dragged_card):
+				_update_drop_preview(event.position, is_outside_hand)
+			else:
+				_set_drop_preview_target(null)
 			# HighlightManager will be notified by CardAnimator signals
 		
 		# Only handle hover effects when NOT dragging
@@ -354,6 +424,9 @@ func getObjectUnderMouse(target_class = Node3D) -> Node3D:
 	return getObjectAtScreenPosition(get_viewport().get_mouse_position(), target_class)
 
 func getObjectAtScreenPosition(mouse_position: Vector2, target_class = Node3D) -> Node3D:
+	return _getObjectAtScreenPosition(mouse_position, [target_class])
+
+func _getObjectAtScreenPosition(mouse_position: Vector2, target_classes: Array) -> Node3D:
 	var ray_origin = camera.project_ray_origin(mouse_position)
 	var ray_direction = camera.project_ray_normal(mouse_position)
 	var ray_end = ray_origin + ray_direction * 1000.0  # long ray
@@ -389,8 +462,9 @@ func getObjectAtScreenPosition(mouse_position: Vector2, target_class = Node3D) -
 		# Check if the collider or any of its ancestors match the target class
 		var current_node: Node = collider
 		while current_node and not clipped_card:
-			if is_instance_of(current_node, target_class):
-				return current_node as Node3D
+			for candidate_class: Variant in target_classes:
+				if is_instance_of(current_node, candidate_class):
+					return current_node as Node3D
 			current_node = current_node.get_parent()
 		
 		# If not found, exclude this collider and continue searching
@@ -399,6 +473,9 @@ func getObjectAtScreenPosition(mouse_position: Vector2, target_class = Node3D) -
 		result = space_state.intersect_ray(query)
 	
 	return null
+
+func getDropTargetAtScreenPosition(mouse_position: Vector2) -> Node3D:
+	return _resolve_player_drop(mouse_position, mouse_position.y <= HAND_ZONE_CUTTOFF)
 		
 func isMousePointerInHandZone() -> bool:
 	return get_viewport().get_mouse_position().y > HAND_ZONE_CUTTOFF

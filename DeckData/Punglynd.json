@@ -7,10 +7,13 @@
 		{ "color": "Red", "rarity": "Mythic",   "count": 1 }
 	],
 	"cards": [
-		"Punglynd Elder",
-		"Punglynd Childbearer",
-		"Punglynd Merchant",
-		"Bolt",
-		"Punglynd Pointholder"
+		{ "card": "Punglynd Elder",       "count": 2 },
+		{ "card": "Punglynd Childbearer", "count": 2 },
+		{ "card": "Punglynd Merchant",    "count": 1 },
+		{ "card": "Bolt",                 "count": 1 },
+		{ "card": "Punglynd Pointholder", "count": 1 },
+		{ "card": "Punglynd Drengr", "count": 1 }
+
+		
 	]
 }

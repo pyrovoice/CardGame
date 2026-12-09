@@ -3,6 +3,9 @@ class_name CardData extends Resource
 # Signal emitted when card data changes (types, subtypes, damage, etc.)
 signal dirty_data
 
+# Completed model transitions, independent of runtime gameplay ability events.
+signal zone_changed(from_zone: GameZone.e, to_zone: GameZone.e)
+
 # Define the card types
 enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN }
 
@@ -76,6 +79,10 @@ var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 var damage: int = 0  # Damage dealt to this card this turn
 var is_facedown: bool = true  # Whether the card is face-down
 var _original_stats: Dictionary[String, int] = {}
+
+func _init() -> void:
+	# Intrinsic, lifetime-bound binding also applies to unbound cards and fresh copies.
+	zone_changed.connect(_on_zone_changed)
 
 func getArt() -> Texture2D:
 	return cardArt if cardArt != null else preload("res://icon.svg")
@@ -427,6 +434,10 @@ func _on_end_of_turn(event_card_data: CardData = null):
 		
 		dirty_data.emit()
 
+func _on_zone_changed(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+	if GameZone.is_in_play(from_zone) and not GameZone.is_in_play(to_zone):
+		clear_non_permanent_temporary_effects()
+
 func has_temporary_effects() -> bool:
 	"""Check if this card has any temporary effects"""
 	return temporary_effects.size() > 0
@@ -452,6 +463,18 @@ func clear_temporary_effect(effect: TemporaryEffect) -> void:
 	temporary_effects.erase(effect)
 	var lost_bonus_health: int = maxi(0, toughness_before - int(self.toughness))
 	damage = maxi(0, damage - lost_bonus_health)
+
+func clear_non_permanent_temporary_effects() -> void:
+	"""Clear effects on leaving play, retaining permanent effects and base properties."""
+	var effects_to_remove: Array[TemporaryEffect] = []
+	for effect: TemporaryEffect in temporary_effects:
+		if effect.duration != TemporaryEffect.Duration.PERMANENT:
+			effects_to_remove.append(effect)
+	if effects_to_remove.is_empty():
+		return
+	for effect: TemporaryEffect in effects_to_remove:
+		clear_temporary_effect(effect)
+	dirty_data.emit()
 
 ## Ability management methods
 
