@@ -5,6 +5,7 @@ class_name ControllerTestManager
 
 func requires_game(test_method: String) -> bool:
 	return test_method not in [
+		"test_card_text_small_parsing_and_copy",
 		"test_crumbling_skeleton_real_card_parsing",
 		"test_crumbling_skeleton_only_own_actual_damage",
 		"test_crumbling_skeleton_repeated_damage",
@@ -79,6 +80,32 @@ func runTests():
 	return {"passed": passed, "failed": failed, "results": test_results}
 
 # === CONTROLLER TESTS (All logic/state tests) ===
+
+func test_card_text_small_parsing_and_copy() -> bool:
+	var elder: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+			"res://Cards/Cards/Punglynd/Punglynd Elder.txt"))
+	if not assert_test_equal(elder.text_box_small, "Enter: Punglynd child or grow up. Sacrifice for +2/+2.",
+			"The real Elder compact text must be parsed"):
+		return false
+	if not assert_test_true(elder.text_box.contains("\nSacrifice me:")
+			and not elder.text_box.contains("CardTextSmall:"), "Full multiline text must remain intact"):
+		return false
+	var original: CardData = CardLoaderAL.parse_card_data(
+			"Name:Text fixture\nCardTextSmall: Short: CARDNAME\nCardText:Full text\nSecond line")
+	var copy: CardData = CardLoaderAL.duplicateCardScript(original)
+	if not assert_test_equal([copy.text_box_small, copy.text_box],
+			["Short: CARDNAME", "Full text\nSecond line"], "Copies must preserve both text fields"):
+		return false
+	var missing: CardData = CardLoaderAL.duplicateCardScript(CardLoaderAL.parse_card_data(
+			"Name:Missing\nCardText:Full"))
+	var empty: CardData = CardLoaderAL.duplicateCardScript(CardLoaderAL.parse_card_data(
+			"Name:Empty\nCardTextSmall:\nCardText:Full"))
+	if not assert_test_true(missing.text_box_small.is_empty() and empty.text_box_small.is_empty(),
+			"Missing and explicitly empty compact text must both be empty"):
+		return false
+	var terminal: CardData = CardLoaderAL.parse_card_data("Name:Terminal\nCardText:Full\nCardTextSmall:Still full text")
+	return assert_test_true(terminal.text_box_small.is_empty() and terminal.text_box.contains("CardTextSmall:Still full text"),
+			"All lines after CardText must remain full text")
 
 func _skeleton_template() -> CardData:
 	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(

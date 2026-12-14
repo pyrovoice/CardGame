@@ -37,6 +37,8 @@ CardText:When I would fight a creature with more power than me, that creature fi
 - `Toughness`: Integer maximum life (creatures), independent of power. Remaining life is toughness minus marked damage. Existing 0/0 creatures still require marked damage to die.
 - `Durability`: Integer - starting Relic durability. Any card with this set gets a universal `BeginningOfTurn` trigger (auto-attached, not written by the card author) that ticks it down by 1 **only while the card currently has the Relic type**, sacrificing it at 0.
 - `Countdown`: Integer - starting Countdown charge count. Any card with this set gets a universal `BeginningOfTurn` trigger (auto-attached) that ticks it down by 1 whenever `Countdown > 0`. When it reaches 0, the engine fires a `CountdownZero` event (**while the card is still in play**, so a `T:Mode$ CountdownZero` ability on the same card can reference its own zone/location) and then sacrifices the card.
+- `CardTextSmall`: Optional single-line compact hand rules text; place before `CardText:`. If absent or empty, compact hand cards show no rules text. Compact cards in play show no rules text; full cards show `CardText`. Compact text and keywords are displayed as plain text.
+- `CardText`: Full rules text, possibly multiline. This must be the final field; all following lines are part of its text.
 
 ### Ability & Effect Line Prefixes
 Each can appear multiple times (parsed as an array):
@@ -81,7 +83,7 @@ Multiple `Execute$` effects can be chained on one `T:` line with `&` (e.g. `Exec
 | `SubtypeAdded` | An `AddType` effect adds a subtype the card did not already have; filter with `ValidCard$` and `Subtype$` |
 
 Common trigger conditions (all optional):
-- `Subtype$` - exact added subtype for `Mode$ SubtypeAdded`, e.g. `Grown-up`. Trigger definitions do not add visible rules text; only `CardText:` is displayed.
+- `Subtype$` - exact added subtype for `Mode$ SubtypeAdded`, e.g. `Grown-up`. Trigger definitions do not add visible rules text; use `CardText:` and optionally `CardTextSmall:`.
 - `ValidCard$` - filter string (see Filter Syntax below); `Card.Self` restricts to the card's own copy.
 - `Origin$` / `Destination$` - zone filter strings (`Battlefield`, `Hand`, `Graveyard`, `Deck`, `Combat`) for zone-change triggers.
 - `TriggerZones$` - which zones the ability is "live" in (defaults to `Battlefield`, i.e. battlefield + combat zones).

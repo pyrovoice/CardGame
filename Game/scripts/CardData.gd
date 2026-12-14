@@ -36,6 +36,7 @@ var toughness: int:
 	set(value):
 		_toughness = value
 var text_box: String
+var text_box_small: String
 # Abilities from the card textBox - split by type for clarity and type safety
 var triggered_abilities: Array[TriggeredAbility] = []
 var activated_abilities: Array[ActivatedAbility] = []

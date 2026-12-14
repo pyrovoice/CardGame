@@ -11,5 +11,6 @@ SVar:MerchantDraft$ Draft | Archetype$ Punglynd | Mandatory$ false | Alternative
 SVar:MerchantFallback$ CreateToken | TokenScript$ Punglynd Child
 SVar:MerchantRecycle$ Recycle | Num$ 3 | Mandatory$ false | SubAbility$ MerchantCostReduce
 SVar:MerchantCostReduce$ ReduceCost | Defined$ LastDrafted | Amount$ 1
+CardTextSmall: Replace 1, or Grown-up 2. Draft a Punglynd, recycle 3 to reduce cost.
 CardText: Replace 1-Cost. If the replaced creature was a Punglynd Grown-up, my cost is reduced by an additional 1.
 When I enter, draft a Punglynd card to your hand. You may Recycle 3. If you do, that card costs 1 less.

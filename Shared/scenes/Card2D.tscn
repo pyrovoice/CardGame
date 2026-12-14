@@ -57,6 +57,20 @@ texture = ExtResource("2_icon")
 expand_mode = 2
 stretch_mode = 6
 
+[node name="CompactCardArt" type="TextureRect" parent="Background"]
+visible = false
+texture_filter = 4
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("2_icon")
+expand_mode = 1
+stretch_mode = 6
+
 [node name="ColorRect" type="ColorRect" parent="Background" unique_id=1003065749]
 layout_mode = 0
 offset_left = 3.0
@@ -80,6 +94,32 @@ clip_text = true
 script = ExtResource("5_cd6va")
 max_font_size = 30
 metadata/_custom_type_script = "uid://ccg1dce1grnid"
+
+[node name="CompactNameBackground" type="ColorRect" parent="Background"]
+visible = false
+layout_mode = 1
+anchor_right = 1.0
+offset_bottom = 24.0
+grow_horizontal = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 0.85)
+
+[node name="NameLabel" type="Label" parent="Background/CompactNameBackground"]
+clip_contents = true
+layout_mode = 1
+offset_right = 396.0
+offset_bottom = 48.0
+scale = Vector2(0.5, 0.5)
+mouse_filter = 2
+theme_override_colors/font_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 34
+text = "Punglynd childbearer"
+horizontal_alignment = 1
+vertical_alignment = 1
+justification_flags = 0
+clip_text = true
+script = ExtResource("5_cd6va")
+max_font_size = 30
 
 [node name="costBackground" type="TextureRect" parent="Background" unique_id=1041291710]
 texture_filter = 4
@@ -166,6 +206,31 @@ theme_override_font_sizes/normal_font_size = 40
 bbcode_enabled = true
 text = "[color=#705E05][outline_size=4]Haste[/outline_size][/color][p][/p]Other Goblin creatures you control get +1/+1 and have haste.
 [p][/p]Other Goblin creatures you control get +1/+1 and have haste."
+autowrap_mode = 2
+
+[node name="SmallTextBackground" type="ColorRect" parent="Background"]
+visible = false
+clip_contents = true
+layout_mode = 1
+anchor_top = 0.72
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 0.85)
+
+[node name="SmallTextLabel" type="Label" parent="Background/SmallTextBackground"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0, 0, 0, 1)
+theme_override_fonts/font = ExtResource("3_foy7b")
+theme_override_font_sizes/font_size = 15
 autowrap_mode = 2
 
 [node name="PowerBackground" type="ColorRect" parent="Background" unique_id=1683307400]

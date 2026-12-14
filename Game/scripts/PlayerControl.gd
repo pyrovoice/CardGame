@@ -44,6 +44,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_reset_hover_preview()
+	_set_drop_preview_target(null)
 	get_viewport().mouse_entered.disconnect(_on_viewport_mouse_entered)
 	get_viewport().mouse_exited.disconnect(_on_viewport_mouse_exited)
 
@@ -213,9 +214,6 @@ func _process(_delta: float) -> void:
 			or not dragged_card.getAnimator().is_being_dragged()):
 		_set_drop_preview_target(null)
 
-func _exit_tree() -> void:
-	_set_drop_preview_target(null)
-
 func cancel_player_drag() -> void:
 	_set_drop_preview_target(null)
 	if is_instance_valid(dragged_card) and dragged_card.getAnimator().is_being_dragged():
@@ -295,7 +293,7 @@ func _resolve_player_drop(mouse_position: Vector2, outside_hand: bool) -> Node3D
 func _update_drop_preview(mouse_position: Vector2, outside_hand: bool) -> void:
 	_set_drop_preview_target(_resolve_player_drop(mouse_position, outside_hand))
 
-func _unhandled_input(event):
+func _unhandled_input(event: InputEvent) -> void:
 	if is_instance_valid(cardInHandUnderMouse) and cardInHandUnderMouse.hand_group_hidden:
 		cardInHandUnderMouse = null
 	if event is InputEventMouseButton and is_instance_valid(activeHand) and activeHand.overflow_window \
@@ -305,8 +303,15 @@ func _unhandled_input(event):
 	if is_instance_valid(_pressed_target) and _pressed_target is Card and (_pressed_target as Card).hand_group_hidden:
 		_pressed_target = null
 		_pressed_movable_card = null
-	# Battlefield focus shortcuts
+	# Keyboard shortcuts, after GUI input has had a chance to handle them.
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_P and not event.shift_pressed and not event.ctrl_pressed \
+				and not event.alt_pressed and not event.meta_pressed:
+			var focused: Control = get_viewport().gui_get_focus_owner()
+			if not (focused is LineEdit or focused is TextEdit):
+				game_view.toggle_admin_console()
+				get_viewport().set_input_as_handled()
+				return
 		match event.keycode:
 			KEY_1: focus_battlefield.emit(0)
 			KEY_2: focus_battlefield.emit(1)
