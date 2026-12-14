@@ -97,6 +97,10 @@ func _process(delta: float) -> void:
 			for card: CardData in game.game_data.get_cards_in_zone(zone):
 				formation.append([card.get_instance_id(), card.get_combat_size()])
 			snapshot.append(formation)
+		var fighters: Array[int] = []
+		for card: CardData in game.runtime.combat.get_opponent_combat_formation(index):
+			fighters.append(card.get_instance_id())
+		snapshot.append(fighters)
 	if snapshot == _opponent_formation_snapshot:
 		return
 	_opponent_formation_snapshot = snapshot
@@ -116,8 +120,11 @@ func _opponent_preview_position(card: CardData, index: int) -> Vector3:
 		return Vector3.INF
 	var column: int = 0
 	for existing: CardData in data.get_cards_in_zone(GameZone.combat_zone_for(index, false)):
-		column += existing.get_combat_size()
-	for existing: CardData in data.get_cards_in_zone(camp):
+		var existing_column: int = data.get_combat_column(existing)
+		if existing_column < 0:
+			existing_column = column
+		column = maxi(column, existing_column + existing.get_combat_size())
+	for existing: CardData in (get_parent() as Game).runtime.combat.get_opponent_combat_formation(index):
 		if existing == card:
 			var view: CombatZone = combat_zones[index]
 			var target := Vector3((column + (card.get_combat_size() - 1) / 2.0) * view.opponent_side.spacing,
@@ -318,10 +325,13 @@ func _sync_opponent_preview_window(zone: CombatZone) -> bool:
 	var preview: bool = not location.isCombatStarted and not location.isCombatResolved.value
 	var reference: GridContainer3D = zone.opponent_side if preview else null
 	var window: VisualOverflowWindow = zone.opponent_side.overflow_window if preview else _opponent_camp_windows[zone.opponent_camp]
-	if zone.opponent_camp.overflow_window == window and zone.opponent_camp.overflow_reference == reference:
+	var fallback: VisualOverflowWindow = _opponent_camp_windows[zone.opponent_camp] if preview else null
+	if zone.opponent_camp.overflow_window == window and zone.opponent_camp.overflow_reference == reference \
+			and zone.opponent_camp.overflow_fallback_window == fallback:
 		return false
 	zone.opponent_camp.overflow_reference = reference
 	zone.opponent_camp.overflow_window = window
+	zone.opponent_camp.overflow_fallback_window = fallback
 	return true
 
 func _on_combat_positions_changed(zone: GameZone.e) -> void:
@@ -385,27 +395,41 @@ func _cancel_lieutenant_draw(card: CardData) -> void:
 	if playback:
 		playback.call_deferred("finish", CardAnimator.Playback.Status.CANCELLED)
 
-func _related_overflow_grids(grid: GridContainer3D) -> Array[GridContainer3D]:
+func _related_overflow_grids(grid: GridContainer3D, window: VisualOverflowWindow = null) -> Array[GridContainer3D]:
 	var related: Array[GridContainer3D] = []
-	if not grid.overflow_window:
+	if not window:
+		window = grid.overflow_window
+	if not window:
 		return related
 	for zone: CombatZone in combat_zones:
 		for candidate: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
-			if candidate.overflow_window == grid.overflow_window:
+			if candidate.overflow_window == window or candidate.overflow_fallback_window == window:
 				related.append(candidate)
 	return related
 
-func _configure_grid_overflow(grid: GridContainer3D, exiting_node: Node = null) -> bool:
-	if not grid.overflow_window:
+func _configure_grid_overflow(grid: GridContainer3D, exiting_node: Node = null, window: VisualOverflowWindow = null) -> bool:
+	if not window:
+		window = grid.overflow_window
+	if not window:
 		return false
-	var related: Array[GridContainer3D] = _related_overflow_grids(grid)
+	# Preserve the saved camp offset while every camp card is projected.
+	if window == grid.overflow_fallback_window:
+		var has_retained_card: bool = false
+		for child: Node in grid.card_views.get_children():
+			if child is Card and child != exiting_node and not child.is_queued_for_deletion() \
+					and grid.get_card_overflow_window(child as Card) == window:
+				has_retained_card = true
+				break
+		if not has_retained_card:
+			return false
+	var related: Array[GridContainer3D] = _related_overflow_grids(grid, window)
 	var content_columns: int = 0
 	for candidate: GridContainer3D in related:
 		content_columns = maxi(content_columns,
 			candidate.get_required_columns(exiting_node if exiting_node and \
-				(exiting_node.get_parent() == candidate or exiting_node.get_parent() == candidate.card_views) else null))
-	var reference: GridContainer3D = grid.get_overflow_reference()
-	return grid.overflow_window.configure_width(reference.get_overflow_width(), reference.spacing, content_columns)
+				(exiting_node.get_parent() == candidate or exiting_node.get_parent() == candidate.card_views) else null, window))
+	var reference: GridContainer3D = grid if window == grid.overflow_fallback_window else grid.get_overflow_reference()
+	return window.configure_width(reference.get_overflow_width(), reference.spacing, content_columns)
 
 func _on_zone_grid_transforms_changed(zone: CombatZone) -> void:
 	# Configure and clamp each distinct window at this exact resize sample.
@@ -413,10 +437,14 @@ func _on_zone_grid_transforms_changed(zone: CombatZone) -> void:
 	_sync_opponent_preview_window(zone)
 	for grid: GridContainer3D in [zone.ally_side, zone.ally_camp, zone.opponent_camp]:
 		_configure_grid_overflow(grid)
+		if grid.overflow_fallback_window:
+			_configure_grid_overflow(grid, null, grid.overflow_fallback_window)
 	_advance_grid_overflow(zone.ally_side, _related_overflow_grids(zone.ally_side), 0.0)
 	_advance_grid_overflow(zone.ally_camp, [zone.ally_camp], 0.0)
 	if zone.opponent_camp.overflow_window != zone.ally_side.overflow_window:
 		_advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], 0.0)
+	elif zone.opponent_camp.overflow_fallback_window:
+		_advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], 0.0, zone.opponent_camp.overflow_fallback_window)
 	_refresh_grid_layout(zone.opponent_camp, null, null, false)
 
 func refresh_overflow_grid(grid: GridContainer3D) -> void:
@@ -429,42 +457,50 @@ func _advance_overflow_windows(delta: float) -> void:
 		_advance_grid_overflow(zone.ally_camp, [zone.ally_camp], delta)
 		if zone.opponent_camp.overflow_window != zone.ally_side.overflow_window:
 			_advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], delta)
+		elif zone.opponent_camp.overflow_fallback_window:
+			_advance_grid_overflow(zone.opponent_camp, [zone.opponent_camp], delta, zone.opponent_camp.overflow_fallback_window)
 	if is_instance_valid(player_hand) and player_hand.overflow_window:
 		var movement: float = player_hand.overflow_window.advance(delta)
 		if not is_zero_approx(movement):
 			_shift_overflow_cards(player_hand, Vector3(-movement * 0.60, 0.0, 0.0))
 
-func _advance_grid_overflow(grid: GridContainer3D, peers: Array[GridContainer3D], delta: float) -> void:
+func _advance_grid_overflow(grid: GridContainer3D, peers: Array[GridContainer3D], delta: float, window: VisualOverflowWindow = null) -> void:
 	if not is_instance_valid(grid) or not grid.overflow_window:
 		return
-	var movement: float = grid.overflow_window.advance(delta)
+	if not window:
+		window = grid.overflow_window
+	var movement: float = window.advance(delta)
 	if is_zero_approx(movement):
 		return
 	for peer: GridContainer3D in peers:
 		if is_instance_valid(peer) and peer.is_inside_tree():
-			var reference: GridContainer3D = peer.get_overflow_reference()
+			var reference: GridContainer3D = peer if window == peer.overflow_fallback_window else peer.get_overflow_reference()
 			var shift: Vector3 = reference.global_basis * Vector3(-movement * reference.spacing, 0.0, 0.0)
-			_shift_overflow_cards(peer, peer.global_basis.inverse() * shift)
+			_shift_overflow_cards(peer, peer.global_basis.inverse() * shift, window)
 
 ## Shift the slot, not the independent representation animation. Busy cards
 ## retain their gameplay/drag position and are laid out when they settle.
-func _shift_overflow_cards(container: Node3D, distance: Vector3) -> void:
+func _shift_overflow_cards(container: Node3D, distance: Vector3, window: VisualOverflowWindow = null) -> void:
 	var card_parent: Node = (container as GridContainer3D).card_views if container is GridContainer3D else container
 	for child: Node in card_parent.get_children():
 		if not child is Card or child.is_queued_for_deletion() or not child.is_node_ready():
 			continue
 		var card: Card = child as Card
+		if window and container is GridContainer3D and (container as GridContainer3D).get_card_overflow_window(card) != window:
+			continue
 		if _defer_busy_card_layout(card, container):
 			continue
 		card.position += distance
 
-func scroll_grid_overflow(grid: GridContainer3D, columns: int) -> bool:
+func scroll_grid_overflow(grid: GridContainer3D, columns: int, window: VisualOverflowWindow = null) -> bool:
 	if not is_instance_valid(grid) or not grid.overflow_window:
 		return false
-	var old_offset: float = grid.overflow_window.offset
-	_configure_grid_overflow(grid)
-	grid.overflow_window.scroll(columns)
-	if grid.overflow_window.offset == old_offset:
+	if not window:
+		window = grid.overflow_window
+	var old_offset: float = window.offset
+	_configure_grid_overflow(grid, null, window)
+	window.scroll(columns)
+	if window.offset == old_offset:
 		return false
 	return true
 
@@ -517,10 +553,13 @@ func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, plac
 	if is_queued_for_deletion() or grid.is_queued_for_deletion() or not grid.is_inside_tree():
 		return
 	var clamped: bool = _configure_grid_overflow(grid, exiting_node)
+	var fallback_clamped: bool = false
+	if grid.overflow_fallback_window:
+		fallback_clamped = _configure_grid_overflow(grid, exiting_node, grid.overflow_fallback_window)
 	var positions: Dictionary[Card, Vector3] = grid.get_card_positions(exiting_node)
 	for card: Card in positions:
 		if card == placed_card:
-			if clamped:
+			if clamped or fallback_clamped:
 				var placed_visual_start: Vector3 = card.card_representation.global_position
 				card.position = positions[card]
 				card.card_representation.global_position = placed_visual_start
@@ -528,7 +567,8 @@ func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, plac
 		if _defer_busy_card_layout(card, grid):
 			continue
 		var target: Vector3 = positions[card]
-		if card.position.is_equal_approx(target) and card.card_representation.position.is_zero_approx():
+		if card.position.is_equal_approx(target) and card.card_representation.position.is_zero_approx() \
+				and is_equal_approx(card.scale.x, float(card.cardData.get_combat_size())):
 			continue
 		if not animate:
 			card.position = target
@@ -592,21 +632,22 @@ func reveal_effect_card(data: CardData) -> bool:
 		var grid: GridContainer3D = parent as GridContainer3D
 		if not grid.overflow_window:
 			return false
-		var clamped: bool = _configure_grid_overflow(grid)
+		var window: VisualOverflowWindow = grid.get_card_overflow_window(card)
+		var clamped: bool = _configure_grid_overflow(grid, null, window)
 		if clamped:
-			grid.overflow_window.visual_offset = float(grid.overflow_window.offset)
-			for peer: GridContainer3D in _related_overflow_grids(grid):
+			window.visual_offset = float(window.offset)
+			for peer: GridContainer3D in _related_overflow_grids(grid, window):
 				_snap_grid_overflow(peer)
 		var positions: Dictionary[Card, Vector3] = grid.get_logical_card_positions()
 		if not positions.has(card) or is_zero_approx(grid.spacing):
 			return false
 		var width: int = data.get_combat_size()
-		var column: int = grid.get_overflow_column(positions[card], width)
-		var changed: bool = grid.overflow_window.reveal(column, width)
-		if not changed and is_equal_approx(grid.overflow_window.visual_offset, float(grid.overflow_window.offset)):
+		var column: int = grid.get_overflow_column(positions[card], width, grid.get_card_overflow_reference(card))
+		var changed: bool = window.reveal(column, width)
+		if not changed and is_equal_approx(window.visual_offset, float(window.offset)):
 			return false
-		grid.overflow_window.visual_offset = float(grid.overflow_window.offset)
-		for peer: GridContainer3D in _related_overflow_grids(grid):
+		window.visual_offset = float(window.offset)
+		for peer: GridContainer3D in _related_overflow_grids(grid, window):
 			_snap_grid_overflow(peer)
 		return changed
 	return false

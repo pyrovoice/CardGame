@@ -1,6 +1,7 @@
 extends Node
 class_name TestGameRunner
 
+const GRAPHICAL_TEST_MANAGER := preload("res://Test/GraphicalTestManager.gd")
 var current_test_manager: BaseTestManager  # The active test manager
 var game_instance: Game = null
 const GAME_VIEW: PackedScene = preload("uid://diasc2vlc4hu1")
@@ -10,6 +11,7 @@ const GAME_VIEW: PackedScene = preload("uid://diasc2vlc4hu1")
 @onready var suite_title: Label = $SuiteSelector/VBox/Title
 @onready var controller_button: Button = $SuiteSelector/VBox/ControllerButton
 @onready var view_button: Button = $SuiteSelector/VBox/ViewButton
+@onready var graphical_button: Button = $SuiteSelector/VBox/GraphicalButton
 @onready var both_button: Button = $SuiteSelector/VBox/BothButton
 
 # Test UI (shared by both test managers)
@@ -26,6 +28,7 @@ func _ready():
 	# Connect suite selector buttons
 	controller_button.pressed.connect(_on_controller_selected)
 	view_button.pressed.connect(_on_view_selected)
+	graphical_button.pressed.connect(_on_graphical_selected)
 	both_button.pressed.connect(_on_both_selected)
 	
 	# Connect test UI buttons
@@ -122,6 +125,12 @@ func _on_both_selected():
 	suite_selector.visible = false
 	await _run_both_test_suites()
 	_show_suite_selector()
+
+func _on_graphical_selected():
+	"""Select the renderer-required suite; it is not included in Both."""
+	CardAnimator.ANIMATION_SPEED = 10.0
+	var manager: BaseTestManager = GRAPHICAL_TEST_MANAGER.new()
+	_show_test_ui(manager)
 
 func _on_run_all():
 	"""Run all tests in current manager"""

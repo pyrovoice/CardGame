@@ -60,6 +60,43 @@ class CliRunnerTests(unittest.TestCase):
         self.assertIsNone(problem)
         self.assertEqual(run.call_args.args[0][-2:], ["view", "--list"])
 
+    def test_graphical_process_uses_display_and_isolated_home(self):
+        record = {"suite": "graphical", "tests": ["test_pixels"]}
+        completed = subprocess.CompletedProcess(
+            [], 0, stdout=run_tests.PREFIX + json.dumps(record) + "\n")
+        with mock.patch.object(run_tests.subprocess, "run", return_value=completed) as run:
+            actual, _, problem = run_tests.run_godot("godot", "graphical", "--list", 5)
+        self.assertEqual(actual, record)
+        self.assertIsNone(problem)
+        self.assertNotIn("--headless", run.call_args.args[0])
+        self.assertEqual(run.call_args.args[0][-2:], ["graphical", "--list"])
+        self.assertNotEqual(run.call_args.kwargs["env"]["HOME"], str(Path.home()))
+
+    def test_graphical_renderer_unavailable_is_not_success(self):
+        completed = subprocess.CompletedProcess(
+            [], 2, stdout="ERROR: Graphical suite requires a real display and renderer\n")
+        with mock.patch.object(run_tests.subprocess, "run", return_value=completed):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = run_tests.main(["--suite", "graphical"])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR graphical discovery", output.getvalue())
+
+    def test_graphical_pixel_or_control_failure_is_not_success(self):
+        test = "test_pixels"
+        discovery = {"suite": "graphical", "tests": [test]}
+        result = {"suite": "graphical", "result": {
+            "test": test, "passed": False, "error": "old shader control did not reproduce",
+            "duration_ms": 10,
+        }}
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=[
+                (discovery, "", None), (result, "", None)
+        ]), contextlib.redirect_stdout(output):
+            code = run_tests.main(["--suite", "graphical", "--test", test])
+        self.assertEqual(code, 1)
+        self.assertIn("ASSERTIONS FAIL graphical/test_pixels", output.getvalue())
+
     def test_run_godot_rejects_nonzero_exit_even_with_result(self):
         output = run_tests.PREFIX + '{"suite": "controller", "tests": ["test_x"]}\n'
         completed = subprocess.CompletedProcess([], 1, stdout=output)
@@ -137,12 +174,14 @@ class CliRunnerTests(unittest.TestCase):
         test_names = {
             "controller": ["test_shared", "test_controller"],
             "view": ["test_shared", "test_view"],
+            "graphical": ["test_pixels"],
         }
         cases = [
             ([], [("controller", "--list"), ("controller", "test_shared"),
                   ("controller", "test_controller")]),
             (["--suite", "view"], [("view", "--list"), ("view", "test_shared"),
                                    ("view", "test_view")]),
+            (["--suite", "graphical"], [("graphical", "--list"), ("graphical", "test_pixels")]),
             (["--suite", "both"], [("controller", "--list"), ("controller", "test_shared"),
                                    ("controller", "test_controller"), ("view", "--list"),
                                    ("view", "test_shared"), ("view", "test_view")]),

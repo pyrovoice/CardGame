@@ -88,6 +88,17 @@ func prepare_end_turn() -> bool:
 		await resolve_zone(player_zone)
 	return not _game.is_gameplay_cancelled()
 
+## Ordered camp fighters eligible to deploy now. Call again after any awaited move.
+func get_opponent_combat_formation(index: int) -> Array[CardData]:
+	var fighters: Array[CardData] = []
+	if index < 0 or index >= _game.game_data.combatLocationDatas.size():
+		push_error("CombatController: invalid combat location index " + str(index))
+		return fighters
+	for card: CardData in _game.game_data.get_cards_in_zone(GameZone.camp_zone_for(index, false)):
+		if card.hasType(CardData.CardType.CREATURE):
+			fighters.append(card)
+	return fighters
+
 func _start_zone(zone: GameZone.e) -> void:
 	if _game.is_gameplay_cancelled():
 		return
@@ -106,9 +117,9 @@ func _start_zone(zone: GameZone.e) -> void:
 	for card: CardData in _game.game_data.get_cards_in_zone(camp).duplicate():
 		if _game.is_gameplay_cancelled():
 			break
-		if not card.hasType(CardData.CardType.CREATURE):
+		if card not in get_opponent_combat_formation(index):
 			continue
-		await _game.execute_move_card(card, combat)
+		await _game.execute_move_card(card, combat, camp)
 	await _game.presentation.finish_movement_batch()
 
 func resolve_zone(zone: GameZone.e) -> void:

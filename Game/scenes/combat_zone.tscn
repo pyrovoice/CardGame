@@ -9,17 +9,17 @@
 [ext_resource type="Texture2D" uid="uid://b83fgso4e737m" path="res://Shared/resources/card-back.png" id="7_b8hex"]
 [ext_resource type="PackedScene" path="res://Game/scenes/drop_target_indicator.tscn" id="8_drop"]
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_b8hex"]
+[sub_resource type="BoxShape3D" id="BoxShape3D_ccr6e"]
 size = Vector3(9.392151, 0.05, 3.6565857)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ccr6e"]
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_hgly2"]
 albedo_texture = ExtResource("2_b8hex")
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_vc2ns"]
 albedo_color = Color(0.28485, 0.28485, 0.28485, 1)
 albedo_texture = ExtResource("2_b8hex")
 
-[sub_resource type="QuadMesh" id="QuadMesh_hgly2"]
+[sub_resource type="QuadMesh" id="QuadMesh_lsjuh"]
 material = SubResource("StandardMaterial3D_vc2ns")
 size = Vector2(9.5, 3.815)
 orientation = 1
@@ -36,15 +36,15 @@ script = ExtResource("1_wucjk")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1792736027]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.021148682, 0, 0.042297363)
-shape = SubResource("BoxShape3D_b8hex")
+shape = SubResource("BoxShape3D_ccr6e")
 
 [node name="combatZone" type="MeshInstance3D" parent="." unique_id=664499118]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.4638596e-05, 0.0012803078, -0.0026180148)
-material_override = SubResource("StandardMaterial3D_ccr6e")
-mesh = SubResource("QuadMesh_hgly2")
+material_override = SubResource("StandardMaterial3D_hgly2")
+mesh = SubResource("QuadMesh_lsjuh")
 
-[node name="DropTargetIndicator" parent="." instance=ExtResource("8_drop")]
-position = Vector3(0, 0.04, 0)
+[node name="DropTargetIndicator" parent="." unique_id=166326394 instance=ExtResource("8_drop")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
 follow_quad = NodePath("../combatZone")
 
 [node name="OpponentTotalStrength" type="Label3D" parent="." unique_id=1965290290]
@@ -56,13 +56,12 @@ transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, -0.659
 text = "0
 "
 
-[node name="LocationDanger" type="Label3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 1.25, 0.04, 0)
-text = "Danger: 0"
+[node name="LocationDanger" type="Label3D" parent="." unique_id=21672383]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 1.3214254, 0.04, -1.8011727)
+text = "0"
 
-[node name="LingeringEffects" type="Label3D" parent="."]
+[node name="LingeringEffects" type="Label3D" parent="." unique_id=1002752968]
 transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 0, 0.05, -2.1)
-text = ""
 
 [node name="LocationFillPlayer" parent="." unique_id=1061399208 instance=ExtResource("3_cu80e")]
 transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, -0.116604984, 0.025394242, 1.7319435)
@@ -77,32 +76,32 @@ transform = Transform3D(1, 0, 0, 0, -4.371139e-08, 1, 0, -1, -4.371139e-08, -0.0
 [node name="AllySide" parent="." unique_id=1406607997 instance=ExtResource("4_lqy10")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0, 0.39582643)
 
-[node name="DropTargetIndicator" parent="AllySide" instance=ExtResource("8_drop")]
-position = Vector3(0, 0.04, 0)
+[node name="DropTargetIndicator" parent="AllySide" unique_id=1944860073 instance=ExtResource("8_drop")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
 
 [node name="OpponentSide" parent="." unique_id=126828895 instance=ExtResource("4_lqy10")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0, -0.452)
 
-[node name="DropTargetIndicator" parent="OpponentSide" instance=ExtResource("8_drop")]
-position = Vector3(0, 0.04, 0)
+[node name="DropTargetIndicator" parent="OpponentSide" unique_id=2121316344 instance=ExtResource("8_drop")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
 
 [node name="AllyCamp" parent="." unique_id=695223865 instance=ExtResource("4_lqy10")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0, 1.3)
 
-[node name="DropTargetIndicator" parent="AllyCamp" instance=ExtResource("8_drop")]
-position = Vector3(0, 0.04, 0)
+[node name="DropTargetIndicator" parent="AllyCamp" unique_id=347025142 instance=ExtResource("8_drop")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
 
 [node name="OpponentCamp" parent="." unique_id=804994736 instance=ExtResource("4_lqy10")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0, -1.35)
 
-[node name="DropTargetIndicator" parent="OpponentCamp" instance=ExtResource("8_drop")]
-position = Vector3(0, 0.04, 0)
+[node name="DropTargetIndicator" parent="OpponentCamp" unique_id=1529963107 instance=ExtResource("8_drop")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
 
 [node name="LieutenantDeck" parent="." unique_id=613399194 instance=ExtResource("6_lieutenantdeck")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.3501039, 0.02, -1.9303188)
 
 [node name="LieutenantHandCount" type="MeshInstance3D" parent="." unique_id=1278711801]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.1308705, 0.050455093, -1.8948125)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0330328, 0.050455093, -1.8948125)
 mesh = SubResource("PlaneMesh_n3g5l")
 
 [node name="cardCount" type="Label3D" parent="LieutenantHandCount" unique_id=1685206699]
