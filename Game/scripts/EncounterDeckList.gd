@@ -1,15 +1,26 @@
 extends Resource
 class_name EncounterDeckList
 
-## Holds the decks for all three Lieutenants and the Commander in one encounter.
+## Holds the decks for all three Lieutenants and the General in one encounter.
 ## Loaded from DeckData/Opponents/<EncounterName>.json via load_from_file().
 
 var encounter_name: String = ""
 var aggro_deck: DeckList = DeckList.new()
 var control_deck: DeckList = DeckList.new()
 var combo_deck: DeckList = DeckList.new()
-var commander_name: String = ""
-var commander_deck: DeckList = DeckList.new()
+var general_name: String = ""
+var general_deck: DeckList = DeckList.new()
+# Legacy aliases retained for existing encounter integrations.
+var commander_name: String:
+	get:
+		return general_name
+	set(value):
+		general_name = value
+var commander_deck: DeckList:
+	get:
+		return general_deck
+	set(value):
+		general_deck = value
 
 static func load_from_file(path: String) -> EncounterDeckList:
 	var file = FileAccess.open(path, FileAccess.READ)
@@ -33,9 +44,9 @@ static func load_from_file(path: String) -> EncounterDeckList:
 	encounter.control_deck = _build_deck_list(lieutenants.get("control", []))
 	encounter.combo_deck = _build_deck_list(lieutenants.get("combo", []))
 
-	var commander: Dictionary = data.get("commander", {})
-	encounter.commander_name = commander.get("name", "")
-	encounter.commander_deck = _build_deck_list(commander.get("cards", []))
+	var general: Dictionary = data.get("general", data.get("commander", {}))
+	encounter.general_name = general.get("name", "")
+	encounter.general_deck = _build_deck_list(general.get("cards", []))
 
 	return encounter
 

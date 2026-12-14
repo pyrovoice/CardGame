@@ -13,6 +13,10 @@ class_name Card2D
 @onready var stat_separator: Label = $Background/PowerBackground/Separator
 @onready var name_label: AutoSizeLabel = $Background/ColorRect/NameLabel
 @onready var _full_art_bottom: float = card_art.offset_bottom
+var _display_value_panel: PanelContainer
+var _display_value_label: Label
+var _display_game_data: GameData
+var _display_update_pending: bool = false
 
 var cardData: CardData
 var scroll_tween: Tween  # For animated text scrolling
@@ -48,13 +52,112 @@ static func stat_color(value: int, original: int, neutral: Color) -> Color:
 func _ready():
 	gui_input.connect(_on_gui_input)
 	text_label.get_v_scroll_bar().value_changed.connect(_on_scroll_changed)
+	_create_display_value_badge()
 	update_display()
+
+func _enter_tree() -> void:
+	_bind_display_value_updates()
+
+func _exit_tree() -> void:
+	_unbind_display_value_updates()
+
+func _bind_display_value_updates() -> void:
+	var data: GameData = _find_game_data() if cardData and not cardData.display_values.is_empty() else null
+	if data == _display_game_data:
+		return
+	_unbind_display_value_updates()
+	if data:
+		_display_game_data = data
+		data.zone_card_changed.connect(_on_display_zone_changed)
+		data.compartments_changed.connect(_request_display_value_update)
+		data.game_reset.connect(_request_display_value_update)
+		_request_display_value_update()
+
+func _unbind_display_value_updates() -> void:
+	if _display_game_data:
+		_display_game_data.zone_card_changed.disconnect(_on_display_zone_changed)
+		_display_game_data.compartments_changed.disconnect(_request_display_value_update)
+		_display_game_data.game_reset.disconnect(_request_display_value_update)
+		_display_game_data = null
+
+func _on_display_zone_changed(_zone: GameZone.e, _card: CardData, _added: bool, _deferred_draw: bool) -> void:
+	_request_display_value_update()
+
+func _request_display_value_update() -> void:
+	if _display_update_pending:
+		return
+	_display_update_pending = true
+	_refresh_display_values.call_deferred()
+
+func _refresh_display_values() -> void:
+	_display_update_pending = false
+	if is_inside_tree():
+		_update_display_values()
+
+func _create_display_value_badge() -> void:
+	_display_value_panel = PanelContainer.new()
+	_display_value_panel.name = "DisplayValueBadge"
+	_display_value_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_display_value_panel.offset_left = -62.0
+	_display_value_panel.offset_top = 25.0
+	_display_value_panel.offset_right = -6.0
+	_display_value_panel.offset_bottom = 49.0
+	_display_value_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_display_value_panel.z_index = 4
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.05, 0.05, 0.82)
+	style.corner_radius_top_left = 4
+	style.corner_radius_top_right = 4
+	style.corner_radius_bottom_left = 4
+	style.corner_radius_bottom_right = 4
+	_display_value_panel.add_theme_stylebox_override("panel", style)
+	_display_value_label = Label.new()
+	_display_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_display_value_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_display_value_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_display_value_label.add_theme_font_size_override("font_size", 14)
+	_display_value_label.add_theme_color_override("font_color", Color.WHITE)
+	_display_value_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	_display_value_label.add_theme_constant_override("outline_size", 4)
+	_display_value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_display_value_panel.add_child(_display_value_label)
+	background.add_child(_display_value_panel)
+	_display_value_panel.hide()
+
+func _update_display_values() -> void:
+	if not is_instance_valid(_display_value_panel) or not cardData:
+		return
+	var data: GameData = _find_game_data()
+	if not data or cardData.display_values.is_empty():
+		_display_value_panel.hide()
+		return
+	var values: PackedStringArray = []
+	for query: Dictionary in cardData.display_values:
+		var value: String = data.resolve_display_value(cardData, query)
+		if not value.is_empty():
+			values.append("%s %s" % [query.get("Name", ""), value])
+	var new_text: String = "  ".join(values)
+	var changed: bool = _display_value_label.text != new_text
+	_display_value_label.text = new_text
+	_display_value_panel.visible = not new_text.is_empty()
+	if changed:
+		display_changed.emit()
+
+func _find_game_data() -> GameData:
+	var current: Node = self
+	while current:
+		if current is Game:
+			return (current as Game).game_data
+		current = current.get_parent()
+	return null
 
 func set_card(data: CardData):
 	if cardData != data:
 		_finish_art_fade()
 		_art_initialized = false
 	cardData = data
+	if is_inside_tree():
+		_bind_display_value_updates()
 	# If we're already ready, update immediately; otherwise wait for _ready
 	if name_label: # If onready vars are available, we can update now
 		update_display()
@@ -79,28 +182,33 @@ func update_display():
 	card_art.offset_bottom = background.size.x - 2.0 - background.size.y * card_art.anchor_bottom if compact_art else _full_art_bottom
 	card_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if compact_art else TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	
-	if hide_power or cardData.hasType(CardData.CardType.SPELL):
+	if hide_power:
 		power_background.visible = false
-	elif cardData.hasType(CardData.CardType.RELIC):
+	elif cardData.hasSubtype("Artifact") and not cardData.hasType(CardData.CardType.CREATURE):
 		power_background.visible = true
 		toughness_label.hide()
 		stat_separator.hide()
 		power_label.text = str(cardData.durability)
 		power_label.add_theme_color_override("font_color", stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.WHITE))
-	else:
+	elif cardData.hasType(CardData.CardType.SPELL):
+		power_background.visible = false
+	elif cardData.hasType(CardData.CardType.CREATURE):
 		power_background.visible = true
 		toughness_label.show()
 		stat_separator.show()
 		power_label.text = str(cardData.power)
-		toughness_label.text = str(cardData.toughness)
+		toughness_label.text = str(cardData.toughness) + (" D" + str(cardData.durability) if cardData.hasSubtype("Artifact") else "")
 		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE))
 		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_original_stat("toughness"), Color.WHITE))
+	else:
+		power_background.visible = false
 	_layout_stat_labels()
 	
 	_update_art()
 	
 	# Process text with keyword formatting
 	text_label.text = format_text_with_keywords(cardData)
+	_update_display_values()
 	display_changed.emit()
 
 func _layout_stat_labels() -> void:

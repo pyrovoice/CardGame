@@ -117,7 +117,13 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 		lineage.append(matching)
 		matching.mark_applied()
 		var previous_role: String = event.parameters.get("eventOwnerRole", "")
+		var previous_parameters: Dictionary = event.parameters.duplicate()
 		event.parameters = matching.apply_modification(event.parameters, game_context)
+		# A later redirect supersedes the earlier compartment assignment.
+		if previous_parameters.has("CompartmentSource") \
+				and event.parameters.get("DestinationZone") != previous_parameters.get("DestinationZone") \
+				and event.parameters.get("CompartmentSource") == previous_parameters["CompartmentSource"]:
+			event.parameters.erase("CompartmentSource")
 		event.parameters["SourceCard"] = event.source
 		var modified_owner: Owner = GameEventScript.infer_owner(event.parameters, event.source)
 		if modified_owner != event.eventOwner and event.parameters.get("eventOwnerRole", "") == previous_role:

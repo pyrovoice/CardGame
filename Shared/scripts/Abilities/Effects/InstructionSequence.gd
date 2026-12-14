@@ -1,6 +1,9 @@
 extends RefCounted
 class_name InstructionSequence
 
+const EXPLICIT_TARGET_FILTER: String = "_ExplicitTargetFilter"
+const EXPLICIT_TARGET_POOL: String = "_ExplicitTargetPool"
+
 static func run(effect: Effect, parameters: Dictionary, source: CardData, game: MatchRuntime) -> OperationResult:
 	parameters = parameters.duplicate()
 	var context: ResolutionContext = ResolutionContext.from_parameters(parameters)
@@ -20,7 +23,8 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	if not effect.validate_parameters(parameters):
 		push_error("InstructionSequence: invalid parameters for " + effect.get_script().resource_path)
 		return step
-	if effect.can_execute(parameters, source, game):
+	var explicit_targets_invalid: bool = _revalidate_explicit_targets(parameters, source, game)
+	if not explicit_targets_invalid and effect.can_execute(parameters, source, game):
 		var declined: bool = false
 		for request: SelectionRequest in effect.declare_selections(parameters, source, game):
 			request.with_source_card(source).with_context("instruction")
@@ -90,9 +94,39 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 					step.status = next_result.status
 	return step
 
+static func _revalidate_explicit_targets(parameters: Dictionary, source: CardData, game: MatchRuntime) -> bool:
+	if not parameters.has(EXPLICIT_TARGET_FILTER):
+		return false
+
+	var selected_value: Variant = parameters.get("Targets", [])
+	var selected_targets: Array[CardData] = []
+	if selected_value is Array:
+		selected_targets.assign(selected_value)
+
+	var filter: String = str(parameters.get(EXPLICIT_TARGET_FILTER, ""))
+	var eligible_targets: Array[CardData] = []
+	match str(parameters.get(EXPLICIT_TARGET_POOL, "")):
+		"Spell":
+			# Reuse cast-time pool construction, including contextual graveyard queries.
+			eligible_targets = game.casting.resolve_spell_target_pool(filter, source)
+		"Battlefield":
+			# Match the pool and filter dialect used when activated targets are selected.
+			eligible_targets = game._matches_card_filter(filter, [], source)
+		_:
+			push_warning("InstructionSequence: unknown explicit target pool")
+
+	var still_eligible: Array[CardData] = []
+	for selected_target: CardData in selected_targets:
+		if selected_target and selected_target in eligible_targets and selected_target not in still_eligible:
+			still_eligible.append(selected_target)
+	parameters["Targets"] = still_eligible
+	if still_eligible.is_empty():
+		return true
+	return false
+
 static func _inherit(child: Dictionary, parent: Dictionary) -> Dictionary:
 	var inherited: Dictionary = child.duplicate()
-	for key: String in ["eventOwner", "eventOwnerRole", "EventContext", "TriggeredCardData", "ReplacedCard", "Cause"]:
+	for key: String in ["eventOwner", "eventOwnerRole", "EventContext", "TriggeredCardData", "ReplacedCard", "Cause", "GeneralControllerIsPlayer"]:
 		if not inherited.has(key) and parent.has(key):
 			inherited[key] = parent[key]
 	return inherited

@@ -20,6 +20,7 @@ Your job is to create, run, and maintain test scenarios in:
 - **Isolation**: Ensure tests set up and tear down board states cleanly without leaking side effects to subsequent tests.
 - **Test Validation**: Running the test suite is always permitted; validate relevant changes without asking for additional permission.
 - **Current Checkout**: Inspect current card definitions, scripts, and test harness before editing. Branch switches, pulls, and rebases can make prior chat context stale.
+- **Opponent Design**: For opponent danger, General responses, capture incentives, or Necromancer Graveyard tests, use the repository `opponent-design` skill. Its design is planned, not current behavior; ask about unresolved rules before asserting them.
 
 ## Work Process
 1. Inspect the current card text in `Cards/` and the production resolution path to determine the expected outcome.

@@ -18,6 +18,9 @@ PREFIX = "CARDGAME_TEST_RESULT:"
 TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
 EXPECTED_ERRORS = {
+    ("controller", "test_general_timing_invalid_file_is_rejected"): Counter({
+        "ERROR: CardLoader: invalid GeneralTiming 'DuringLieutenants' on Invalid Timing Fixture": 1,
+    }),
     ("controller", "test_zone_cleanup_rejected_moves_are_atomic"): Counter({
         "ERROR: GameData.move_card: Cannot move to UNKNOWN or invalid zone": 1,
         "ERROR: GameData.add_card_to_zone: Cannot add to UNKNOWN or invalid zone": 1,

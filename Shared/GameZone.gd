@@ -29,7 +29,6 @@ enum e {
 	DECK_COMBO,
 	DECK_COMMANDER,
 	EXTRA_DECK_PLAYER,
-	RECYCLE_ZONE,
 	EXILE_PLAYER,
 	EXILE_OPPONENT,
 	
@@ -119,7 +118,8 @@ static func get_as_string(zone: e) -> String:
 		e.DECK_COMBO: return "deck_combo"
 		e.DECK_COMMANDER: return "deck_commander"
 		e.EXTRA_DECK_PLAYER: return "extra_deck_player"
-		e.RECYCLE_ZONE: return "recycle_zone"
+		e.EXILE_PLAYER: return "exile_player"
+		e.EXILE_OPPONENT: return "exile_opponent"
 		_: return "unknown"
 
 # Helper to parse trigger zone strings to GameZone.e enum array
@@ -162,6 +162,9 @@ static func parse_trigger_zones(zone_str: String) -> Array:
 				zones.append(e.DECK_COMBO)
 			"ExtraDeck":
 				zones.append(e.EXTRA_DECK_PLAYER)
+			"Exile":
+				zones.append(e.EXILE_PLAYER)
+				zones.append(e.EXILE_OPPONENT)
 			_:
 				push_warning("Unknown trigger zone: " + zone_part)
 	
@@ -194,14 +197,15 @@ static func is_hand_zone(zone: e) -> bool:
 static func is_player_zone(zone: e) -> bool:
 	return zone in [e.HAND_PLAYER, e.LOCATION_1_PLAYER_CAMP, e.LOCATION_2_PLAYER_CAMP, e.LOCATION_3_PLAYER_CAMP,
 					e.COMBAT_PLAYER_1, e.COMBAT_PLAYER_2, e.COMBAT_PLAYER_3, e.GRAVEYARD_PLAYER,
-					e.DECK_PLAYER, e.EXTRA_DECK_PLAYER]
+					e.DECK_PLAYER, e.EXTRA_DECK_PLAYER, e.EXILE_PLAYER]
 
 # Helper to check if a zone belongs to the opponent
 static func is_opponent_zone(zone: e) -> bool:
 	return zone in [e.HAND_AGGRO, e.HAND_CONTROL, e.HAND_COMBO, e.HAND_COMMANDER,
 					e.LOCATION_1_OPPONENT_CAMP, e.LOCATION_2_OPPONENT_CAMP, e.LOCATION_3_OPPONENT_CAMP,
 					e.COMBAT_OPPONENT_1, e.COMBAT_OPPONENT_2, e.COMBAT_OPPONENT_3, e.GRAVEYARD_OPPONENT,
-					e.DECK_OPPONENT, e.DECK_AGGRO, e.DECK_CONTROL, e.DECK_COMBO, e.DECK_COMMANDER]
+					e.DECK_OPPONENT, e.DECK_AGGRO, e.DECK_CONTROL, e.DECK_COMBO, e.DECK_COMMANDER,
+					e.EXILE_OPPONENT]
 
 # Helper to check if a zone matches a zone string filter (for trigger conditions)
 static func matches_zone_filter(zone: e, filter: String) -> bool:
@@ -221,6 +225,8 @@ static func matches_zone_filter(zone: e, filter: String) -> bool:
 			return zone in [e.DECK_PLAYER, e.DECK_OPPONENT, e.DECK_AGGRO, e.DECK_CONTROL, e.DECK_COMBO]
 		"ExtraDeck":
 			return zone == e.EXTRA_DECK_PLAYER
+		"Exile":
+			return zone in [e.EXILE_PLAYER, e.EXILE_OPPONENT]
 		_:
 			push_warning("Unknown zone filter: " + filter)
 			return false

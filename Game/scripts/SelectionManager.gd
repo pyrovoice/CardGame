@@ -45,14 +45,19 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 		game_ref.game_view.player_hand.set_grouping_suspended(true)
 	
 	# Check if all possible cards are in the same container zone
-	var container_zone = _get_container_zone_if_all_same(request.pool)
+	var container_zone = _get_container_zone_if_all_same(request.pool, game_ref.game_data)
+	var all_container_cards: bool = not request.pool.is_empty()
+	for candidate: CardData in request.pool:
+		if not _is_container_zone(game_ref.game_data.get_card_zone(candidate)):
+			all_container_cards = false
+			break
 	var has_hidden_hand: bool = false
 	for candidate: CardData in request.pool:
 		if candidate.current_zone in GameView.LIEUTENANT_HAND_ZONES:
 			has_hidden_hand = true
 			break
 	
-	if (container_zone != null or has_hidden_hand) and container_visualizer:
+	if (container_zone != null or all_container_cards or has_hidden_hand) and container_visualizer:
 		# Use visualizer for container selection
 		using_visualizer = true
 		print("🗂️ [SELECTION] Using container visualizer")
@@ -61,7 +66,7 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 		var game = game_reference as Game
 		if game and game.game_data:
 			var all_cards_in_zone: Array[CardData] = request.pool
-			if container_zone != null:
+			if container_zone != null and container_zone not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 				all_cards_in_zone = game.game_data.get_cards_in_zone(container_zone)
 			
 			# Setup visualizer with all cards and selectable cards
@@ -101,18 +106,18 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 		print("Selection was cancelled or failed")
 		return null  # null = explicitly rejected; [] = confirmed with no cards
 
-func _get_container_zone_if_all_same(cards: Array[CardData]) -> Variant:
+func _get_container_zone_if_all_same(cards: Array[CardData], data: GameData) -> Variant:
 	"""Check if all cards are in the same container zone. Returns zone enum or null."""
 	if cards.is_empty():
 		return null
 	
-	var first_zone = cards[0].current_zone
+	var first_zone: GameZone.e = data.get_card_zone(cards[0])
 	if not _is_container_zone(first_zone):
 		return null
 	
 	# Check if all cards are in the same zone
 	for card_data in cards:
-		if card_data.current_zone != first_zone:
+		if data.get_card_zone(card_data) != first_zone:
 			return null  # Cards are in different zones
 	
 	return first_zone
@@ -128,6 +133,8 @@ func _is_container_zone(zone: GameZone.e) -> bool:
 		GameZone.e.DECK_COMMANDER,
 		GameZone.e.GRAVEYARD_PLAYER,
 		GameZone.e.GRAVEYARD_OPPONENT,
+		GameZone.e.EXILE_PLAYER,
+		GameZone.e.EXILE_OPPONENT,
 		GameZone.e.EXTRA_DECK_PLAYER
 	]
 

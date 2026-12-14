@@ -17,6 +17,7 @@ Your job is to design, balance, and update card definition files located in:
 - **DSL Compliance**: Always follow the exact key-value and ability syntax (`Key:Value`, `E:$ EffectType | params`, `CardText:`).
 - **Source of Truth**: Card files are the primary authority on design. Never change card mechanics to satisfy failing tests without asking the user.
 - **Engine Coordination**: Verify that effects and parameters used in card definitions exist in `Game/scripts/EffectType.gd` and `Game/scripts/CardLoader.gd`. If a required effect or parameter is missing from the engine, flag it clearly.
+- **Opponent Design**: For General responses, capture incentives, or the Necromancer Graveyard, use the repository `opponent-design` skill. Its card designs are planned, not supported DSL; preserve existing behavior until the user requests changes.
 - **Stay Current**: `.github/instructions/card-dsl.instructions.md` is the living reference for supported syntax. If you discover it's out of date versus `CardLoader.gd`, update it as part of your change.
 - **Do not modify GDScript files** unless explicitly instructed to adapt the engine or parser to support a new card feature.
 

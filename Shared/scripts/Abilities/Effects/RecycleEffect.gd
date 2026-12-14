@@ -20,7 +20,8 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	print("🔍 [RECYCLE CAN_EXECUTE] mandatory=", mandatory, ", num_cards=", num_cards)
 	
 	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
-	var graveyard_size = game_context.game_data.get_cards_in_zone(graveyard_zone).size()
+	var graveyard_size = game_context.game_data.get_cards_for_effect(
+		graveyard_zone, source_card_data, parameters.get("GeneralControllerIsPlayer")).size()
 	var result = graveyard_size >= num_cards
 	print("🔍 [RECYCLE CAN_EXECUTE] graveyard_size=", graveyard_size, ", num_cards=", num_cards, ", result=", result)
 	return result
@@ -41,7 +42,8 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	# mandatory and num_cards are already parsed by _parse_parameters()
 	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
 
-	var graveyard_cards = game_context.game_data.get_cards_in_zone(graveyard_zone)
+	var graveyard_cards = game_context.game_data.get_cards_for_effect(
+		graveyard_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
 
 	if graveyard_cards.size() < num_cards:
 		print("⚠️ [RECYCLE] Not enough cards in graveyard (need ", num_cards, ", have ", graveyard_cards.size(), ")")
@@ -54,7 +56,8 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 			return []  # Empty return — sub-ability will not fire
 
 	# Re-fetch after prompt in case graveyard changed
-	graveyard_cards = game_context.game_data.get_cards_in_zone(graveyard_zone)
+	graveyard_cards = game_context.game_data.get_cards_for_effect(
+		graveyard_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
 	if graveyard_cards.size() < num_cards:
 		print("⚠️ [RECYCLE] Graveyard no longer has enough cards after prompt")
 		return []
@@ -66,11 +69,13 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	var events: Array[GameEventScript] = []
 	for card: CardData in to_exile:
 		var event_params: Dictionary = parameters.duplicate()
+		var actual_origin: GameZone.e = game_context.game_data.get_card_zone(card)
 		event_params["Targets"] = [card]
-		event_params["OriginZone"] = graveyard_zone
+		event_params["OriginZone"] = actual_origin
+		event_params["RecycleFromZone"] = graveyard_zone
 		event_params["Cause"] = "Recycle"
 		event_params["dying_card"] = card
-		event_params["from_zone"] = graveyard_zone
+		event_params["from_zone"] = actual_origin
 		events.append(GameEventScript.new(EffectType.Type.RECYCLE_CARD, event_params, source_card_data))
 	return events
 

@@ -27,6 +27,9 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			return []
 		game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER))
 		applied_amount = maxi(damage, 0)
+		if event.parameters.get("Cause", "Effect") == "Combat":
+			game_context.combat.record_location_combat_damage(location_index,
+				event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER), applied_amount)
 		applied_data = {"amount": applied_amount, "location_index": location_index}
 		return []
 	var event_targets: Array = event.parameters.get("Targets", [])

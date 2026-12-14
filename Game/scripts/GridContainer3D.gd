@@ -6,6 +6,8 @@ class_name GridContainer3D
 @export var grid_size_z := 2
 @export var spacing := 0.6
 
+@onready var card_views: Node3D = $CardViews
+
 signal layout_changed(exiting_node: Node)
 var combat_column_provider: Callable
 var position_provider: Callable
@@ -25,8 +27,20 @@ func _ready() -> void:
 		return
 	child_entered_tree.connect(_on_child_entered)
 	child_exiting_tree.connect(_on_child_exiting)
-	for child: Node in get_children():
+	card_views.child_entered_tree.connect(_on_child_entered)
+	card_views.child_exiting_tree.connect(_on_child_exiting)
+	for child: Node in card_views.get_children():
 		_on_child_entered(child)
+
+## The identity-transformed card container keeps card-local coordinates in grid space.
+static func grid_for_card(card: Card) -> GridContainer3D:
+	if not is_instance_valid(card):
+		return null
+	var container: Node = card.get_parent()
+	if not is_instance_valid(container):
+		return null
+	var grid: GridContainer3D = container.get_parent() as GridContainer3D
+	return grid if grid and grid.card_views == container else null
 
 func _on_child_entered(node: Node) -> void:
 	if node is Card:
@@ -34,7 +48,7 @@ func _on_child_entered(node: Node) -> void:
 
 func _watch_card(card_ref: WeakRef) -> void:
 	var card: Card = card_ref.get_ref() as Card
-	if not is_instance_valid(card) or card.is_queued_for_deletion() or card.get_parent() != self or not card.cardData:
+	if not is_instance_valid(card) or card.is_queued_for_deletion() or card.get_parent() != card_views or not card.cardData:
 		return
 	if not card.cardData.dirty_data.is_connected(_on_card_changed):
 		card.cardData.dirty_data.connect(_on_card_changed)
@@ -69,7 +83,7 @@ func get_card_positions(exiting_node: Node = null) -> Dictionary[Card, Vector3]:
 func get_logical_card_positions(exiting_node: Node = null) -> Dictionary[Card, Vector3]:
 	var positions: Dictionary[Card, Vector3] = {}
 	var slot_cursor := 0
-	for child: Node in get_children():
+	for child: Node in card_views.get_children():
 		if not child is Card or child == exiting_node or not child.is_inside_tree() or child.is_queued_for_deletion():
 			continue
 		var card: Card = child as Card

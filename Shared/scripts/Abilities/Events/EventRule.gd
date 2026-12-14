@@ -42,7 +42,10 @@ func owner_gold_pool(game_context: MatchRuntime) -> SignalInt:
 	if event.eventOwner == Owner.PLAYER:
 		return game_context.game_data.player_gold
 	var lieutenant: LieutenantData = game_context.game_data.get_lieutenant_data_by_role(event.parameters.get("eventOwnerRole", ""))
-	return lieutenant.gold if lieutenant else game_context.game_data.commander_gold
+	if lieutenant:
+		return lieutenant.gold
+	push_warning("Opponent gold effect has no Lieutenant role; using the leftmost budget")
+	return game_context.game_data.lieutenant_datas[0].gold
 
 func owner_hand_zone(game_context: MatchRuntime) -> GameZone.e:
 	if event.eventOwner == Owner.PLAYER:

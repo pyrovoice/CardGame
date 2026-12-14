@@ -12,12 +12,20 @@ var _game: MatchRuntime:
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
 
-func resolve_zone(zone: GameZone.e) -> void:
+func resolve_zone(
+		zone: GameZone.e,
+		on_strikes_start: Callable = Callable(),
+		on_damage_resolved: Callable = Callable()
+) -> void:
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
-	await _resolve_zone(zone)
+	await _resolve_zone(zone, on_strikes_start, on_damage_resolved)
 	_game.playerControlLock.removeLock(lock)
 
-func _resolve_zone(zone: GameZone.e) -> void:
+func _resolve_zone(
+		zone: GameZone.e,
+		on_strikes_start: Callable,
+		on_damage_resolved: Callable
+) -> void:
 	if _game.is_gameplay_cancelled():
 		return
 	print("🔥 === Resolving Combat in Zone ===")
@@ -32,22 +40,50 @@ func _resolve_zone(zone: GameZone.e) -> void:
 	var player_cards: Array[CardData] = _game.game_data.get_cards_in_zone(player_zone).duplicate()
 	var opponent_cards: Array[CardData] = _game.game_data.get_cards_in_zone(opponent_zone).duplicate()
 	var location_index: int = GameZone.location_index_of(player_zone)
+	var location: CombatLocationData = _game.game_data.get_combat_location(location_index)
+	var initial_reset_revision: int = location.reset_revision
 	for card: CardData in player_cards:
 		card.hasAttackedThisTurn = true
 	for card: CardData in player_cards:
+		if location.reset_revision != initial_reset_revision:
+			break
+		if _game.game_data.get_card_zone(card) != player_zone:
+			continue
 		await _game.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card)
 		if _game.is_gameplay_cancelled():
 			return
 	for card: CardData in opponent_cards:
+		if location.reset_revision != initial_reset_revision:
+			break
+		if _game.game_data.get_card_zone(card) != opponent_zone:
+			continue
 		await _game.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card)
 		if _game.is_gameplay_cancelled():
 			return
+	if location.reset_revision == initial_reset_revision:
+		await _game.emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, player_zone)
+		if _game.is_gameplay_cancelled():
+			return
+	var captured_before_strikes: bool = location.reset_revision != initial_reset_revision
+	# Pre-strike triggers can capture the location. Check its revision as well
+	# as live rows: a capture replacement may leave a fighter in its row, but
+	# that fighter must not strike against the reset location.
+	var live_player_cards: Array[CardData] = []
+	var live_opponent_cards: Array[CardData] = []
+	if not captured_before_strikes:
+		for card: CardData in player_cards:
+			if _game.game_data.get_card_zone(card) == player_zone:
+				live_player_cards.append(card)
+		for card: CardData in opponent_cards:
+			if _game.game_data.get_card_zone(card) == opponent_zone:
+				live_opponent_cards.append(card)
+	player_cards = live_player_cards
+	opponent_cards = live_opponent_cards
 	var player_entries: Array[Dictionary] = _assign_columns(player_cards)
 	var opponent_entries: Array[Dictionary] = _assign_columns(opponent_cards)
 	var columns: int = maxi(_entries_end(player_entries), _entries_end(opponent_entries))
-	await _game.emit_game_event(TriggeredAbility.GameEventType.BEFORE_STRIKE, player_zone)
-	if _game.is_gameplay_cancelled():
-		return
+	if columns > 0 and on_strikes_start.is_valid():
+		on_strikes_start.call()
 	var resolved: Array[CardData] = []
 	_game.presentation.begin_combat()
 	_game.state_based_defer_depth += 1
@@ -71,6 +107,10 @@ func _resolve_zone(zone: GameZone.e) -> void:
 		return
 	_game.request_state_based_actions()
 	await _game.resolve_queue()
+	if _game.is_gameplay_cancelled():
+		return
+	if on_damage_resolved.is_valid():
+		await on_damage_resolved.call()
 	if _game.is_gameplay_cancelled():
 		return
 	await _rest_camped_creatures(GameZone.location_index_of(player_zone))

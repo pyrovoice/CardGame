@@ -8,8 +8,13 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		push_error("DurabilityEvent: source card is required")
 		application_succeeded = false
 		return []
+	if not event.source.hasSubtype("Artifact") or not GameZone.is_in_play(game_context.game_data.get_card_zone(event.source)):
+		application_succeeded = false
+		failure_status = OperationResult.Status.DECLINED
+		return []
 	var amount: int = resolve_numeric(event.parameters.get("Amount", 1))
 	event.source.durability -= amount
+	event.source.dirty_data.emit()
 	applied_data = {"amount": amount, "target": event.source}
 	if event.source.durability <= 0:
 		var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()

@@ -12,7 +12,8 @@ func _move_card_event(card: CardData, parameters: Dictionary, source: CardData, 
 		event_params["DestinationZone"] = dest_zone
 		event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
 		event_params["OwnerDestinationZone"] = dest_zone
-	event_params["OriginZone"] = game_context.game_data.get_card_zone(card) if from_zone == GameZone.e.UNKNOWN else from_zone
+	var actual_origin: GameZone.e = game_context.game_data.get_card_zone(card)
+	event_params["OriginZone"] = from_zone if from_zone != GameZone.e.UNKNOWN else actual_origin
 	event_params["Cause"] = parameters.get("Cause", "Search" if GameZone.is_deck_zone(event_params["OriginZone"]) and choice_type == "Player" else "Move")
 	event_params["dying_card"] = card
 	event_params["from_zone"] = event_params["OriginZone"]
@@ -32,6 +33,14 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	if not condition.is_empty() and not game_context.check_effect_condition(condition, source_card_data):
 		print("  ❌ Condition check failed, returning early")
 		return []
+
+	if parameters.get("Affected", "") == "Card.Triggered":
+		var details: Dictionary = parameters.get("EventContext", {})
+		var card: CardData = parameters.get("TriggeredCardData")
+		if not card or game_context.game_data.get_card_zone(card) != details.get("destination_zone", GameZone.e.UNKNOWN) \
+				or card.zone_revision != details.get("zone_revision", -1):
+			return []
+		return [_move_card_event(card, parameters, source_card_data, game_context)]
 	
 	# Affected$ Card.Remembered — operate on remembered cards, bypassing zone filtering
 	var affected = Effect.resolve_affected(parameters)
@@ -74,7 +83,11 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 		return [_move_card_event(source_card_data, parameters, source_card_data, game_context, origin_zone)]
 	
 	# Get cards from origin zone using GameData
-	var origin_cards: Array[CardData] = game_context.game_data.get_cards_in_zone(origin_zone)
+	var origin_cards: Array[CardData] = game_context.game_data.get_cards_for_effect(
+		origin_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
+	var selection_origins: Dictionary = {}
+	for card: CardData in origin_cards:
+		selection_origins[card] = [game_context.game_data.get_card_zone(card), card.zone_revision]
 	
 	# Filter and select cards using base class method
 	var selected_cards = await filter_and_select_cards(
@@ -92,9 +105,17 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	
 	# Move all selected cards
 	var moved: Array[GameEventScript] = []
+	var current_candidates: Array[CardData] = game_context.game_data.get_cards_for_effect(
+		origin_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
 	for selected_card in selected_cards:
+		var snapshot: Array = selection_origins.get(selected_card, [])
+		if snapshot.is_empty() or selected_card not in current_candidates \
+				or game_context.game_data.get_card_zone(selected_card) != snapshot[0] \
+				or selected_card.zone_revision != snapshot[1]:
+			push_warning("MoveCardEffect: selected card is no longer in its original zone")
+			continue
 		print("📦 ", source_card_data.cardName if source_card_data else "Game", " moves ", selected_card.cardName, " to destination")
-		moved.append(_move_card_event(selected_card, parameters, source_card_data, game_context, origin_zone))
+		moved.append(_move_card_event(selected_card, parameters, source_card_data, game_context, snapshot[0]))
 	
 	return moved
 
@@ -114,6 +135,8 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 	
 	if not super_result:
 		return false
+	if parameters.get("Affected", "") == "Card.Triggered":
+		return parameters.get("TriggeredCardData") != null
 
 	# If base class returned true and we have pre-selected targets, we're good
 	if not targets.is_empty():
@@ -128,7 +151,8 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 		print("  ❌ Unknown origin zone - returning false")
 		return false
 
-	var origin_cards: Array[CardData] = game_context.game_data.get_cards_in_zone(origin_zone)
+	var origin_cards: Array[CardData] = game_context.game_data.get_cards_for_effect(
+		origin_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
 	print("  origin_cards count: ", origin_cards.size())
 
 	if valid_card.is_empty():

@@ -32,6 +32,7 @@ var state_defer_depth: int = 0:
 		state_defer_depth = value
 		_game.schedule_player_commands()
 var countdown_sacrifices: Array[GameEventScript] = []
+var _capture_defer_counts: Dictionary = {}
 
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
@@ -60,6 +61,45 @@ func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) ->
 func request_state_checks() -> void:
 	if not is_checking_state:
 		state_checks_pending = true
+
+func defer_capture_cleanup(location_index: int) -> void:
+	_capture_defer_counts[location_index] = int(_capture_defer_counts.get(location_index, 0)) + 1
+
+func release_capture_cleanup(location_index: int) -> void:
+	var defer_count: int = int(_capture_defer_counts.get(location_index, 0))
+	if defer_count == 0:
+		push_error("Capture cleanup was not deferred for location %d" % location_index)
+	elif defer_count == 1:
+		_capture_defer_counts.erase(location_index)
+	else:
+		_capture_defer_counts[location_index] = defer_count - 1
+
+func is_capture_cleanup_deferred(location_index: int) -> bool:
+	return int(_capture_defer_counts.get(location_index, 0)) > 0
+
+func queue_end_of_turn_lingerings() -> void:
+	for index: int in range(_game.game_data.combatLocationDatas.size()):
+		var location: CombatLocationData = _game.game_data.get_combat_location(index)
+		for source: CardData in location.lingering_effects.duplicate():
+			if source.lingering_trigger == "EndOfTurn":
+				trigger_queue.add_resolvable(source, {"type": "LingeringEndOfTurn"}, {
+					"LocationIndex": index, "Location": location,
+				})
+
+func _resolve_end_of_turn_lingering(queued: ResolvableQueue.QueuedResolvable) -> void:
+	var index: int = queued.event_context["LocationIndex"]
+	var location: CombatLocationData = queued.event_context["Location"]
+	if index < 0 or index >= _game.game_data.combatLocationDatas.size() \
+			or _game.game_data.get_combat_location(index) != location \
+			or not location.remove_lingering(queued.source_card_data):
+		return
+	for instruction: Dictionary in queued.source_card_data.spell_effects:
+		var parameters: Dictionary = instruction["effect_parameters"].duplicate(true)
+		parameters["LocationIndex"] = index
+		var result: OperationResult = await EffectFactory.execute_effect(
+			instruction["effect_type"], parameters, queued.source_card_data, _game)
+		if _game.is_gameplay_cancelled() or result.status == OperationResult.Status.CANCELLED:
+			return
 
 func _state_snapshot() -> Array:
 	var state: Array = [_game.game_data.player_life.value, _game.game_data.player_points.value]
@@ -119,6 +159,8 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 				await EffectFactory.execute_effect(
 					queued.ability["effect_type"], queued.event_context,
 					queued.source_card_data, _game)
+			elif queued.ability is Dictionary and queued.ability.get("type") == "LingeringEndOfTurn":
+				await _resolve_end_of_turn_lingering(queued)
 			else:
 				print("  ⚡ Resolving: ", queued.source_card_data.cardName, " - ", queued.ability.get_description())
 				await _game.abilities.executeAbilityEffect(queued.source_card_data, queued.ability, _game, queued.event_context)
@@ -130,7 +172,7 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 				var context: ResolutionContext = ResolutionContext.from_parameters(sacrifice.parameters)
 				await event_resolver.resolve(sacrifice, _game, context.lineage)
 			continue
-		if state_defer_depth == 0 and _game.outcomes.has_pending_captures():
+		if state_defer_depth == 0 and _game.outcomes.has_advanceable_captures():
 			await _game.outcomes.advance_capture()
 			continue
 		return

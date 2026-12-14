@@ -17,8 +17,12 @@
 			
 		]
 	},
-	"commander": {
+	"general": {
 		"name": "The Necromancer",
-		"cards": []
+		"cards": [
+			{ "card": "Graveyard", "count": 1 },
+			{ "card": "Wrath of Above", "count": 1 },
+			{ "card": "Necromancer's Hand", "count": 1 }
+		]
 	}
 }

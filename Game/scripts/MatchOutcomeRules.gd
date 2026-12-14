@@ -69,7 +69,17 @@ func has_pending_captures() -> bool:
 	return not _captures.is_empty()
 
 func needs_capture_cleanup() -> bool:
-	return has_pending_captures() and not _captures[0].cleanup_complete
+	var pending: CaptureResolution = _next_advanceable_capture()
+	return pending != null and not pending.cleanup_complete
+
+func has_advanceable_captures() -> bool:
+	return _next_advanceable_capture() != null
+
+func _next_advanceable_capture() -> CaptureResolution:
+	for pending: CaptureResolution in _captures:
+		if not _runtime.resolution.is_capture_cleanup_deferred(pending.index):
+			return pending
+	return null
 
 func is_capture_pending(index: int) -> bool:
 	for pending: CaptureResolution in _captures:
@@ -96,15 +106,18 @@ func _enqueue_capture(index: int, player_won: bool, opponent_won: bool) -> void:
 ## Called only by ResolutionCoordinator. Cleanup is a movement batch; queued
 ## death/sacrifice triggers resolve before the queue calls this again to reward.
 func advance_capture() -> void:
-	if _captures.is_empty() or _runtime.is_gameplay_cancelled():
+	if _runtime.is_gameplay_cancelled():
 		return
-	var pending: CaptureResolution = _captures[0]
+	var pending: CaptureResolution = _next_advanceable_capture()
+	if pending == null:
+		return
 	if pending.data != _data or pending.location != _data.get_combat_location(pending.index) \
 			or pending.reset_revision != pending.location.reset_revision:
-		_captures.pop_front()
+		_captures.erase(pending)
 		_runtime.request_state_based_actions()
 		return
 	if not pending.cleanup_complete:
+		pending.location.clear_lingering()
 		var cards: Array[CardData] = []
 		for zone: GameZone.e in GameZone.zones_at_location(pending.index):
 			cards.append_array(_data.get_cards_in_zone(zone))
@@ -146,10 +159,11 @@ func advance_capture() -> void:
 		_data.add_gold(1)
 		if lieutenant:
 			lieutenant.lieutenant_wins += 1
-	pending.location.reset_life()
+	pending.location.reset_accumulated_danger()
 	if pending.player_won:
-		_data.increase_danger_level()
-	_captures.pop_front()
+		pending.location.increase_base_danger()
+	pending.location.reset_life()
+	_captures.erase(pending)
 	_runtime.request_state_based_actions()
 
 static func _lieutenant_role(index: int) -> String:

@@ -7,7 +7,15 @@ func can_begin(game_context: MatchRuntime) -> bool:
 		return false
 	var card: CardData = targets[0]
 	var origin: GameZone.e = event.parameters.get("OriginZone", GameZone.e.UNKNOWN)
-	if origin not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT] or game_context.game_data.get_card_zone(card) != origin:
+	var actual_origin: GameZone.e = game_context.game_data.get_card_zone(card)
+	if actual_origin != origin:
+		print("Cannot recycle a card outside its original graveyard")
+		return false
+	if origin in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+		var graveyard: GameZone.e = event.parameters.get("RecycleFromZone", GameZone.e.UNKNOWN)
+		return card in game_context.game_data.get_cards_for_effect(
+			graveyard, event.source, event.parameters.get("GeneralControllerIsPlayer"))
+	if origin not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
 		print("Cannot recycle a card outside its original graveyard")
 		return false
 	return true
@@ -18,11 +26,20 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		return []
 	var card: CardData = event.parameters["Targets"][0]
 	var origin: GameZone.e = event.parameters["OriginZone"]
-	if game_context.game_data.add_card_to_zone(card, GameZone.e.RECYCLE_ZONE) < 0:
-		push_error("RecycleCardEvent: failed to recycle " + card.cardName)
-		application_succeeded = false
-		return []
-	game_context.unregister_card_abilities(card)
-	game_context.presentation.destroy_card(card)
+	if origin in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+		game_context.game_data.untrack_exiled_card(card)
+	else:
+		var exile: GameZone.e = GameZone.e.EXILE_PLAYER if origin == GameZone.e.GRAVEYARD_PLAYER \
+			else GameZone.e.EXILE_OPPONENT
+		var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
+		context.lineage.assign(active_lineage)
+		var result: OperationResult = await game_context.movement.resolve_move(
+			card, exile, origin, -1, "Recycle", event.source, context)
+		additional_records = result.events
+		if not result.success or card not in result.affected_cards \
+				or game_context.game_data.get_card_zone(card) not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+			application_succeeded = false
+			failure_status = OperationResult.Status.PREVENTED if result.success else result.status
+			return []
 	applied_data = {"origin_zone": origin, "target": card}
 	return [card]

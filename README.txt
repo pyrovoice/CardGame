@@ -129,10 +129,14 @@ Player interaction:
   Gameplay moves/triggers remain ordered; prompts and moves leaving play wait
   for pending movement, and repeated moves of one card remain sequential.
 - DeckCoordinator owns initial population, replenishment, consumables, deck
-  lookup and end-turn refill bookkeeping. Only player refills raise danger;
-  Lieutenant refills update their counters. Refills do not add consumables.
+  lookup and end-turn refill bookkeeping. Lieutenant refills update their
+  counters. Refills do not add consumables.
   Cards use MatchRuntime's shared creation path for model/presentation/ability
   setup. OpponentAI reads Lieutenant hands from GameData, never scene children.
+- Currently danger is shared across locations, starts at 0, and increases when
+  the player conquers a location. Lieutenant budgets use their current
+  conquest-based formula; the Commander has a separate danger-based budget.
+  The planned replacement is described under "Planned opponent design" below.
 - MatchRuntime owns MatchOutcomeRules: indexed capture progress/rewards,
   thresholds, Lieutenant conquest bookkeeping and terminal-state detection
   run without a scene. A pre-reward capture notification lets the scene retain
@@ -247,7 +251,7 @@ Cards: Gained each turn, starts at 2/turn, can grind up? Can be traded for gold?
 - Archetype/elemental charges: Gained by common game event of the specific type
 - Fight: Each location has 6 slots for creatures on 3 lanes. Creatures always fill lanes from left to right and fight in their own lane. Each lane has a front row and a back row, with creatures attacking the front row first if possible.
 - Player needs to places creatures on filled row before they can player creatures on free rows. Any row unprotected will have the creature attack the location directly. Dealing enough damage at a location will either damage it or capture it. Damaging grant a small reward and lower the requirement to capture, capturing grants a point and/or a special resource?
-- Scoring: When the player scores, the opponent becomes stronger. When the opponent scores, the player lose a life (they start with low amount of life, but are giving shields every match) and gain some resources.
+- Scoring: Captures bring the player closer to victory; opponent captures cost the player life and grant resources. See the planned opponent design below for pressure and capture incentives.
 - Boss Deck: Contains Boss creatures that serve either as Boss and have strict requirements, or as Sideboard cards and have less strict requirements but cost more resources
 - Locations: Up to three, they have a capture threshold, an effect and a reward. lose to many and lose the game, win by capture enough/resisting waves for a number of turn
 - Hero power: Each hero has several shared power + an archetype power
@@ -258,7 +262,6 @@ Charges: Get charges on common game event (everytime a non-token creature dies?)
 Archetype/elemental charges: Gained by common game event of the specific type
 Fight: Each location has 6 slots for creatures on 3 lanes. Creatures always fill lanes from left to right and fight in their own lane. Each lane has a front row and a back row, with creatures attacking the front row first if possible.
 Player needs to places creatures on filled row before they can player creatures on free rows. Any row unprotected will have the creature attack the location directly. Dealing enough damage at a location will either damage it or capture it. Damaging grant a small reward and lower the requirement to capture, capturing grants a point and/or a special resource?
-Scoring: When the player scores, the opponent becomes stronger. When the opponent scores, the player lose a life (they start with low amount of life, but are giving shields every match) and gain some resources.
 Boss Deck: Contains Boss creatures that serve either as Boss and have strict requirements, or as Sideboard cards and have less strict requirements but cost more resources
 Locations: Up to three, they have a capture threshold, an effect and a reward. lose to many and lose the game, win by capture enough/resisting waves for a number of turn
 Hero power: Each hero has several shared power + an archetype power
@@ -269,7 +272,7 @@ Combat:
 	- Creatures are set left to right and front to back. All creatures accumulate their might, and damage is assigned to creatures in order to kill them.
 	- Any spillover might is dealt to the location as purification or corruption. 
 	- Each player has a Conquest target value. When they accumulate enough at a location, that location becomes captured with the benefits that implies
-	- Capturing for each player should mean getting closer to victory, but making the opponent stronger (catchup mechanism)
+	- Capturing should bring the player closer to victory while creating meaningful trade-offs between locations.
 	- Capturing in early game should be hard and take several turns, while becoming faster and easier with combat
 	- Each capture increases the needed score to capture a location by that much
 Ideas to justify pull and push: 
@@ -277,19 +280,47 @@ Ideas to justify pull and push:
 - Add stuff to the opponent's deck or hand ("Fool, 2c 1p with no effect", here to waste opponent's ressource)
 Questions:
 - How much can a player prepare before starting scoring? What are ways to prevent the player from just farming resources before winning in one swoop?
-- How is the opponent's cards decided? First draft: Start turn by drawing up to its danger level, then play revealed stuff and keep other hidden, then player can interact with played or stuff in hand, then combat phase where opponent plays the rest, then resolve and end turn
 
-Opponent AI:
-- Ai has a budget that will determine the strength of hands and how much it can spend additionaly. This raises every turn and with game events, and lowers when winning a location
-- Each location will be filled up to the opponent's budget, and the player has knowledge of spells hapening here and cards played there. Those spells will automatically target according to certain conditions
-- Ai has an additional hand, those cards cost budget to play and will automatically be played when conditions are met ("3+ attacker on location and creature of might 5+? Play a destruction spell on it"). The play can also get knowledge on what's in the hand and interact or destroy it before fighting.
-- Each opponent will have a mechanic for it that the player need to play around, offering interesting options for the player as well as restricting what they should do.
+Planned opponent design (not implemented):
+- Goal: make neither rushing nor indefinite resource accumulation the ideal
+  strategy. Players should balance capturing one location, choosing to lose
+  another, and pursuing meaningful objectives beyond damage and resources.
+- Danger is tracked separately for each location and increases there every
+  turn. Preserve the current starting danger of 0 as the default; individual
+  locations may have a higher base. Each location's opponent budget uses its
+  own danger. The precise timing and interaction with capture remain to be
+  defined; do not assume the current shared-danger behavior is already gone.
+- A General Deck is a set of cards always available to the opponent General.
+  Turn count or other conditions can unlock responses, paid by draining
+  resources from locations when their conditions are met. Which locations
+  contribute, payment order, and response timing still need rules.
+- First General response: Wrath of Above. It can be played only if a location's
+  danger is at least 5 and the player has at least four creatures there. At
+  the beginning of the next turn, destroy all creatures at that location.
+  Its cost, target selection and exact beginning-of-turn ordering are open.
+- Make capturing a location desirable through opponent pressures or objectives.
+  Ideas include forcing an opponent permanent to be sacrificed, removing a
+  resource-generating location, an unblockable and unkillable opponent creature
+  dealing damage each turn, or threats attacking resources at other locations
+  or cards in the player's hand. These are candidates, not all mandatory
+  simultaneous effects; their rules and balance remain to be designed.
+- Necromancer sub-objective: a Graveyard permanent is replayed at the beginning
+  of the turn and owns an internal container for stolen or created cards.
+  Its ability replaces cards destined for the Necromancer's graveyard when
+  they are created there or moved there from a player-owned location, sending
+  them to that container instead. This includes cards stolen by Grave
+  Whisperer's existing strike ability; it is the Graveyard's replacement
+  ability, not a change to that creature's printed ability. Destroying the
+  Graveyard for any reason loses its container; a new Graveyard starts empty.
+  Effects that care about the Necromancer's discard treat its natural discard
+  and the Graveyard's container together as one. Ordering, ownership,
+  visibility, absence of the permanent, and interactions with other replacement
+  effects still need explicit rules before implementation.
 
 Other stuff:
 - Find a way to have a Sphere mask transition: https://www.reddit.com/r/unrealengine/comments/lrd086/landscape_transition_effect_using_sphere_masks/ or https://www.reddit.com/r/godot/comments/1nidl3l/worldmerging_shader/ or https://github.com/lukky-nl/Stencil-Buffer-Holographic-Display
 - Card shattering? https://www.reddit.com/r/godot/comments/1oywws4/godot_has_shatter_option/
 - Make each location resolved on player choice, with possibility to play in-between each fight? Offers more startegy to the player, less confusion, gameplay possibility of repeating a battle...
-- Link Danger to actual game stuff: Card in graveyard, playerlife... makes things that usually would have no effect on the play be useful and open counterplay for the player
 - Make battlefield resolve separately
 Find a way to have a Sphere mask transition: https://www.reddit.com/r/unrealengine/comments/lrd086/landscape_transition_effect_using_sphere_masks/ or https://www.reddit.com/r/godot/comments/1nidl3l/worldmerging_shader/ or https://github.com/lukky-nl/Stencil-Buffer-Holographic-Display
 Make each location resolved on player choice, with possibility to play in-between each fight? Offers more startegy to the player, less confusion, gameplay possibility of repeating a battle...

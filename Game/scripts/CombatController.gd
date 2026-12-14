@@ -5,6 +5,17 @@ var _game_ref: WeakRef
 var _game: MatchRuntime:
 	get:
 		return _game_ref.get_ref() as MatchRuntime
+var _damage_location: int = -1
+var _player_location_damage: int = 0
+var _opponent_location_damage: int = 0
+
+func record_location_combat_damage(index: int, by_player: bool, amount: int) -> void:
+	if index != _damage_location:
+		return
+	if by_player:
+		_player_location_damage += amount
+	else:
+		_opponent_location_damage += amount
 
 var _resolver: CombatResolver
 var _ending_participants: Array[CardData] = []
@@ -95,6 +106,8 @@ func _start_zone(zone: GameZone.e) -> void:
 	for card: CardData in _game.game_data.get_cards_in_zone(camp).duplicate():
 		if _game.is_gameplay_cancelled():
 			break
+		if not card.hasType(CardData.CardType.CREATURE):
+			continue
 		await _game.execute_move_card(card, combat)
 	await _game.presentation.finish_movement_batch()
 
@@ -114,7 +127,19 @@ func resolve_zone(zone: GameZone.e) -> void:
 			if card.hasType(CardData.CardType.CREATURE):
 				participants.append(card)
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
-	await resolve_encounter(zone)
+	_damage_location = index
+	_player_location_damage = 0
+	_opponent_location_damage = 0
+	var capture_deferral_state: Array[bool] = [false]
+	var defer_capture_cleanup: Callable = func() -> void:
+		_game.resolution.defer_capture_cleanup(index)
+		capture_deferral_state[0] = true
+	var finish_combat_damage: Callable = _finish_combat_damage.bind(
+		location, index, capture_deferral_state)
+	await _resolver.resolve_zone(zone, defer_capture_cleanup, finish_combat_damage)
+	_damage_location = -1
+	if capture_deferral_state[0]:
+		_game.resolution.release_capture_cleanup(index)
 	if _game.is_gameplay_cancelled():
 		_game.playerControlLock.removeLock(lock)
 		return
@@ -129,6 +154,34 @@ func resolve_zone(zone: GameZone.e) -> void:
 		_ending_participants = previous_participants
 		_ending_zone = previous_zone
 	_game.playerControlLock.removeLock(lock)
+
+func _finish_combat_damage(
+		location: CombatLocationData,
+		location_index: int,
+		capture_deferral_state: Array[bool]
+) -> void:
+	_damage_location = -1
+	if not _game.is_gameplay_cancelled():
+		await _resolve_combat_lingerings(location)
+	if capture_deferral_state[0]:
+		_game.resolution.release_capture_cleanup(location_index)
+		capture_deferral_state[0] = false
+	if not _game.is_gameplay_cancelled():
+		await _game.resolve_queue()
+
+func _resolve_combat_lingerings(location: CombatLocationData) -> void:
+	var effects: Array[CardData] = location.lingering_effects.duplicate()
+	for source: CardData in effects:
+		if _game.is_gameplay_cancelled():
+			return
+		if source.lingering_trigger != "OpponentWinsCombat" or not location.remove_lingering(source):
+			continue
+		if _opponent_location_damage > _player_location_damage:
+			for instruction: Dictionary in source.spell_effects:
+				await EffectFactory.execute_effect(instruction["effect_type"],
+					instruction["effect_parameters"].duplicate(true), source, _game)
+				if _game.is_gameplay_cancelled():
+					return
 
 ## Raw combat mechanics, without location completion or END_OF_COMBAT.
 func resolve_encounter(zone: GameZone.e) -> void:

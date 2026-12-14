@@ -7,6 +7,8 @@ signal grid_transforms_changed
 
 @onready var opponent_total_strength: Label3D = $OpponentTotalStrength
 @onready var ally_total_strength: Label3D = $AllyTotalStrength
+@onready var location_danger_label: Label3D = $LocationDanger
+@onready var lingering_label: Label3D = $LingeringEffects
 @onready var location_fill_opponent: LocationFill = $LocationFillOpponent
 @onready var location_fill_player: LocationFill = $LocationFillPlayer
 @onready var resolve_fight_button: ResolveFightButton = $Button
@@ -43,13 +45,32 @@ func bind_location(data: CombatLocationData) -> void:
 	location_fill_player.setup_life_bar(data.player_life, CombatLocationData.STARTING_LIFE)
 	location_fill_opponent.setup_life_bar(data.opponent_life, CombatLocationData.STARTING_LIFE)
 	data.isCombatResolved.value_changed.connect(update_resolve_fight_display)
+	data.base_danger.value_changed.connect(_update_location_danger)
+	data.accumulated_danger.value_changed.connect(_update_location_danger)
+	data.lingering_effects_changed.connect(_update_lingering)
+	_update_location_danger()
+	_update_lingering()
 	update_resolve_fight_display(data.isCombatResolved.value)
 
 func _unbind_location() -> void:
 	location_data.player_life.value_changed.disconnect(location_fill_player.setCurrentValue)
 	location_data.opponent_life.value_changed.disconnect(location_fill_opponent.setCurrentValue)
 	location_data.isCombatResolved.value_changed.disconnect(update_resolve_fight_display)
+	location_data.base_danger.value_changed.disconnect(_update_location_danger)
+	location_data.accumulated_danger.value_changed.disconnect(_update_location_danger)
+	location_data.lingering_effects_changed.disconnect(_update_lingering)
 	location_data = null
+
+func _update_location_danger(_new_value: int = 0, _old_value: int = 0) -> void:
+	if location_data and is_instance_valid(location_danger_label):
+		location_danger_label.text = "Danger: " + str(location_data.get_total_danger())
+
+func _update_lingering() -> void:
+	if location_data and is_instance_valid(lingering_label):
+		var names: PackedStringArray = []
+		for effect: CardData in location_data.lingering_effects:
+			names.append(effect.cardName)
+		lingering_label.text = "\n".join(names)
 
 func _exit_tree() -> void:
 	if location_data:
@@ -178,36 +199,42 @@ func _ready() -> void:
 		grid.overflow_edge_margin = OVERFLOW_EDGE_MARGIN
 
 	# Connect to child changes for both sides
-	ally_side.child_entered_tree.connect(_on_child_change)
-	ally_side.child_exiting_tree.connect(_on_child_change)
-	opponent_side.child_entered_tree.connect(_on_child_change)
-	opponent_side.child_exiting_tree.connect(_on_child_change)
+	ally_side.card_views.child_entered_tree.connect(_on_child_change)
+	ally_side.card_views.child_exiting_tree.connect(_on_child_exiting)
+	opponent_side.card_views.child_entered_tree.connect(_on_child_change)
+	opponent_side.card_views.child_exiting_tree.connect(_on_child_exiting)
 	
-func _on_child_change(_node = null):
+func _on_child_exiting(node: Node) -> void:
+	_update_total_strength(node)
+
+func _on_child_change(_node: Node = null) -> void:
+	_update_total_strength()
+
+func _update_total_strength(exiting_node: Node = null) -> void:
 	# Don't update if we're being destroyed or not in the tree
 	if not is_inside_tree() or is_queued_for_deletion():
 		return
 		
 	# Check if the UI elements are still valid before updating them
 	if is_instance_valid(ally_total_strength):
-		ally_total_strength.text = str(getTotalStrengthForSide(true))
+		ally_total_strength.text = str(getTotalStrengthForSide(true, exiting_node))
 	if is_instance_valid(opponent_total_strength):
-		opponent_total_strength.text = str(getTotalStrengthForSide(false))
+		opponent_total_strength.text = str(getTotalStrengthForSide(false, exiting_node))
 
 func getFirstEmptyLocation(playerSide: bool) -> GridContainer3D:
 	"""Returns the GridContainer3D for the specified side to add cards to"""
 	return ally_side if playerSide else opponent_side
 	
-func getTotalStrengthForSide(playerSide: bool):
-	var total = 0
-	var container = ally_side if playerSide else opponent_side
+func getTotalStrengthForSide(playerSide: bool, exiting_node: Node = null) -> int:
+	var total: int = 0
+	var container: GridContainer3D = ally_side if playerSide else opponent_side
 	
 	if not is_instance_valid(container):
 		return 0
 	
-	for child in container.get_children():
+	for child: Node in container.card_views.get_children():
 		# Check if child is a valid Card instance
-		if child is Card and is_instance_valid(child) and is_instance_valid(child.cardData):
+		if child != exiting_node and child is Card and is_instance_valid(child) and is_instance_valid(child.cardData):
 			total += child.cardData.power
 	
 	return total

@@ -69,12 +69,13 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 	var selects_creature: bool = activated_ability.effect_type in [
 		EffectType.Type.REDIRECT_DAMAGE, EffectType.Type.PUMP
 	]
+	var targeting_filter: String = str(activated_ability.targeting_requirements.get(
+		"ValidTargets", activated_ability.targeting_requirements.get("ValidCards", "Creature")))
 	if selects_creature:
 		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)):
 			print("Cannot activate targeted ability outside play")
 			return false
-		var valid_targets: Array[CardData] = game_context._matches_card_filter(
-			activated_ability.targeting_requirements.get("ValidTargets", "Creature"), [], source_card_data)
+		var valid_targets: Array[CardData] = game_context._matches_card_filter(targeting_filter, [], source_card_data)
 		if valid_targets.is_empty():
 			print("Cannot activate targeted ability without a valid target")
 			return false
@@ -88,11 +89,14 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 				if not session.is_open or selected_targets == null or selected_targets.size() != 1:
 					return false
 				pre_selections.ability_targets.assign(selected_targets)
-		if pre_selections.ability_targets.size() != 1 or pre_selections.ability_targets[0] not in valid_targets:
+		var current_valid_targets: Array[CardData] = game_context._matches_card_filter(
+			targeting_filter, [], source_card_data)
+		if pre_selections.ability_targets.size() != 1 \
+				or pre_selections.ability_targets[0] not in current_valid_targets:
 			print("Cannot activate targeted ability with an invalid target")
 			return false
-		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)) or not GameZone.is_in_play(game_context.game_data.get_card_zone(pre_selections.ability_targets[0])):
-			print("Cannot activate targeted ability after a selected card leaves play")
+		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)):
+			print("Cannot activate targeted ability after its source leaves play")
 			return false
 
 	var card_name_for_debug = source_card_data.cardName  # Store card name before potential destruction
@@ -135,10 +139,9 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		"_AlternativeCostPaid": selected_cost_option > 0,
 	}
 	if selects_creature:
-		if not GameZone.is_in_play(game_context.game_data.get_card_zone(pre_selections.ability_targets[0])):
-			print("Activated ability target left play during payment")
-			return false
 		effect_context["Targets"] = pre_selections.ability_targets.duplicate()
+		effect_context[InstructionSequence.EXPLICIT_TARGET_FILTER] = targeting_filter
+		effect_context[InstructionSequence.EXPLICIT_TARGET_POOL] = "Battlefield"
 	await executeAbilityEffect(source_card_data, activated_ability, game_context, effect_context)
 	if not session.is_open:
 		return false
@@ -178,6 +181,13 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Mat
 	else:
 		print("❌ Invalid ability type: ", typeof(ability))
 		return
+
+	if ability is TriggeredAbility:
+		var resolution_condition: String = ability.trigger_conditions.get(
+			TriggeredAbility.TriggerCondition.RESOLUTION_CONDITION, "")
+		if not resolution_condition.is_empty() \
+				and not evaluateCondition(resolution_condition, source_card_data, game_context):
+			return
 
 	if effect_type_str.is_empty():
 		print("❌ No effect_type specified for ability on card: ", source_card_data.cardName)
@@ -508,6 +518,8 @@ func evaluateCondition(condition: String, triggeringCard_data: CardData, game: M
 				_:
 					push_warning("Unsupported type for IsType condition: " + timing)
 					return false
+		"HasSubtype":
+			return target_card_data.hasSubtype(timing)
 		"AloneAtLocation":
 			# e.g. "Self.AloneAtLocation+Now" - timing is unused, kept for format consistency
 			if not game:
@@ -517,6 +529,11 @@ func evaluateCondition(condition: String, triggeringCard_data: CardData, game: M
 		"HasCountdown":
 			# e.g. "Self.HasCountdown+Active" - timing is unused, kept for format consistency
 			return target_card_data.countdown > 0
+		"InPlay":
+			if timing == "Now" and game:
+				return GameZone.is_in_play(game.game_data.get_card_zone(target_card_data))
+			push_warning("InPlay requires Now timing and a match context")
+			return false
 		_:
 			push_warning("Unsupported condition property: " + property)
 			return false

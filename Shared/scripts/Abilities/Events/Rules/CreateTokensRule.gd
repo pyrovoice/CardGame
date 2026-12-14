@@ -22,13 +22,17 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		var creator_location: int = event.source.last_battlefield_location if event.source else -1
 		destination = GameZone.camp_zone_for(maxi(0, creator_location), event.eventOwner == Owner.PLAYER)
 	var count: int = resolve_numeric(event.parameters.get("tokens_to_create", 1))
+	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
 	var created: Array[CardData] = []
 	for index in range(count):
-		var token: CardData = game_context.createCardData(template, destination, event.eventOwner == Owner.PLAYER)
+		var token: CardData = game_context.createCardData(template, destination,
+			event.eventOwner == Owner.PLAYER, compartment_source)
 		if not token:
 			application_succeeded = false
 			continue
 		token.isToken = true
+		if destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+			game_context.movement.publish_created_card(token)
 		if GameZone.is_in_play(destination):
 			game_context.presentation.reveal_card(token)
 		created.append(token)

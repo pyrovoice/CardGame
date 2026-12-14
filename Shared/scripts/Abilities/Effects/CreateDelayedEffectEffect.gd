@@ -15,6 +15,11 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 	
 	# Build effect parameters for the delayed effect
 	var effect_parameters: Dictionary = nested_parameters.duplicate()
+	if effect_parameters.get("Affected", "") == "Card.AllCreaturesAtSourceLocation" \
+			and source_card_data and source_card_data.last_battlefield_location >= 0:
+		# The spell will leave play immediately after resolution. Pin its location
+		# now so the delayed effect still refers to the place it was cast.
+		effect_parameters["LocationIndex"] = source_card_data.last_battlefield_location
 	
 	# Handle spell targets - if this spell targeted something, pass it to the delayed effect
 	if targets.size() > 0:

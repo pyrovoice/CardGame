@@ -23,6 +23,10 @@ func _run_turn(skip_first_turn: bool) -> void:
 		await trigger_phase("EndOfTurn")
 		if _game.is_gameplay_cancelled():
 			return
+		for location: CombatLocationData in _game.game_data.combatLocationDatas:
+			for source: CardData in location.lingering_effects.duplicate():
+				if source.lingering_trigger == "OpponentWinsCombat":
+					location.remove_lingering(source)
 		_game._refill_decks_at_end_of_turn()
 		await trigger_phase("BetweenTurns")
 		if _game.is_gameplay_cancelled():

@@ -67,7 +67,7 @@ func parse_card_data(card_text: String) -> CardData:
 				var value = parts[1].strip_edges()
 				
 				# Handle keys that can have multiple values (store as array)
-				if key in ["SVar", "T", "R", "AA", "A", "K", "E", "S"]:
+				if key in ["SVar", "T", "R", "AA", "A", "K", "E", "S", "CC", "DV", "Q"]:
 					if not properties.has(key):
 						properties[key] = []
 					properties[key].append(value)
@@ -101,6 +101,33 @@ func parse_card_data(card_text: String) -> CardData:
 	
 	if "Countdown" in properties:
 		card_data.countdown = int(properties["Countdown"])
+	for keyword: String in properties.get("K", []):
+		card_data.add_keyword(keyword.strip_edges())
+	for query_line: String in properties.get("Q", []):
+		var query_parts: Array = Array(query_line.split(" | "))
+		var query: Dictionary = _parse_effect_parameters_from_parts(query_parts)
+		if query.get("Zone", "") != "Graveyard.Controller" \
+				or query.get("Add", "") != "TrackedExile" \
+				or query.get("Scope", "") != "SameControllerAtLocationOrGeneral":
+			push_error("CardLoader: unsupported zone query modifier on " + card_data.cardName)
+			continue
+		card_data.zone_query_modifiers.append(query)
+	for display_line: String in properties.get("DV", []):
+		var display_parts: PackedStringArray = display_line.split("$", false, 1)
+		if display_parts.size() != 2:
+			push_warning("CardLoader: malformed display value on " + card_data.cardName)
+			continue
+		var display_name: String = display_parts[0].strip_edges()
+		var display_definition: PackedStringArray = display_parts[1].strip_edges().split(" | ")
+		if display_definition.is_empty():
+			continue
+		var display_parameter_parts: Array = []
+		for part: String in display_definition.slice(1):
+			display_parameter_parts.append(part)
+		var display_query: Dictionary = _parse_effect_parameters_from_parts(display_parameter_parts)
+		display_query["Query"] = display_definition[0].strip_edges()
+		display_query["Name"] = display_name
+		card_data.display_values.append(display_query)
 	
 	# Set CardText from collected content
 	if card_text_content.size() > 0:
@@ -142,9 +169,16 @@ func parse_card_data(card_text: String) -> CardData:
 	card_data.castingConditions = parse_casting_conditions(properties)
 	
 	# Parse spell effects (for spell cards)
-	if card_data.hasType(CardData.CardType.SPELL):
+	if card_data.hasType(CardData.CardType.SPELL) or card_data.hasType(CardData.CardType.LINGERING):
 		var svar_effects_for_spell = _build_svar_effects(properties)
 		card_data.spell_effects = parse_spell_effects(properties, card_data, svar_effects_for_spell)
+	card_data.location_choice = properties.get("LocationChoice", "")
+	card_data.general_timing = properties.get("GeneralTiming", "BeforeLieutenants")
+	if card_data.general_timing not in ["BeforeLieutenants", "AfterLieutenants"]:
+		push_error("CardLoader: invalid GeneralTiming '%s' on %s" % [card_data.general_timing, card_data.cardName])
+		return null
+	if card_data.hasType(CardData.CardType.LINGERING):
+		card_data.lingering_trigger = properties.get("LingeringTrigger", "")
 	
 	card_data.capture_original_stats()
 	return card_data
@@ -271,6 +305,12 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["Origin"] = part.substr(8)
 		elif part.begins_with("Destination$"):
 			parameters["Destination"] = part.substr(13)
+		elif part.begins_with("Zone$"):
+			parameters["Zone"] = part.substr(5).strip_edges()
+		elif part.begins_with("Add$"):
+			parameters["Add"] = part.substr(4).strip_edges()
+		elif part.begins_with("Scope$"):
+			parameters["Scope"] = part.substr(6).strip_edges()
 		elif part.begins_with("Choice$"):
 			parameters["Choice"] = part.substr(8)
 		elif part.begins_with("Cause$"):
@@ -306,6 +346,12 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			parameters["subAbility"] = part.substr(12)
 		elif part.begins_with("Affected$"):
 			parameters["Affected"] = part.substr(10)
+		elif part.begins_with("TrackExile$"):
+			var value: String = part.substr(12).strip_edges().to_lower()
+			if value in ["true", "false"]:
+				parameters["TrackExile"] = value == "true"
+			else:
+				push_error("CardLoader: invalid TrackExile value '" + value + "'")
 		elif part.begins_with("TargetCondition$"):
 			parameters["TargetCondition"] = part.substr(17)
 		elif part.begins_with("Alternative"):
@@ -498,6 +544,14 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 			trigger_conditions[TriggeredAbility.TriggerCondition.ORIGIN] = part.substr(8)
 		elif part.begins_with("Destination$"):
 			trigger_conditions[TriggeredAbility.TriggerCondition.DESTINATION] = part.substr(13)
+		elif part.begins_with("OriginLocation$"):
+			var origin_location: String = part.substr(16).strip_edges()
+			if origin_location != "Source":
+				push_error("CardLoader: unsupported OriginLocation '" + origin_location + "'")
+				return null
+			trigger_conditions[TriggeredAbility.TriggerCondition.ORIGIN_LOCATION] = origin_location
+		elif part.begins_with("ResolutionCondition$"):
+			trigger_conditions[TriggeredAbility.TriggerCondition.RESOLUTION_CONDITION] = part.substr(21).strip_edges()
 		elif part.begins_with("ValidCard$"):
 			trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = part.substr(11)
 		elif part.begins_with("ValidActivatingPlayer$"):
@@ -719,6 +773,8 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 			replacement_conditions["ValidCard"] = part.substr(11)
 		elif part.begins_with("DrawStage$"):
 			replacement_conditions["DrawStage"] = part.substr(10).strip_edges()
+		elif part.begins_with("RedirectTo$"):
+			replacement_conditions["RedirectTo"] = part.substr(11).strip_edges()
 		elif part.begins_with("ReplaceWith$"):
 			effect_name = part.substr(13)
 		elif part.begins_with("Description$"):
@@ -744,11 +800,18 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 		return null
 	
 	# Replacement abilities are keyed by the event they replace (e.g., CreateToken, Death)
-	var effect_type = EffectType.string_to_type(event_type)
+	var effect_type: EffectType.Type = EffectType.string_to_type(event_type)
 	
 	# Build conditions with event type
-	var conditions = replacement_conditions.duplicate()
+	var conditions: Dictionary = replacement_conditions.duplicate()
 	conditions["EventType"] = effect_type
+	if conditions.has("RedirectTo") and conditions["RedirectTo"] != "Compartment":
+		push_error("CardLoader: unsupported replacement destination " + str(conditions["RedirectTo"]))
+		return null
+	if conditions.get("RedirectTo", "") == "Compartment" \
+			and event_type not in ["MoveCard", "CreateCard", "CreateToken"]:
+		push_error("CardLoader: Compartment only supports MoveCard, CreateCard, and CreateToken")
+		return null
 	if event_type == "Draw" and conditions.get("DrawStage", "Card") not in ["Instruction", "Card"]:
 		push_error("CardLoader: DrawStage must be Instruction or Card")
 		return null
@@ -759,7 +822,13 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 	modifications["effect_name"] = original_effect_name
 	
 	# Explicit numeric modifiers change parameters; other SVars substitute events.
-	var replacement_effect_instance = _create_replacement_effect(card_data, event_type, conditions, modifications)
+	var replacement_effect_instance: ReplacementEffect
+	if conditions.get("RedirectTo", "") == "Compartment":
+		replacement_effect_instance = preload(
+			"res://Shared/scripts/Abilities/ReplacementEffects/CompartmentReplacementEffect.gd"
+		).new(card_data, conditions, modifications)
+	else:
+		replacement_effect_instance = _create_replacement_effect(card_data, event_type, conditions, modifications)
 	if not replacement_effect_instance:
 		push_error("Failed to create replacement effect for ", effect_name)
 		return null
@@ -1095,6 +1164,8 @@ func load_card_from_file(file_path: String, archetype: Archetype = Archetype.UNK
 	file.close()
 	
 	var card_data = parse_card_data(file_content)
+	if not card_data:
+		return null
 	
 	# Extract card name from file path to load corresponding art
 	if card_data and card_data.cardName:
@@ -1421,6 +1492,11 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.rarity = original.rarity
 	copy.durability = original.durability
 	copy.countdown = original.countdown
+	copy.lingering_trigger = original.lingering_trigger
+	copy.location_choice = original.location_choice
+	copy.general_timing = original.general_timing
+	copy.display_values = original.display_values.duplicate(true)
+	copy.zone_query_modifiers = original.zone_query_modifiers.duplicate(true)
 	copy._original_stats = original._original_stats.duplicate()
 	copy.capture_original_stats()
 	
@@ -1473,13 +1549,11 @@ func duplicateCardScript(original: CardData) -> CardData:
 	var temp_effects: Array[TemporaryEffect] = []
 	copy.temporary_effects = temp_effects
 	
-	# Add universal relic durability trigger to every card.
-	# It checks hasType(RELIC) before enqueuing, so non-Relic cards never pay the cost.
-	# If a card gains or loses the Relic type at runtime, this trigger handles it seamlessly.
+	# All cards can gain or lose the Artifact subtype while in play.
 	var relic_trigger = TriggeredAbility.new(copy, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.RELIC_DURABILITY_TICK)
 	relic_trigger.exhausts_on_use = false
 	relic_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.TRIGGER_ZONES] = GameZone.parse_trigger_zones("Battlefield")
-	relic_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = "Self.IsType+Relic"
+	relic_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = "Self.HasSubtype+Artifact"
 	copy.triggered_abilities.append(relic_trigger)
 	
 	# Add universal Countdown-tick trigger to every card.

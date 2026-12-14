@@ -347,6 +347,8 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 			return GameZone.e.DECK_PLAYER if explicit_player else GameZone.e.DECK_OPPONENT
 		"ExtraDeck":
 			return GameZone.e.EXTRA_DECK_PLAYER if explicit_player else GameZone.e.EXTRA_DECK_PLAYER
+		"Exile":
+			return GameZone.e.EXILE_PLAYER if explicit_player else GameZone.e.EXILE_OPPONENT
 		_:
 			push_warning("Effect.parse_destination: unknown destination '" + destination_str + "', defaulting to Battlefield")
 			return GameZone.e.LOCATION_1_PLAYER_CAMP if explicit_player else GameZone.e.LOCATION_1_OPPONENT_CAMP

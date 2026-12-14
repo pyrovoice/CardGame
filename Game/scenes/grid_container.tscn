@@ -4,3 +4,5 @@
 
 [node name="GridContainer3D" type="Node3D"]
 script = ExtResource("1_fsnri")
+
+[node name="CardViews" type="Node3D" parent="."]

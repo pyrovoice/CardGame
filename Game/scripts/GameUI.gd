@@ -3,7 +3,6 @@ class_name GameUI
 
 @onready var player_life_label: Label = $PlayerLife
 @onready var player_shield_label: Label = $PlayerShield  
-@onready var danger_level_label: Label = $DangerLevel
 @onready var turn_label: Label = $Turn
 @onready var player_point: Label = $PlayerPoint
 @onready var opponent_gold: Label = $TextureRect2/OpponentGold
@@ -24,9 +23,7 @@ func setup_game_data(data: GameData):
 	game_data.player_shield.value_changed.connect(_on_player_shield_changed)
 	game_data.player_points.value_changed.connect(_on_player_points_changed)
 	game_data.player_gold.value_changed.connect(_on_player_gold_changed)
-	game_data.danger_level.value_changed.connect(_on_danger_level_changed)
 	game_data.current_turn.value_changed.connect(_on_turn_changed)
-	game_data.commander_gold.value_changed.connect(_on_opponent_gold_changed)
 	for lieutenant in game_data.lieutenant_datas:
 		lieutenant.gold.value_changed.connect(_on_opponent_gold_changed)
 	# Initial UI update
@@ -39,7 +36,6 @@ func _update_all_ui():
 		_on_player_shield_changed(game_data.player_shield.value, game_data.player_shield.value)
 		_on_player_points_changed(game_data.player_points.value, game_data.player_points.value)
 		_on_player_gold_changed(game_data.player_gold.value, game_data.player_gold.value)
-		_on_danger_level_changed(game_data.danger_level.value, game_data.danger_level.value)
 		_on_turn_changed(game_data.current_turn.value, game_data.current_turn.value)
 		_on_opponent_gold_changed(0.0, 0.0)
 
@@ -65,17 +61,12 @@ func _on_player_gold_changed(new_value: float, old_value: float):
 		player_gold.text = str(int(new_value))
 	print("Player Gold: ", old_value, " -> ", new_value)
 func _on_opponent_gold_changed(_new_value: float, _old_value: float):
-	"""Display the combined gold across all Lieutenants and the Commander"""
+	"""Display the combined Lieutenant budgets"""
 	if opponent_gold and game_data:
-		var total = game_data.commander_gold.value
+		var total: float = 0.0
 		for lieutenant in game_data.lieutenant_datas:
 			total += lieutenant.gold.value
 		opponent_gold.text = str(int(total))
-		
-func _on_danger_level_changed(new_value: float, _old_value: float):
-	"""Update danger level display"""
-	if danger_level_label:
-		danger_level_label.text = "Danger: " + str(int(new_value))
 
 func _on_turn_changed(new_value: float, _old_value: float):
 	"""Update turn display"""

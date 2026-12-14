@@ -118,20 +118,17 @@ func canPayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.U
 	if not card_data or not current_game:
 		return false
 
-	# Check casting conditions first (must be met to even consider the card castable)
-	if not canMeetCastingConditions(card_data):
-		return false
-
 	if destination_zone != GameZone.e.UNKNOWN:
-		return _canPayCardForZone(card_data, destination_zone)
+		return canMeetCastingConditions(card_data, destination_zone) \
+			and _canPayCardForZone(card_data, destination_zone)
 
-	if _canPayCardForZone(card_data, GameZone.e.UNKNOWN):
+	if canMeetCastingConditions(card_data, GameZone.e.UNKNOWN) \
+			and _canPayCardForZone(card_data, GameZone.e.UNKNOWN):
 		return true
 
-	if hasCastDiscount(card_data):
-		for zone in _combatZonesFor(card_data):
-			if _canPayCardForZone(card_data, zone):
-				return true
+	for zone: GameZone.e in _combatZonesFor(card_data):
+		if canMeetCastingConditions(card_data, zone) and _canPayCardForZone(card_data, zone):
+			return true
 
 	return false
 
@@ -139,9 +136,14 @@ func canPayCardAtBaseCost(card_data: CardData) -> bool:
 	"""Castable ignoring any location-based discount (i.e. at its printed cost, wherever it ends up)"""
 	if not card_data or not current_game:
 		return false
-	if not canMeetCastingConditions(card_data):
+	if not _canPayCardForZone(card_data, GameZone.e.UNKNOWN):
 		return false
-	return _canPayCardForZone(card_data, GameZone.e.UNKNOWN)
+	if canMeetCastingConditions(card_data, GameZone.e.UNKNOWN):
+		return true
+	for zone: GameZone.e in _combatZonesFor(card_data):
+		if canMeetCastingConditions(card_data, zone):
+			return true
+	return false
 
 func _canPayCardForZone(card_data: CardData, zone: GameZone.e) -> bool:
 	"""Castability check for one specific destination zone (UNKNOWN = no location bonus considered)"""
@@ -598,7 +600,7 @@ func hasReplaceOption(card_data: CardData) -> bool:
 
 	return false
 
-func canMeetCastingConditions(card_data: CardData) -> bool:
+func canMeetCastingConditions(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN) -> bool:
 	"""Check if all casting conditions for the card are met
 
 	Casting conditions are filter strings (e.g., "YouCtrl+Grown-up") that must be satisfied
@@ -612,11 +614,55 @@ func canMeetCastingConditions(card_data: CardData) -> bool:
 
 	# Check each condition - ALL must be met
 	for condition in card_data.getCastingConditions():
+		if condition.begins_with("InPlayCount"):
+			if not _meets_in_play_count_condition(condition, card_data):
+				return false
+			continue
+		if condition.begins_with("LocationDanger>=") or condition.begins_with("LocationCount>="):
+			if not _meets_location_casting_condition(condition, card_data, destination_zone):
+				return false
+			continue
 		var matching_cards = current_game._matches_card_filter(condition)
 		if matching_cards.is_empty():
 			return false  # Condition not met
 
 	return true  # All conditions met
+
+func _meets_in_play_count_condition(condition: String, card_data: CardData) -> bool:
+	const PREFIX: String = "InPlayCount<="
+	if not condition.begins_with(PREFIX):
+		push_warning("Invalid in-play count casting condition: " + condition)
+		return false
+	var parts: PackedStringArray = condition.substr(PREFIX.length()).split(":", true, 1)
+	if parts.size() != 2 or not parts[0].is_valid_int() or int(parts[0]) < 0 or not CardFilter.is_valid(parts[1]):
+		push_warning("Invalid in-play count casting condition: " + condition)
+		return false
+	var pool: Array[CardData] = current_game.game_data.get_cards_in_play()
+	pool.erase(card_data)
+	return CardFilter.select(parts[1], pool, card_data).size() <= int(parts[0])
+
+func _meets_location_casting_condition(condition: String, card_data: CardData, destination_zone: GameZone.e) -> bool:
+	var location_index: int = GameZone.location_index_of(destination_zone)
+	if location_index < 0:
+		location_index = card_data.last_battlefield_location
+	if location_index < 0 or location_index >= current_game.game_data.combatLocationDatas.size():
+		return false
+	var location: CombatLocationData = current_game.game_data.get_combat_location(location_index)
+	var danger_prefix: String = "LocationDanger>="
+	if condition.begins_with(danger_prefix):
+		var threshold_text: String = condition.substr(danger_prefix.length())
+		if not threshold_text.is_valid_int():
+			push_warning("Invalid location casting condition: " + condition)
+			return false
+		return location.get_total_danger() >= int(threshold_text)
+	var count_parts: PackedStringArray = condition.trim_prefix("LocationCount>=").split(":", false, 1)
+	if count_parts.size() != 2 or not count_parts[0].is_valid_int() or count_parts[1].is_empty():
+		push_warning("Invalid location casting condition: " + condition)
+		return false
+	var cards: Array[CardData] = []
+	for zone: GameZone.e in GameZone.zones_at_location(location_index):
+		cards.append_array(current_game.game_data.get_cards_in_zone(zone))
+	return CardFilter.select(count_parts[1], cards, card_data).size() >= int(count_parts[0])
 
 func calculateReplaceCost(card_data: CardData, replacement_target_data: CardData) -> int:
 	"""Calculate the final cost when using Replace with the given target (Replace reduction only,

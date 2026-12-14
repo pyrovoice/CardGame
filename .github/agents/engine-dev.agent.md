@@ -18,6 +18,7 @@ Your job is to implement, refactor, and maintain core game engine code in:
 - **Node vs RefCounted**: Keep memory management clear. Do not mix `RefCounted` patterns with `Node` hierarchies inappropriately. Clean up nodes via `queue_free()`.
 - **Card DSL Compatibility**: When modifying effect execution or parsing logic, ensure backward compatibility with existing card files in `Cards/`. Update `.github/instructions/card-dsl.instructions.md` in the same change whenever you add/remove a supported `EffectType`, `Mode$`, keyword, condition, or cost syntax.
 - **Current Checkout**: Inspect the current branch and touched files before editing. After rebases or pulls, treat current code as authoritative and verify any relevant prior-session feature exists before depending on it.
+- **Opponent Design**: For opponent danger, General responses, capture incentives, or Necromancer Graveyard work, use the repository `opponent-design` skill. Its design is planned, not current behavior; resolve open rules before implementation.
 - **Test Validation**: Running the test suite is always permitted; validate relevant changes without asking for additional permission.
 
 ## Work Process

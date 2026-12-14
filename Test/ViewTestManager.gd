@@ -37,6 +37,356 @@ func runTests():
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
 
+func test_necromancers_hand_is_visible_at_its_strongest_location_only() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Necromancer's Hand.txt"))
+	runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
+	var creature := CardData.new()
+	creature.cardName = "Strongest view creature"
+	creature.addType(CardData.CardType.CREATURE)
+	creature._power = 100
+	creature._toughness = 100
+	runtime.createCardData(creature, GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	for lieutenant: LieutenantData in runtime.data.lieutenant_datas:
+		lieutenant.gold.setValue(0)
+	await runtime.opponent_ai.execute_main_phase()
+	var locations: Array[int] = []
+	var lingering: CardData
+	for index: int in range(runtime.data.combatLocationDatas.size()):
+		for card: CardData in runtime.data.get_combat_location(index).lingering_effects:
+			if card.cardName == "Necromancer's Hand":
+				locations.append(index)
+				lingering = card
+	if not assert_test_equal(locations, [1], "The real General phase must place exactly one Hand at the strongest location"):
+		return false
+	if not assert_test_not_null(lingering, "The Lingering card must be attached to a location"):
+		return false
+	var registered_in_zone: bool = false
+	for zone_value: int in GameZone.e.values():
+		if lingering in runtime.data.get_cards_in_zone(zone_value as GameZone.e):
+			registered_in_zone = true
+			break
+	if not assert_test_true(lingering.current_zone == GameZone.e.UNKNOWN
+			and not registered_in_zone and lingering not in runtime.data.get_cards_in_play()
+			and lingering not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
+			and lingering not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT),
+			"Lingering must not occupy a battlefield, graveyard, or any counted card zone"):
+		return false
+	await test_runner.get_tree().process_frame
+	var combat_view: CombatZone = game.game_view.combat_zones[locations[0]]
+	return assert_test_true(combat_view.lingering_label.visible
+		and combat_view.lingering_label.text == "Necromancer's Hand"
+		and game.game_view.combat_zones[0].lingering_label.text == ""
+		and game.game_view.combat_zones[2].lingering_label.text == "",
+		"Only the strongest location's visible Lingering label must show Necromancer's Hand")
+
+func test_wrath_of_above_label_survives_combat_and_clears_at_end_of_turn() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Wrath of Above.txt"))
+	runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
+	runtime.data.get_combat_location(0).base_danger.value = 5
+	for lieutenant: LieutenantData in runtime.data.lieutenant_datas:
+		lieutenant.gold.setValue(1)
+	var creature_template := CardData.new()
+	creature_template.cardName = "Wrath view creature"
+	creature_template.addType(CardData.CardType.CREATURE)
+	creature_template._power = 1
+	creature_template._toughness = 1
+	for index: int in range(4):
+		runtime.createCardData(creature_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.createCardData(creature_template, GameZone.e.COMBAT_PLAYER_1, true)
+	await runtime.opponent_ai._execute_general_responses()
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	if not assert_test_equal(location.lingering_effects.size(), 1, "The real General phase must place Wrath"):
+		return false
+	await test_runner.get_tree().process_frame
+	var combat_view: CombatZone = game.game_view.combat_zones[0]
+	var neighbor_view: CombatZone = game.game_view.combat_zones[1]
+	if not assert_test_true(combat_view.lingering_label.visible
+			and combat_view.lingering_label.text == "Wrath of Above"
+			and neighbor_view.lingering_label.text == "",
+			"Wrath's label must be visible only at its selected location"):
+		return false
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(location.isCombatResolved.value and location.lingering_effects.size() == 1
+			and combat_view.lingering_label.visible and combat_view.lingering_label.text == "Wrath of Above",
+			"Noncapturing combat must leave Wrath visibly attached"):
+		return false
+	await runtime.turns.trigger_phase("EndOfTurn")
+	await test_runner.get_tree().process_frame
+	return assert_test_true(location.lingering_effects.is_empty() and combat_view.lingering_label.text == "",
+		"The label must clear when Wrath resolves at end of turn")
+
+func test_graveyard_tracked_exiles_stay_out_of_graveyard_views() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var graveyard_template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+	var player_source: CardData = runtime.createCardData(graveyard_template,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var opponent_source: CardData = runtime.createCardData(graveyard_template,
+		GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var player_tracked: CardData = await _create_view_graveyard_card(runtime, player_source,
+		GameZone.e.GRAVEYARD_PLAYER)
+	var opponent_tracked: CardData = await _create_view_graveyard_card(runtime, opponent_source,
+		GameZone.e.GRAVEYARD_OPPONENT)
+	if not assert_test_true(player_tracked != null and opponent_tracked != null,
+			"Both controller-discard creations must produce cards"):
+		return false
+	await runtime.resolve_queue()
+	var player_ordinary: CardData = _graveyard_view_creature("Ordinary player discard card",
+		GameZone.e.GRAVEYARD_PLAYER, true)
+	var opponent_ordinary: CardData = _graveyard_view_creature("Ordinary opponent discard card",
+		GameZone.e.GRAVEYARD_OPPONENT, false)
+	if not assert_test_equal([
+			player_tracked.current_zone, opponent_tracked.current_zone,
+			runtime.data.resolve_display_value(player_source, {"Query": "TrackedExileCount"}),
+			runtime.data.resolve_display_value(opponent_source, {"Query": "TrackedExileCount"}),
+		], [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT, "1", "1"],
+			"Each Graveyard must move its creation into controller exile and display one tracked exile"):
+		return false
+	if not assert_test_true(player_tracked in runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER)
+			and opponent_tracked in runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT)
+			and player_tracked not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
+			and opponent_tracked not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT),
+			"Tracked cards must physically occupy exile, not the ordinary graveyard zones"):
+		return false
+	await test_runner.get_tree().process_frame
+	var player_source_view: Card = game.game_view.get_card_view(player_source)
+	var opponent_source_view: Card = game.game_view.get_card_view(opponent_source)
+	if not assert_test_true(is_instance_valid(player_source_view) and player_source_view.is_small
+			and is_instance_valid(opponent_source_view) and opponent_source_view.is_small,
+			"Both Graveyard permanents must remain in their normal battlefield views"):
+		return false
+	game.game_view.show_container_visualizer(game.game_view.get_graveyard(true))
+	await test_runner.get_tree().process_frame
+	var player_viewer_cards: Array[CardData] = []
+	for child: Node in game.game_view.container_visualizer.h_box_container.get_children():
+		if child is Card2D and not child.is_queued_for_deletion():
+			player_viewer_cards.append((child as Card2D).cardData)
+	game.game_view.hide_container_visualizer()
+	if not assert_test_equal(player_viewer_cards, [player_ordinary],
+			"The player graveyard viewer must show natural discard only, not a tracked exile"):
+		return false
+	game.game_view.show_container_visualizer(game.game_view.get_graveyard(false))
+	await test_runner.get_tree().process_frame
+	var opponent_viewer_cards: Array[CardData] = []
+	for child: Node in game.game_view.container_visualizer.h_box_container.get_children():
+		if child is Card2D and not child.is_queued_for_deletion():
+			opponent_viewer_cards.append((child as Card2D).cardData)
+	game.game_view.hide_container_visualizer()
+	return assert_test_equal(opponent_viewer_cards, [opponent_ordinary],
+		"The opponent graveyard viewer must also show only natural discard")
+
+func test_graveyard_display_count_refreshes_on_events_in_small_card_and_popup() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var graveyard_template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+	var source: CardData = runtime.createCardData(graveyard_template,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	source.is_facedown = false
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	var source_view: Card = game.game_view.get_card_view(source)
+	if not assert_test_not_null(source_view, "The Graveyard must have a small battlefield card view"):
+		return false
+	var small_card: Card2D = source_view.card_2d
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(source_view)
+	var popup_card: Card2D = popup.card_in_popup
+	await test_runner.get_tree().process_frame
+	if not assert_test_false(_card2d_declares_process_polling(small_card),
+			"Display-value cards must not use a per-frame _process polling callback"):
+		return false
+	if not assert_test_not_null(popup_card, "Opening the popup must create a popup Card2D"):
+		return false
+	if not _assert_display_state(small_card, popup_card, "GY 0", "GY 0", false, false,
+			"initial zero tracked-exile count"):
+		return false
+
+	var tracked: CardData = await _create_view_graveyard_card(runtime, source,
+		GameZone.e.GRAVEYARD_PLAYER)
+	if not assert_test_not_null(tracked, "A new controller-discard card must be created"):
+		return false
+	await runtime.resolve_queue()
+	if not assert_test_equal(_tracked_exile_display(runtime, source), "1",
+			"The triggered movement must add one tracked exile"):
+		return false
+	if not _assert_display_state(small_card, popup_card, "GY 0", "GY 0", true, true,
+			"tracked add before deferred refresh"):
+		return false
+	await test_runner.get_tree().process_frame
+	if not _assert_display_state(small_card, popup_card, "GY 1", "GY 1", false, false,
+			"tracked add after deferred refresh"):
+		return false
+	if not assert_test_equal(tracked.current_zone, GameZone.e.EXILE_PLAYER,
+			"The display counter must represent a card physically in exile"):
+		return false
+
+	var recycled: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.RECYCLE, {
+			"Num": 1, "eventOwner": Effect.GameEventScript.Owner.PLAYER,
+		}, source, runtime)
+	if not assert_test_true(recycled.success and recycled.affected_cards == [tracked]
+			and tracked.current_zone == GameZone.e.EXILE_PLAYER
+			and _tracked_exile_display(runtime, source) == "0",
+			"Recycling a tracked exile must untrack it without moving it from exile"):
+		return false
+	if not _assert_display_state(small_card, popup_card, "GY 1", "GY 1", true, true,
+			"tracked removal before deferred refresh"):
+		return false
+	await test_runner.get_tree().process_frame
+	if not _assert_display_state(small_card, popup_card, "GY 0", "GY 0", false, false,
+			"tracked removal after deferred refresh"):
+		return false
+
+	popup.hide_popup()
+	await test_runner.get_tree().process_frame
+	source.is_facedown = true
+	popup.show_card_popup(source_view)
+	var hidden_popup_card: Card2D = popup.card_in_popup
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	var badge_leaks: bool = is_instance_valid(hidden_popup_card) \
+		and is_instance_valid(hidden_popup_card._display_value_panel) \
+		and hidden_popup_card._display_value_panel.is_visible_in_tree()
+	popup.hide_popup()
+	source.is_facedown = false
+	return assert_test_false(badge_leaks,
+		"Hiding a face-down popup's Background must also hide its display-value badge")
+
+func test_graveyard_selection_offers_ordinary_and_tracked_exile_cards() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var graveyard_template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+	var source: CardData = runtime.createCardData(graveyard_template,
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var ordinary: CardData = _graveyard_view_creature("Ordinary selectable discard",
+		GameZone.e.GRAVEYARD_OPPONENT, false)
+	var tracked: CardData = await _create_view_graveyard_card(runtime, source,
+		GameZone.e.GRAVEYARD_OPPONENT)
+	var unrelated_exile: CardData = _graveyard_view_creature("Untracked exile",
+		GameZone.e.EXILE_OPPONENT, false)
+	if not assert_test_not_null(tracked, "The controller-discard card must be created"):
+		return false
+	await runtime.resolve_queue()
+	var logical_pool: Array[CardData] = runtime.data.get_cards_for_effect(
+		GameZone.e.GRAVEYARD_OPPONENT, source)
+	if not assert_test_true(ordinary in logical_pool and tracked in logical_pool
+			and unrelated_exile not in logical_pool
+			and tracked.current_zone == GameZone.e.EXILE_OPPONENT,
+			"Same-location effects must see natural discard and tracked exile, but not unrelated exile"):
+		return false
+	await test_runner.get_tree().process_frame
+
+	var results: Array = []
+	_run_managed_selection(results, SelectionRequest.new().with_pool(logical_pool).with_count(1))
+	if not await waitForSelectionStart(30):
+		return false
+	await test_runner.get_tree().process_frame
+	var visualizer: CardContainerVizualizer = game.selection_manager.container_visualizer
+	if not assert_test_true(game.selection_manager.using_visualizer and visualizer.visible,
+			"A logical graveyard pool containing a tracked exile must open the selection visualizer"):
+		game.cancelSelection()
+		return false
+	var shown: Dictionary = {}
+	for child: Node in visualizer.h_box_container.get_children():
+		if child is Card2D and not child.is_queued_for_deletion():
+			shown[(child as Card2D).cardData] = child
+	if not assert_test_true(shown.has(ordinary) and shown.has(tracked)
+			and not shown.has(unrelated_exile),
+			"The selection visualizer must display only natural discard and eligible tracked exile"):
+		game.cancelSelection()
+		return false
+	if not assert_test_true((shown[ordinary] as Card2D).is_selectable
+			and (shown[tracked] as Card2D).is_selectable,
+			"Both logical graveyard candidates must be selectable"):
+		game.cancelSelection()
+		return false
+	(shown[tracked] as Card2D).card_clicked.emit(shown[tracked])
+	for _frame: int in range(3):
+		if not results.is_empty():
+			break
+		await test_runner.get_tree().process_frame
+	if not assert_test_equal(results, [[tracked]],
+			"Selecting the tracked exile must return that exact CardData"):
+		return false
+	await test_runner.get_tree().process_frame
+
+	var transitions: Array[Array] = []
+	var callback: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == tracked:
+			transitions.append([origin, destination])
+	runtime.card_changed_zones.connect(callback)
+	var moved: bool = await runtime.execute_move_card(tracked, GameZone.e.DECK_OPPONENT,
+		GameZone.e.EXILE_OPPONENT, -1, "Move", source)
+	runtime.card_changed_zones.disconnect(callback)
+	if not assert_test_true(moved and tracked.current_zone == GameZone.e.DECK_OPPONENT
+			and transitions == [[GameZone.e.EXILE_OPPONENT, GameZone.e.DECK_OPPONENT]],
+			"Moving a selected logical-graveyard card must use its physical exile origin"):
+		return false
+
+	game.game_view.show_container_visualizer(game.game_view.get_graveyard(false))
+	await test_runner.get_tree().process_frame
+	var viewer_cards: Array[CardData] = []
+	for child: Node in game.game_view.container_visualizer.h_box_container.get_children():
+		if child is Card2D and not child.is_queued_for_deletion():
+			viewer_cards.append((child as Card2D).cardData)
+	game.game_view.hide_container_visualizer()
+	return assert_test_equal(viewer_cards, [ordinary],
+		"Moving the tracked exile must leave natural discard as the only graveyard-view card")
+
+func _assert_display_state(small_card: Card2D, popup_card: Card2D, small_text: String, popup_text: String,
+		small_pending: bool, popup_pending: bool, phase: String) -> bool:
+	if not assert_test_equal(small_card._display_value_label.text, small_text,
+			"Small card label text (%s)" % phase):
+		return false
+	if not assert_test_equal(popup_card._display_value_label.text, popup_text,
+			"Popup label text (%s)" % phase):
+		return false
+	if not assert_test_equal(small_card._display_update_pending, small_pending,
+			"Small card pending refresh flag (%s)" % phase):
+		return false
+	return assert_test_equal(popup_card._display_update_pending, popup_pending,
+		"Popup pending refresh flag (%s)" % phase)
+
+func _card2d_declares_process_polling(card: Card2D) -> bool:
+	if not card or not card.get_script():
+		return false
+	for method: Dictionary in card.get_script().get_script_method_list():
+		if method.get("name", "") == "_process":
+			return true
+	return false
+
+func _graveyard_view_creature(card_name: String, zone: GameZone.e, player_side: bool) -> CardData:
+	var template: CardData = CardData.new()
+	template.cardName = card_name
+	template.addType(CardData.CardType.CREATURE)
+	template._power = 2
+	template._toughness = 2
+	return game.runtime.createCardData(template, zone, player_side)
+
+func _create_view_graveyard_card(runtime: MatchRuntime, source: CardData,
+		destination: GameZone.e) -> CardData:
+	var template := CardData.new()
+	template.cardName = "Created view Graveyard card"
+	template.addType(CardData.CardType.CREATURE)
+	var event_owner: Effect.GameEventScript.Owner = Effect.GameEventScript.Owner.PLAYER \
+		if source.playerControlled else Effect.GameEventScript.Owner.OPPONENT
+	var event := Effect.GameEventScript.new(EffectType.Type.CREATE_CARD, {
+		"CardPool": [template], "NumCard": 1, "DestinationZone": destination,
+		"eventOwner": event_owner,
+	}, source)
+	await runtime.event_resolver.resolve(event, runtime)
+	if event.result.affected_cards.is_empty():
+		return null
+	return event.result.affected_cards[0]
+
+func _tracked_exile_display(runtime: MatchRuntime, source: CardData) -> String:
+	return runtime.data.resolve_display_value(source, {"Query": "TrackedExileCount"})
+
 func _wait_for_hand_groups() -> void:
 	# CardHand connects its card signals and refreshes groups deferred.
 	for index: int in range(3):
@@ -265,7 +615,8 @@ func test_precombat_preview_scroll_extent_clip_and_wheel() -> bool:
 		return false
 	for data: CardData in preview_data:
 		if not assert_test_true(data.current_zone == GameZone.camp_zone_for(0, false)
-				and view.get_card_view(data).get_parent() == zone.opponent_camp,
+				and view.get_card_view(data).get_parent() == zone.opponent_camp.card_views
+				and GridContainer3D.grid_for_card(view.get_card_view(data)) == zone.opponent_camp,
 				"Preview scrolling must retain camp models and parents"):
 			return false
 	view.set_process(false)
@@ -498,7 +849,7 @@ func _assert_progressive_overflow_sample(view: GameView, card: Card, columns: fl
 						grid.to_global(Vector3(edge + direction * peek_width * 1.1, 0.1, 0.0))),
 						"%s must still reject picking beyond the extended mask" % stage):
 					return false
-	var card_grid: GridContainer3D = card.get_parent() as GridContainer3D
+	var card_grid: GridContainer3D = GridContainer3D.grid_for_card(card)
 	var card_bounds: Vector2 = card_grid.get_overflow_bounds()
 	# Put the card across the moving edge so both visible and clipped portions
 	# are tested at the same sample, independent of formation animations.
@@ -1720,7 +2071,8 @@ func test_ai_formation_preview_reconciles_membership_order_and_width_without_eve
 		return false
 	if not assert_test_true(changes.is_empty() and first.current_zone == GameZone.e.LOCATION_2_OPPONENT_CAMP, "Previewing must not move models or emit movement events"):
 		return false
-	if not assert_test_equal(game.game_view.get_card_view(first).get_parent(), game.game_view.combat_zones[1].opponent_camp, "Preview must retain the Camp view parent and model semantics"):
+	if not assert_test_true(GridContainer3D.grid_for_card(game.game_view.get_card_view(first)) == game.game_view.combat_zones[1].opponent_camp,
+			"Preview must retain the Camp view parent and model semantics"):
 		return false
 	# Deliberately mutate model configuration without gameplay or dirty signals.
 	game.game_data.get_cards_in_zone(GameZone.e.LOCATION_2_OPPONENT_CAMP).reverse()
@@ -1808,7 +2160,8 @@ func test_ai_formation_preview_after_ai_turn_and_cross_location_movement() -> bo
 	await _wait_for_formation_preview()
 	if not assert_test_true(_preview_matches_frontline(camped, 2, 0), "Movement effects must recompute the destination location's preview"):
 		return false
-	if not assert_test_equal(game.game_view.get_card_view(frontline).get_parent(), game.game_view.combat_zones[1].opponent_side, "Preview reconciliation must not reparent actual frontline creatures"):
+	if not assert_test_true(GridContainer3D.grid_for_card(game.game_view.get_card_view(frontline)) == game.game_view.combat_zones[1].opponent_side,
+			"Preview reconciliation must not reparent actual frontline creatures"):
 		return false
 	return assert_test_equal(game.game_view.get_card_view(player).position, player_position, "AI previews must leave player Camp layouts unchanged")
 
@@ -1817,6 +2170,33 @@ func _wait_for_combat_slot_indicators() -> void:
 		if not game.prompts.combat_slot_indicators.is_empty():
 			break
 		await game.get_tree().process_frame
+
+func test_movement_retreat_updates_view_without_gameplay_zone_event() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var view: Card = game.game_view.get_card_view(card)
+	var changes: Array = []
+	var observer: Callable = func(moved: CardData, from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+		if moved == card:
+			changes.append([from_zone, to_zone])
+	game.card_changed_zones.connect(observer)
+	await game.execute_move_card(card, GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[0].ally_side.card_views,
+			"Deployment must update the visible combat container"):
+		game.card_changed_zones.disconnect(observer)
+		return false
+	await game.execute_move_card(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[0].ally_camp.card_views,
+			"Retreat must update the visible camp container even without a gameplay event"):
+		game.card_changed_zones.disconnect(observer)
+		return false
+	await game.execute_move_card(card, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	game.card_changed_zones.disconnect(observer)
+	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[1].ally_camp.card_views,
+			"Cross-location movement must update the destination view"):
+		return false
+	return assert_test_equal(changes, [[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_1],
+		[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_2_PLAYER_CAMP]],
+		"Deployment and cross-location movement publish, while same-location retreat only updates the view")
 
 func test_player_advance_selects_clickable_gap_in_started_combat() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
@@ -1949,7 +2329,9 @@ func test_slot_selection_restores_graveyard_view_and_repositions_frontline() -> 
 	var view: Card = game.game_view.get_card_view(removed)
 	if not assert_test_true(results == [true] and is_instance_valid(view), "Returning from a container must recreate the view and settle movement"):
 		return false
-	if not assert_test_equal(view.get_parent(), game.game_view.combat_zones[0].ally_side, "Recreated view must use the chosen frontline grid"):
+	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[0].ally_side.card_views
+			and GridContainer3D.grid_for_card(view) == game.game_view.combat_zones[0].ally_side,
+			"Recreated view must use the chosen frontline grid's CardViews container"):
 		return false
 	results.clear()
 	_move_card_for_batch_test(removed, GameZone.e.COMBAT_PLAYER_1, results)
@@ -1991,7 +2373,9 @@ func test_started_combat_death_preserves_visual_slots_until_resolution() -> bool
 	if not assert_test_true(last_view.card_representation.position.is_zero_approx() and opponent_last_view.card_representation.position.is_zero_approx(), "Survivor representations must remain at their original anchors"):
 		return false
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
-	if not assert_test_equal(last_view.get_parent(), game.game_view.combat_zones[1].ally_camp, "Resolution must still return survivors to Camp"):
+	if not assert_test_true(last_view.get_parent() == game.game_view.combat_zones[1].ally_camp.card_views
+			and GridContainer3D.grid_for_card(last_view) == game.game_view.combat_zones[1].ally_camp,
+			"Resolution must still return survivors to Camp"):
 		return false
 	await game.execute_move_card(last, GameZone.e.COMBAT_PLAYER_2)
 	await game.get_tree().create_timer(0.1).timeout
@@ -2035,7 +2419,9 @@ func test_elder_token_view_appears_at_cast_battlefield() -> bool:
 	var child_view: Card = game.game_view.get_card_view(children[0])
 	if not assert_test_not_null(child_view, "Token creation must create a visible card"):
 		return false
-	return assert_test_equal(child_view.get_parent(), game.game_view.combat_zones[1].ally_camp, "The token view must appear in the middle camp, not merely have the correct model zone")
+	return assert_test_true(child_view.get_parent() == game.game_view.combat_zones[1].ally_camp.card_views
+			and GridContainer3D.grid_for_card(child_view) == game.game_view.combat_zones[1].ally_camp,
+			"The token view must appear in the middle camp CardViews container, not merely have the correct model zone")
 
 func _run_combat_movement_batch(starting: bool, results: Array[bool]) -> void:
 	if starting:
@@ -2513,7 +2899,11 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 		return false
 	original.player_life.value = 4
 	original.opponent_life.value = 7
+	original.base_danger.value = 2
+	original.accumulated_danger.value = 3
 	original.isCombatResolved.value = true
+	if not assert_test_equal(view.location_danger_label.text, "Danger: 5", "Danger display follows the bound location's base and accumulated danger"):
+		return false
 	if not assert_test_equal(view.location_fill_player.control.current_value, 4.0, "Bound player capture bar must follow runtime state"):
 		return false
 	if not assert_test_equal([view.location_fill_opponent.control.current_value, view.location_fill_opponent.control.max_value], [7.0, 10.0], "Bound opponent life bar must follow runtime state"):
@@ -2527,10 +2917,14 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 		return false
 	var replacement := CombatLocationData.new()
 	replacement.player_life.value = 2
+	replacement.base_danger.value = 1
 	view.bind_location(replacement)
 	view.bind_location(replacement)
 	original.player_life.value = 9
+	original.base_danger.value = 8
 	original.isCombatResolved.value = true
+	if not assert_test_equal(view.location_danger_label.text, "Danger: 1", "Rebinding disconnects the previous location's danger"):
+		return false
 	if not assert_test_equal(view.location_fill_player.control.current_value, 2.0, "Rebinding must initialize the new model and disconnect the old capture bar"):
 		return false
 	if not assert_test_equal(view.resolve_fight_button.resolve_fight.text, "Fight", "Rebinding must initialize unresolved button state"):
@@ -2544,7 +2938,7 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 	await test_runner.cleanup_game()
 	await test_runner.get_tree().process_frame
 	for location: CombatLocationData in runtime.data.combatLocationDatas:
-		for observable: Variant in [location.player_life, location.opponent_life, location.isCombatResolved]:
+		for observable: Variant in [location.player_life, location.opponent_life, location.isCombatResolved, location.base_danger, location.accumulated_danger]:
 			if not assert_test_true(observable.value_changed.get_connections().is_empty(), "Retained runtime location must release all scene subscriptions on exit"):
 				return false
 	return true
@@ -2584,16 +2978,51 @@ func test_combat_controller_position_exchange_updates_model_and_view() -> bool:
 	var last: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var opponent: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
 	var camped: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_side
+	var indicator: DropTargetIndicator = grid.get_node("DropTargetIndicator") as DropTargetIndicator
 	if not assert_test_true(game.exchange_card_positions_in_combat(first, last), "Game facade must delegate same-zone exchanges to the combat owner"):
-		return false
-	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1), [last, middle, first], "Exchange must swap model order without moving the middle card"):
 		return false
 	var first_view: Card = game.game_view.get_card_view(first)
 	var middle_view: Card = game.game_view.get_card_view(middle)
 	var last_view: Card = game.game_view.get_card_view(last)
-	var parent: Node = first_view.get_parent()
-	if not assert_test_equal(parent.get_children(), [last_view, middle_view, first_view], "View order must match the combat model"):
+	var expected_order: Array[Card] = [last_view, middle_view, first_view]
+	if not assert_test_true(indicator != null and indicator.get_parent() == grid,
+			"The row's drop indicator must remain a non-card sibling of CardViews"):
 		return false
+	var sibling := Node3D.new()
+	sibling.name = "TestNonCardGridSibling"
+	grid.add_child(sibling)
+	for card_view: Card in [first_view, middle_view, last_view]:
+		if not assert_test_true(card_view.get_parent() == grid.card_views and GridContainer3D.grid_for_card(card_view) == grid,
+				"Every combat card view must be owned by the grid's dedicated CardViews child"):
+			return false
+	if not assert_test_equal(grid.card_views.get_children(), expected_order,
+			"CardViews must contain only cards, in model order after the first/last exchange"):
+		return false
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1), [last, middle, first],
+			"Exchange must swap model order without moving the middle card"):
+		return false
+	if not assert_test_true(game.combat.exchange_positions(middle, first), "Combat owner must exchange the second and third cards"):
+		return false
+	expected_order = [last_view, first_view, middle_view]
+	if not assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1) == [last, first, middle]
+			and grid.card_views.get_children() == expected_order,
+			"Swapping the second and third cards must update model and CardViews order consistently"):
+		return false
+	if not assert_test_true(game.combat.exchange_positions(first, middle), "Combat owner must accept the same second/third swap in reversed argument order"):
+		return false
+	expected_order = [last_view, middle_view, first_view]
+	if not assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1) == [last, middle, first]
+			and grid.card_views.get_children() == expected_order,
+			"Reversing swap arguments must preserve correct second/third view ordering"):
+		return false
+	if not assert_test_true(grid.get_node_or_null("TestNonCardGridSibling") == sibling
+			and sibling.get_parent() == grid and grid.card_views.get_child_count() == 3
+			and grid.card_views.get_children() == expected_order
+			and grid.get_card_positions().size() == 3,
+			"Non-card grid siblings must not change card count, layout count, or CardViews ordering"):
+		return false
+	sibling.free()
 	if not assert_test_equal(game.combat.get_creatures_in_front(last), [opponent], "Front targeting must immediately use the exchanged order"):
 		return false
 	if not assert_test_false(game.combat.exchange_positions(last, opponent), "Combat owner must reject exchanges across opposing sides"):
@@ -2841,7 +3270,9 @@ func test_managed_cast_cleanup_does_not_restore_forcibly_moved_card() -> bool:
 	var completed: Array = []
 	_play_card_for_view_test(source, GameZone.e.LOCATION_1_PLAYER_CAMP, completed)
 	await game.execute_move_card(source, GameZone.e.LOCATION_2_PLAYER_CAMP)
-	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.combat_zones[1].ally_camp, "Cancelled cast must not restore a newer forced move"):
+	if not assert_test_true(game.game_view.get_card_view(source).get_parent() == game.game_view.combat_zones[1].ally_camp.card_views
+			and GridContainer3D.grid_for_card(game.game_view.get_card_view(source)) == game.game_view.combat_zones[1].ally_camp,
+			"Cancelled cast must not restore a newer forced move"):
 		return false
 	return assert_test_false(game.interactions.is_busy(), "Superseded preparation releases the cast session")
 
@@ -3422,7 +3853,9 @@ func test_movement_coordinator_releases_enter_play_prompt_on_game_teardown() -> 
 		return false
 	if not assert_test_equal(source.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Model movement must precede its entry trigger"):
 		return false
-	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.combat_zones[1].ally_camp, "Entry trigger must wait for the view to reach the new camp"):
+	if not assert_test_true(game.game_view.get_card_view(source).get_parent() == game.game_view.combat_zones[1].ally_camp.card_views
+			and GridContainer3D.grid_for_card(game.game_view.get_card_view(source)) == game.game_view.combat_zones[1].ally_camp,
+			"Entry trigger must wait for the view to reach the new camp"):
 		return false
 	await test_runner.cleanup_game()
 	await test_runner.get_tree().process_frame
@@ -4328,9 +4761,18 @@ func test_modified_stat_colors_in_2d_and_3d() -> bool:
 	if not assert_test_equal(card.life_value.modulate, Color.WHITE, "Healing to current maximum life must restore neutral color"):
 		return false
 	data._types.assign([CardData.CardType.RELIC])
+	data._subtypes.assign(["Artifact"])
 	data.durability = data.get_original_stat("durability") - 1
 	standalone.update_display()
-	return assert_test_equal(standalone.power_label.get_theme_color("font_color"), Color.RED, "Relic durability must also compare against its original value")
+	if not assert_test_equal(standalone.power_label.get_theme_color("font_color"), Color.RED, "Artifact durability must compare against its original value"):
+		return false
+	data.addType(CardData.CardType.CREATURE)
+	standalone.update_display()
+	return assert_test_true(card.power_value.text == str(data.power)
+			and card.life_value.text == str(data.get_remaining_life()) + " D" + str(data.durability)
+			and standalone.power_label.text == str(data.power)
+			and standalone.toughness_label.text == str(data.toughness) + " D" + str(data.durability),
+			"Artifact creatures must display both combat stats and durability")
 
 func test_card_badges_preserve_standalone_2d_display() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -4889,7 +5331,9 @@ func test_system_movement_can_end_a_player_drag() -> bool:
 	await game.execute_move_card(card_data, GameZone.e.LOCATION_2_PLAYER_CAMP)
 	if not assert_test_false(card.getAnimator().is_being_dragged(), "A forced move should terminate the old drag"):
 		return false
-	if not assert_test_equal(card.get_parent(), game.game_view.combat_zones[1].ally_camp, "Forced move should reach the new camp"):
+	if not assert_test_true(card.get_parent() == game.game_view.combat_zones[1].ally_camp.card_views
+			and GridContainer3D.grid_for_card(card) == game.game_view.combat_zones[1].ally_camp,
+			"Forced move should reach the new camp CardViews container"):
 		return false
 	return assert_test_true(card.card_representation.position.is_zero_approx(), "Forced move should finish at its new slot")
 
@@ -5109,15 +5553,21 @@ func test_grid_reorganizes_remaining_card_after_move() -> bool:
 	var second: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var grid: GridContainer3D = game.game_view.combat_zones[0].ally_camp
 	await game.execute_move_card(first, GameZone.e.COMBAT_PLAYER_1)
+	var moved_view: Card = game.game_view.get_card_view(first)
 	var second_view: Card = game.game_view.get_card_view(second)
-	if not assert_test_equal(second_view.get_parent(), grid, "Remaining card should stay in camp"):
+	if not assert_test_true(moved_view.get_parent() == game.game_view.combat_zones[0].ally_side.card_views
+			and GridContainer3D.grid_for_card(moved_view) == game.game_view.combat_zones[0].ally_side,
+			"Movement must reparent the moved card into the destination grid's CardViews container"):
+		return false
+	if not assert_test_true(second_view.get_parent() == grid.card_views and GridContainer3D.grid_for_card(second_view) == grid,
+			"Remaining card should stay in the camp CardViews container"):
 		return false
 	return assert_test_equal(second_view.position, Vector3(0, 0.1, 0), "Remaining card should move to the first slot")
 
 func test_grid_layout_calculation_has_no_animation_side_effects() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var card: Card = game.game_view.get_card_view(card_data)
-	var grid: GridContainer3D = card.get_parent()
+	var grid: GridContainer3D = GridContainer3D.grid_for_card(card)
 	var position_before: Vector3 = card.position
 	var tween_count: int = test_runner.get_tree().get_processed_tweens().size()
 	var positions: Dictionary[Card, Vector3] = grid.get_card_positions()
@@ -5136,7 +5586,7 @@ func test_battlefield_cards_use_doubled_spacing() -> bool:
 		var second_data: CardData = createCardFromName("Goblin", zone)
 		var first: Card = game.game_view.get_card_view(first_data)
 		var second: Card = game.game_view.get_card_view(second_data)
-		var grid: GridContainer3D = first.get_parent()
+		var grid: GridContainer3D = GridContainer3D.grid_for_card(first)
 		var positions: Dictionary[Card, Vector3] = grid.get_card_positions()
 		if not assert_test_true(is_equal_approx(positions[first].distance_to(positions[second]), 0.6), "Adjacent battlefield cards must be spaced 0.6 units apart on both sides, in camp and combat"):
 			return false
@@ -5212,18 +5662,21 @@ func test_channeling_cleans_up_card_view() -> bool:
 		return false
 	return assert_test_false(is_instance_valid(card_view), "Channeled card view should be destroyed")
 
-func test_goblin_boss_extra_deck_casting():
-	"""Test playing Goblin Boss from extra deck with proper selection"""
+func test_extra_deck_casting_with_sacrifice():
+	"""Test playing an extra deck card with a casting condition and sacrifice cost."""
 	# Setup: Give player plenty of gold
 	setPlayerGold(99)
 	
-	# Step 1: Play 2 Goblin Pairs to get 4 goblins total (2 pairs + 2 tokens)
-	addCardToExtraDeck(CardLoaderAL.getCardByName("Goblin Boss"))
-	var goblin_pair_1 = createCardFromName("goblin pair", GameZone.e.HAND_PLAYER)
-	
-	# Play first Goblin Pair and wait for animation to complete
-	await game.tryPlayCard(goblin_pair_1, GameZone.e.LOCATION_1_PLAYER_CAMP)
-	if not assertCardCount(2, "play"):  # Should have 2 goblins now
+	var extra_card: CardData = CardLoaderAL.parse_card_data(
+		"Name:Extra deck test card\nTypes:Legendary Creature\nPower:5\nToughness:5\n" +
+		"CC:$ LocationCount>=2:Creature+YouCtrl+Goblin\n" +
+		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Goblin | Count 2")
+	addCardToExtraDeck(extra_card)
+	var goblin_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Sacrifice test goblin\nTypes:Creature Goblin\nPower:1\nToughness:1")
+	for _index: int in range(2):
+		game.createCardData(goblin_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assertCardCount(2, "play"):
 		return false
 	
 	# Step 2: Show extra deck hand directly (bypass outline visibility check)
@@ -5233,21 +5686,19 @@ func test_goblin_boss_extra_deck_casting():
 		castable_cards.append(card_data)
 	await game.game_view.arrange_extra_deck_hand(castable_cards)
 
-	# Step 3: Assert that Goblin Boss appears in extra hand display
+	# Step 3: Assert that the test card appears in the extra hand display
 	var extra_hand_cards = game.game_view.extra_hand.get_children().filter(func(child): return child is Card)
-	var goblin_boss_found = false
-	var goblin_boss_card: Card = null
+	var extra_card_view: Card = null
 	
 	for card in extra_hand_cards:
-		if card.cardData.cardName == "Goblin Boss":
-			goblin_boss_found = true
-			goblin_boss_card = card
+		if card.cardData == extra_card:
+			extra_card_view = card
 			break
 	
-	if not assert_test_true(goblin_boss_found, "Goblin Boss should be displayed in extra hand when 2+ goblins are in play"):
+	if not assert_test_not_null(extra_card_view, "The extra deck card should be displayed when two goblins are in play"):
 		return false
 	
-	# Step 4: Attempt to play Goblin Boss from extra deck
+	# Step 4: Attempt to play the card from the extra deck
 	# This should trigger selection for the additional cost (sacrifice 2 goblins)
 	var goblins_before = getCardsInPlayData().filter(func(card_data:CardData): return card_data.hasSubtype("Goblin")).size()
 	if not assert_test(goblins_before >= 2, "Should have at least 2 goblins before casting boss"):
@@ -5263,16 +5714,15 @@ func test_goblin_boss_extra_deck_casting():
 	selections.add_sacrifice_target(goblins_in_play[0])
 	selections.add_sacrifice_target(goblins_in_play[1])
 	
-	await game.tryPlayCard(goblin_boss_card.cardData, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
+	await game.tryPlayCard(extra_card_view.cardData, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	
 	# Step 5: Assert final state
 	var final_cards = getCardsInPlayData()
-	var boss_found = final_cards.filter(func(c: CardData): return c.cardName == "Goblin Boss").size() >= 1
-	
-	if not assert_test_true(boss_found, "Goblin Boss should be in play"):
+	if not assert_test_true(extra_card in final_cards, "The extra deck card should be in play"):
 		return false
-	if not assert_test_equal(final_cards.size(), 1, "Should have exactly 1 card in play: Goblin Boss"):
+	if not assert_test_equal(final_cards.size(), 1, "Only the extra deck card should remain in play"):
 		return false
+	return true
 
 func test_empty_combat_button_click_completes_and_draws() -> bool:
 	var drawn: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
@@ -5317,8 +5767,9 @@ func test_combat_zone_button_click():
 	if not assert_test_equal(game.game_data.get_card_zone(opponent_card), GameZone.e.COMBAT_OPPONENT_1,
 			"First click should move the opponent creature from camp into combat"):
 		return false
-	if not assert_test_equal(game.game_view.get_card_view(opponent_card).get_parent(), combat_zone.opponent_side,
-			"Opponent creature should be displayed in the combat grid"):
+	if not assert_test_true(game.game_view.get_card_view(opponent_card).get_parent() == combat_zone.opponent_side.card_views
+			and GridContainer3D.grid_for_card(game.game_view.get_card_view(opponent_card)) == combat_zone.opponent_side,
+			"Opponent creature should be displayed in the combat grid's CardViews container"):
 		return false
 	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
 			"First click should leave the player creature in camp"):
@@ -5338,8 +5789,9 @@ func test_combat_zone_button_click():
 	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.COMBAT_PLAYER_1,
 			"Player should be able to move the creature into combat"):
 		return false
-	if not assert_test_equal(game.game_view.get_card_view(player_card).get_parent(), combat_zone.ally_side,
-			"Player creature should be displayed in the combat grid"):
+	if not assert_test_true(game.game_view.get_card_view(player_card).get_parent() == combat_zone.ally_side.card_views
+			and GridContainer3D.grid_for_card(game.game_view.get_card_view(player_card)) == combat_zone.ally_side,
+			"Player creature should be displayed in the combat grid's CardViews container"):
 		return false
 
 	game._on_left_click(combat_zone.resolve_fight_button)

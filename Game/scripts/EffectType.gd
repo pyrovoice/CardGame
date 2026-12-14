@@ -24,8 +24,8 @@ enum Type {
 	SACRIFICE,  # Sacrifice permanents (move to owner's graveyard)
 	REMOVE_CARD_FROM_PLAY,  # Completely remove a card from the game (not to any zone)
 	
-	# Relic mechanics
-	RELIC_DURABILITY_TICK,  # Decrement relic durability; sacrifice at zero
+	# Artifact mechanics (legacy effect identifier)
+	RELIC_DURABILITY_TICK,  # Decrement Artifact durability; sacrifice at zero
 	
 	# State-based event that can be intercepted by replacement effects
 	DEATH,  # A permanent would die (move from battlefield to graveyard)

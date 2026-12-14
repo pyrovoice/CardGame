@@ -11,6 +11,7 @@ signal end_of_turn(card_data: CardData)
 signal end_of_turn_cleanup()  # Fires after end_of_turn for cleanup (remove temporary effects, orphaned abilities)
 signal card_drawn(card_data: CardData, event_context: Dictionary)
 signal card_changed_zones(card_data: CardData, from_zone: GameZone.e, to_zone: GameZone.e)
+var zone_event_revision: int = -1
 signal strike(card_data: CardData)
 signal card_channeled(card_data: CardData)
 signal end_of_combat(card_data: CardData, zone: GameZone.e)
@@ -160,8 +161,12 @@ func execute_move_card(card: CardData, destination: GameZone.e, origin: GameZone
 func _resolve_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> OperationResult:
 	return await movement.resolve_move(card, destination, origin, index, cause, source, context)
 
-func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1, defer_draw_view: bool = false, allowed_columns: Variant = null, placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED) -> bool:
-	return await movement.apply_move(card, destination, origin, index, defer_draw_view, allowed_columns, placement_owner)
+func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1,
+		defer_draw_view: bool = false, allowed_columns: Variant = null,
+		placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED,
+		compartment_source: CardData = null, context: ResolutionContext = null) -> bool:
+	return await movement.apply_move(card, destination, origin, index, defer_draw_view, allowed_columns,
+		placement_owner, compartment_source, context)
 
 func choose_combat_column(card: CardData, zone: GameZone.e, columns: Array[int], player_chooses: bool) -> Variant:
 	if not player_chooses:
@@ -260,7 +265,8 @@ func createCardDatas(card_data_templates: Array[CardData], destination_zone: Gam
 	return new_cards
 
 
-func createCardData(card_data_template: CardData, destination_zone: GameZone.e, player_owned: bool) -> CardData:
+func createCardData(card_data_template: CardData, destination_zone: GameZone.e, player_owned: bool,
+		compartment_source: CardData = null) -> CardData:
 	"""Create a new CardData by duplicating a template and registering its abilities to game signals"""
 	if destination_zone == GameZone.e.UNKNOWN:
 		push_error("createCardData: destination_zone cannot be UNKNOWN")
@@ -269,8 +275,13 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 	new_card_data.playerOwned = player_owned
 	new_card_data.playerControlled = player_owned
 
+	if not game_data.validate_card_destination(new_card_data, destination_zone):
+		return null
+
 	# Add to zone first
-	game_data.add_card_to_zone(new_card_data, destination_zone)
+	if game_data.add_card_to_zone(new_card_data, destination_zone, -1, false, compartment_source) < 0:
+		push_error("createCardData: could not add card to destination")
+		return null
 
 	# Create view
 	presentation.create_card(new_card_data, destination_zone)
@@ -278,6 +289,7 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 	# Subscribe to game signals (registers triggered abilities, applies static/replacement abilities)
 	# For battlefield zones, this will properly register all abilities
 	new_card_data.subscribe_to_game_signals(self)
+	movement.synchronize_zone_abilities(new_card_data, destination_zone)
 
 	return new_card_data
 
@@ -336,6 +348,19 @@ func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 
 func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
 	var movement_source: CardData = cardData if context else null
+	if cardData.hasType(CardData.CardType.LINGERING):
+		var index: int = GameZone.location_index_of(destination_zone)
+		if index < 0 or index >= game_data.combatLocationDatas.size() \
+				or cardData.lingering_trigger not in ["OpponentWinsCombat", "EndOfTurn"]:
+			push_error("Cannot play Lingering card: unsupported trigger or invalid location")
+			return OperationResult.new(OperationResult.Status.FAILED)
+		cardData.last_battlefield_location = index
+		unregister_card_abilities(cardData)
+		if not game_data.destroy_card(cardData):
+			return OperationResult.new(OperationResult.Status.FAILED)
+		presentation.destroy_card(cardData)
+		game_data.get_combat_location(index).add_lingering(cardData)
+		return OperationResult.new(OperationResult.Status.COMPLETED, [], [cardData])
 	# Handle spells differently - they cast their effects then go to graveyard
 	if cardData.hasType(CardData.CardType.SPELL):
 		var cast_location: int = GameZone.location_index_of(destination_zone)
@@ -358,7 +383,7 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 	else:
 		# Opponent permanents also join their Camp at the target location (or their Lieutenant's default location)
 		var location_zone = destination_zone if GameZone.is_battlefield_zone(destination_zone) else _default_combat_zone_for_opponent_card(cardData)
-		var dest_zone = GameZone.camp_zone_for_combat(location_zone)
+		var dest_zone: GameZone.e = GameZone.camp_zone_for(GameZone.location_index_of(location_zone), false)
 		return await _resolve_permanent_play(cardData, dest_zone, movement_source, context)
 
 
@@ -411,6 +436,9 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], reso
 		if Effect.requires_target(effect_parameters):
 			if target_index < targets.size() and targets[target_index] != null:
 				effect_targets = [targets[target_index]]
+				effect_parameters[InstructionSequence.EXPLICIT_TARGET_FILTER] = str(
+					effect_parameters.get("ValidTargets", ""))
+				effect_parameters[InstructionSequence.EXPLICIT_TARGET_POOL] = "Spell"
 			target_index += 1
 			print("  ✅ Assigned target: ", effect_targets[0].cardName if effect_targets.size() > 0 else "none")
 		else:
@@ -548,6 +576,7 @@ func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data,
 		TriggeredAbility.GameEventType.SPELL_CAST:
 			spell_cast.emit(card_data)
 		TriggeredAbility.GameEventType.END_OF_TURN:
+			resolution.queue_end_of_turn_lingerings()
 			end_of_turn.emit(card_data)
 		TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP:
 			end_of_turn_cleanup.emit()

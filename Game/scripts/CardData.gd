@@ -7,7 +7,7 @@ signal dirty_data
 signal zone_changed(from_zone: GameZone.e, to_zone: GameZone.e)
 
 # Define the card types
-enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN }
+enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN, LINGERING }
 
 enum CardColor { NONE, BLUE, BLACK, GREEN, WHITE, RED }
 enum Rarity { COMMON, UNCOMMON, RARE, MYTHIC }
@@ -16,7 +16,7 @@ var cardName: String
 var goldCost: int
 var colors: Array[CardColor] = []  # Colors this card belongs to (empty = colorless)
 var rarity: Rarity = Rarity.COMMON
-var durability: int = 3  # Relic durability; decremented each turn while in play as a Relic
+var durability: int = 3  # Artifact durability; decremented each turn while in play as an Artifact
 var countdown: int = 0  # Countdown charge counters; 0 = not a Countdown card
 
 # Core properties with _ prefix are modified through _get() interception
@@ -44,10 +44,15 @@ var replacement_abilities: Array[ReplacementAbility] = []  # R: effects - replac
 # Spell effects - stored as simple dictionaries with effect_type and effect_parameters
 # Format: [{effect_type: EffectType.Type, effect_parameters: Dictionary}]
 var spell_effects: Array[Dictionary] = []
+var lingering_trigger: String = ""
+var location_choice: String = ""
+var general_timing: String = "BeforeLieutenants"
 # Keyword abilities (separate from complex abilities)
 var _keywords: Array[String] = []  # Simple keywords like "Flying", "Spellshield"
 # Additional costs beyond gold cost (sacrifice, replace, etc.)
 var additionalCosts: Array[Dictionary] = []
+var display_values: Array[Dictionary] = []
+var zone_query_modifiers: Array[Dictionary] = []
 # Casting conditions (must be met to cast the card)
 var castingConditions: Array[String] = []  # Filter strings like "YouCtrl+Grown-up"
 # Card artwork texture
@@ -63,6 +68,8 @@ var playerControlled: bool:
 			command_state_changed.emit()
 var playerOwned: bool       # Whether this card is owned by the player
 var lieutenant_role: String = ""  # Which opponent Lieutenant owns this card ("aggro", "control", "combo"), empty if not applicable
+var played_by_general: bool = false
+var casting_location: int = -1
 var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
 var isToken = false
@@ -232,6 +239,7 @@ static func cardTypeToString(card_type: CardType) -> String:
 		CardType.RELIC: return "Relic"
 		CardType.LEGENDARY: return "Legendary"
 		CardType.TOKEN: return "Token"
+		CardType.LINGERING: return "Lingering"
 	return "Unknown"
 
 static func stringToCardType(type_string: String) -> CardType:
@@ -242,19 +250,20 @@ static func stringToCardType(type_string: String) -> CardType:
 		"Relic": return CardType.RELIC
 		"Legendary": return CardType.LEGENDARY
 		"Token": return CardType.TOKEN
+		"Lingering": return CardType.LINGERING
 	push_error("Unknown card type string: " + type_string)
 	return CardType.CREATURE  # Default fallback
 
 static func isValidCardTypeString(type_string: String) -> bool:
 	"""Check if a string represents a valid card type"""
 	match type_string.strip_edges():
-		"Creature", "Spell", "Relic", "Legendary", "Token":
+		"Creature", "Spell", "Relic", "Legendary", "Token", "Lingering":
 			return true
 	return false
 
 static func getAllCardTypeStrings() -> Array[String]:
 	"""Get all valid card type strings for validation/UI purposes"""
-	return ["Creature", "Spell", "Relic", "Legendary", "Token"]
+	return ["Creature", "Spell", "Relic", "Legendary", "Token", "Lingering"]
 
 func getTypesAsString() -> String:
 	"""Get all types as a space-separated string"""

@@ -157,14 +157,6 @@ offset_right = 300.0
 offset_bottom = 28.0
 text = "Shield: 3"
 
-[node name="DangerLevel" type="Label" parent="UI" unique_id=30185373]
-layout_mode = 0
-offset_left = 310.0
-offset_top = 5.0
-offset_right = 390.0
-offset_bottom = 28.0
-text = "Danger: 5"
-
 [node name="Turn" type="Label" parent="UI" unique_id=440744516]
 layout_mode = 0
 offset_left = 400.0

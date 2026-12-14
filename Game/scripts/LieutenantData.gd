@@ -27,5 +27,5 @@ func record_refill() -> void:
 func reset_since_last_conquest() -> void:
 	refills_since_reset = 0
 
-func get_turn_budget() -> int:
-	return max(BASE_BUDGET + player_wins - lieutenant_wins, 0)
+func get_turn_budget(location_danger: int = 0) -> int:
+	return maxi(BASE_BUDGET + location_danger, 0)

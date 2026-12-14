@@ -205,5 +205,7 @@ func _is_zone_valid(zone_condition: String, actual_zone: GameZone.e) -> bool:
 			return actual_zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]
 		"Deck":
 			return actual_zone in [GameZone.e.DECK_PLAYER, GameZone.e.DECK_OPPONENT]
+		"Exile":
+			return actual_zone in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]
 		_:
 			return false

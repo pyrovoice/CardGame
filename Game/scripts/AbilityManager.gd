@@ -60,7 +60,8 @@ static func place_token_at_location(token_card: Card, location: Node3D):
 	"""Place the token card at the specified location"""
 	
 	# Add to scene tree first so _ready() gets called
-	location.add_child(token_card)
+	var card_parent: Node3D = (location as GridContainer3D).card_views if location is GridContainer3D else location
+	card_parent.add_child(token_card)
 	
 	# Use call_deferred to set rotation after _ready() completes
 	token_card.call_deferred("_set_token_rotation")

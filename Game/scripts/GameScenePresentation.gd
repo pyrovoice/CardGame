@@ -137,6 +137,10 @@ func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZon
 	completion.finish(CardAnimator.Playback.Status.COMPLETED)
 
 func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
+	if destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+		_maybe_scroll_to_movement(card)
+		_game.game_view.destroy_card_view(card)
+		return
 	if not _game.game_view.headless and origin in GameView.LIEUTENANT_HAND_ZONES:
 		_game.game_view._get_or_create_card_for_zone_move(card, origin)
 	var scrolled: Array[bool] = [_maybe_scroll_to_movement(card)]
@@ -208,14 +212,19 @@ func finish_combat() -> void:
 func record_combat_hit(attacker: CardData, target: CardData) -> void:
 	_game.game_view.record_combat_hit(attacker, target)
 
-func exchange_positions(first: CardData, second: CardData, first_index: int, second_index: int) -> void:
+func exchange_positions(first: CardData, second: CardData, _first_index: int, _second_index: int) -> void:
 	var first_view: Card = _game.game_view.get_card_view(first)
 	var second_view: Card = _game.game_view.get_card_view(second)
 	if is_instance_valid(first_view) and is_instance_valid(second_view):
 		var parent: Node = first_view.get_parent()
-		if parent is GridContainer3D and second_view.get_parent() == parent:
+		var grid: GridContainer3D = GridContainer3D.grid_for_card(first_view)
+		if grid and second_view.get_parent() == parent:
+			# Use the actual view indices, not model indices (views may be in flight).
+			var first_index: int = first_view.get_index()
+			var second_index: int = second_view.get_index()
 			parent.move_child(first_view, second_index)
 			parent.move_child(second_view, first_index)
+			_game.game_view.refresh_overflow_grid(grid)
 
 func location_damage(index: int, damage: int, by_player: bool) -> void:
 	var view: CombatZone = _game.game_view.get_combat_zones()[index]

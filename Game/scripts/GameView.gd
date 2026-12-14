@@ -218,7 +218,7 @@ func restore_player_card_layout(card: CardData) -> void:
 		return
 	if card_view.getAnimator().current_animation_priority >= CardAnimator.Priority.GAMEPLAY:
 		return
-	var container: Node = card_view.get_parent()
+	var container: Node = card_view.get_layout_container()
 	if container is CardHand or container is GridContainer3D:
 		var positions: Dictionary = container.get_card_positions()
 		if positions.has(card_view):
@@ -403,7 +403,8 @@ func _configure_grid_overflow(grid: GridContainer3D, exiting_node: Node = null) 
 	var content_columns: int = 0
 	for candidate: GridContainer3D in related:
 		content_columns = maxi(content_columns,
-			candidate.get_required_columns(exiting_node if exiting_node and exiting_node.get_parent() == candidate else null))
+			candidate.get_required_columns(exiting_node if exiting_node and \
+				(exiting_node.get_parent() == candidate or exiting_node.get_parent() == candidate.card_views) else null))
 	var reference: GridContainer3D = grid.get_overflow_reference()
 	return grid.overflow_window.configure_width(reference.get_overflow_width(), reference.spacing, content_columns)
 
@@ -449,7 +450,8 @@ func _advance_grid_overflow(grid: GridContainer3D, peers: Array[GridContainer3D]
 ## Shift the slot, not the independent representation animation. Busy cards
 ## retain their gameplay/drag position and are laid out when they settle.
 func _shift_overflow_cards(container: Node3D, distance: Vector3) -> void:
-	for child: Node in container.get_children():
+	var card_parent: Node = (container as GridContainer3D).card_views if container is GridContainer3D else container
+	for child: Node in card_parent.get_children():
 		if not child is Card or child.is_queued_for_deletion() or not child.is_node_ready():
 			continue
 		var card: Card = child as Card
@@ -476,11 +478,26 @@ func _place_card_in_grid(card: Card, grid: GridContainer3D) -> void:
 			break
 	var was_in_tree: bool = card.is_inside_tree()
 	var visual_start: Vector3 = card.card_representation.global_position if was_in_tree else Vector3.ZERO
-	if card.get_parent() != grid:
+	if card.get_parent() != grid.card_views:
 		if card.get_parent():
-			card.reparent(grid, false)
+			card.reparent(grid.card_views, false)
 		else:
-			grid.add_child(card)
+			grid.card_views.add_child(card)
+	# Insertion may target an interior model index; other views can still be in flight.
+	var model_cards: Array[CardData] = (get_parent() as Game).game_data.get_cards_in_zone(card.cardData.current_zone)
+	var model_index: int = model_cards.find(card.cardData)
+	if model_index >= 0:
+		var target_index: int = grid.card_views.get_child_count() - 1
+		for sibling: Node in grid.card_views.get_children():
+			if sibling == card or not sibling is Card:
+				continue
+			var sibling_index: int = model_cards.find((sibling as Card).cardData)
+			if sibling_index > model_index:
+				target_index = sibling.get_index()
+				if card.get_index() < target_index:
+					target_index -= 1
+				break
+		grid.card_views.move_child(card, target_index)
 	card.scale.x = card.cardData.get_combat_size()
 	card.position = grid.get_card_positions()[card]
 	if was_in_tree:
@@ -557,7 +574,7 @@ func reveal_effect_card(data: CardData) -> bool:
 	var card: Card = get_card_view(data)
 	if not is_instance_valid(card):
 		return false
-	var parent: Node = card.get_parent()
+	var parent: Node = card.get_layout_container()
 	if parent == player_hand and player_hand.overflow_window:
 		var was_grouped: bool = card.hand_group_hidden
 		if was_grouped:
@@ -642,7 +659,7 @@ func _resume_card_layout(card_id: int, card_ref: WeakRef) -> void:
 	var container: Node3D = _pending_card_layouts.get(card_id)
 	_pending_card_layouts.erase(card_id)
 	var card: Card = card_ref.get_ref() as Card
-	if not is_instance_valid(card) or not is_instance_valid(container) or card.get_parent() != container:
+	if not is_instance_valid(card) or not is_instance_valid(container) or card.get_layout_container() != container:
 		return
 	if container is GridContainer3D:
 		_refresh_grid_layout(container)
@@ -713,6 +730,8 @@ func _is_container_zone(zone: GameZone.e) -> bool:
 		zone == GameZone.e.DECK_COMMANDER or \
 		zone == GameZone.e.GRAVEYARD_PLAYER or \
 		zone == GameZone.e.GRAVEYARD_OPPONENT or \
+		zone == GameZone.e.EXILE_PLAYER or \
+		zone == GameZone.e.EXILE_OPPONENT or \
 		zone == GameZone.e.EXTRA_DECK_PLAYER
 
 func get_target_node_for_zone(zone: GameZone.e) -> Node3D:
@@ -966,10 +985,6 @@ func destroy_card_view(card_data: CardData) -> void:
 	if not card:
 		return
 	_unregister_card_view(card_data, card)
-	
-	if card.get_parent():
-		card.get_parent().remove_child(card)
-	
 	card.queue_free()
 
 ## Channel a card view (visual feedback for channeling)
@@ -1215,7 +1230,7 @@ func animate_card_selection_preparation(card: Card) -> bool:
 	var game: Game = get_parent() as Game
 	var session: InteractionCoordinator.Session = game.interactions.current() if game else null
 	if session and session.kind == InteractionCoordinator.Kind.SELECTION \
-			and (card.get_parent() is CardHand or card.get_parent() is GridContainer3D):
+			and (card.get_layout_container() is CardHand or card.get_layout_container() is GridContainer3D):
 		card.overflow_clip_exempt = true
 	var completed: bool = await card.getAnimator().move_to_position(SELECTION_POSITION, 0.3).wait()
 	if not completed and is_instance_valid(card):
@@ -1243,8 +1258,9 @@ func _restore_selection_presentation(card_ref: WeakRef, original_parent: Node, o
 	card.getAnimator().cancel_animation()
 	card.position = original_position
 	card.card_representation.position = Vector3.ZERO
-	if original_parent is GridContainer3D:
-		_refresh_grid_layout(original_parent)
+	var grid: GridContainer3D = GridContainer3D.grid_for_card(card)
+	if grid:
+		_refresh_grid_layout(grid)
 	elif original_parent is CardHand:
 		_refresh_hand_layout(original_parent)
 
@@ -1541,9 +1557,10 @@ func _present_floating_text_events(records: Array) -> void:
 			if positions.has(card):
 				card.position = positions[card]
 			position = card.global_position
-		elif is_instance_valid(card) and card.get_parent() is GridContainer3D \
-				and (card.get_parent() as GridContainer3D).overflow_window:
-			position = card.global_position
+		elif is_instance_valid(card):
+			var grid: GridContainer3D = GridContainer3D.grid_for_card(card)
+			if grid and grid.overflow_window:
+				position = card.global_position
 		var tween: Tween = AnimationsManagerAL.show_floating_text(get_parent(), position, presentation["text"], presentation["color"])
 		if is_instance_valid(card) and card.get_parent() == player_hand:
 			tween.finished.connect(_finish_hand_card_presentation.bind(weakref(card)), CONNECT_ONE_SHOT)
@@ -1780,7 +1797,9 @@ func show_container_visualizer(container: CardContainer) -> void:
 		game.player_control.card_popup_manager.hide_popup()
 	
 	# Get cards from GameData for this container's zone
-	var cards_in_zone = game.game_data.get_cards_in_zone(container.zone_name)
+	var cards_in_zone: Array[CardData] = game.game_data.get_visible_cards_in_zone(container.zone_name) \
+		if container.zone_name in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT] \
+		else game.game_data.get_cards_in_zone(container.zone_name)
 	
 	# Setup the visualizer with the card list
 	container_visualizer.setContainer(cards_in_zone)

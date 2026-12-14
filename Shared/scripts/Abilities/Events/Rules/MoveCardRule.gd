@@ -1,5 +1,21 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
+func can_begin(game_context: MatchRuntime) -> bool:
+	var targets: Array = event.parameters.get("Targets", [])
+	if targets.size() != 1 or not targets[0] is CardData:
+		push_error("MoveCardEvent: expected exactly one valid target")
+		return false
+	var card: CardData = targets[0]
+	var expected_origin: GameZone.e = event.parameters.get("OriginZone", GameZone.e.UNKNOWN)
+	var actual_origin: GameZone.e = game_context.game_data.get_card_zone(card)
+	if expected_origin == GameZone.e.UNKNOWN or actual_origin != expected_origin:
+		push_warning("MoveCardEvent: stale origin for %s; expected %s, found %s" % [
+			card.cardName, GameZone.get_as_string(expected_origin),
+			GameZone.get_as_string(actual_origin)
+		])
+		return false
+	return game_context.game_data.validate_card_destination(card, destination_zone(game_context))
+
 func destination_zone(game_context: MatchRuntime) -> GameZone.e:
 	var destination: GameZone.e = event.parameters.get("DestinationZone", GameZone.e.UNKNOWN)
 	if event.parameters.has("OwnerRelativeDestination") and destination == event.parameters.get("OwnerDestinationZone", destination):
@@ -56,13 +72,18 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		push_error("MoveCardEvent: destination zone is required")
 		application_succeeded = false
 		return []
-	if destination == GameZone.e.RECYCLE_ZONE:
-		push_error("MoveCardEvent: recycle is not a movement")
-		application_succeeded = false
-		return []
 	var deck_to_hand: bool = GameZone.is_deck_zone(origin) and GameZone.is_hand_zone(destination)
-	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1), deck_to_hand, event.parameters.get("AllowedCombatColumns"), event.eventOwner):
-		applied_data = {"origin_zone": origin, "destination_zone": destination, "target": card}
+	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
+	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1),
+			deck_to_hand, event.parameters.get("AllowedCombatColumns"), event.eventOwner,
+			compartment_source, ResolutionContext.from_parameters(event.parameters)):
+		if event.parameters.get("TrackExile", false) \
+				and destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT] \
+				and game_context.game_data.get_card_zone(card) == destination \
+				and event.source and GameZone.is_in_play(game_context.game_data.get_card_zone(event.source)):
+			game_context.game_data.track_exiled_card(card, event.source)
+		applied_data = {"origin_zone": origin, "destination_zone": destination,
+			"target": card}
 		if deck_to_hand:
 			applied_data["zone_revision"] = card.zone_revision
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:

@@ -23,7 +23,7 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if not is_instance_valid(card) or not card.is_node_ready():
 		return
-	var container: Node3D = card.get_parent() as Node3D
+	var container: Node3D = card.get_layout_container() as Node3D
 	var bounds: Vector2 = Vector2(-INF, INF)
 	if container is CardHand and (container as CardHand).overflow_window:
 		bounds = (container as CardHand).get_overflow_bounds()

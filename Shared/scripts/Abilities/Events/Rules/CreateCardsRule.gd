@@ -16,16 +16,25 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	if event.parameters.get("OwnerHand", false) and destination == event.parameters.get("OwnerDestinationZone", destination):
 		destination = owner_hand_zone(game_context)
 	var modifier: String = event.parameters.get("Modif", "")
+	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
 	var created: Array[CardData] = []
 	for i in range(count):
 		var template: CardData = pool[randi() % pool.size()]
-		var card: CardData = game_context.createCardData(template, destination, event.eventOwner == Owner.PLAYER)
+		var card: CardData = game_context.createCardData(template, destination,
+			event.eventOwner == Owner.PLAYER, compartment_source)
 		if not card:
 			push_error("CreateCardsEvent: failed to create card")
 			application_succeeded = false
 			continue
+		if event.eventOwner == Owner.OPPONENT:
+			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
+				if lieutenant.hand_zone == destination:
+					card.lieutenant_role = lieutenant.role
+					break
 		if not modifier.is_empty():
 			card.add_keyword(modifier)
+		if destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+			game_context.movement.publish_created_card(card)
 		if event.event_type == EffectType.Type.DRAFT:
 			game_context.last_drafted_card = card
 		created.append(card)

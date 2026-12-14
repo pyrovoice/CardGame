@@ -59,6 +59,8 @@ enum TriggerCondition {
 	PHASE,                   # Phase condition for turn-based triggers
 	CONDITION,               # Additional conditions for triggering
 	SUBTYPE,
+	ORIGIN_LOCATION,
+	RESOLUTION_CONDITION,
 }
 
 # Mapping from GameEventType to game.gd signal names
@@ -167,6 +169,11 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 		event_details["origin_zone"] = from_zone
 	if to_zone != null:
 		event_details["destination_zone"] = to_zone
+	if event_card_data:
+		var game: MatchRuntime = game_ref.get_ref() if game_ref else null
+		event_details["zone_revision"] = game.zone_event_revision \
+			if game_event_trigger == GameEventType.CARD_CHANGED_ZONES and game and game.zone_event_revision >= 0 \
+			else event_card_data.zone_revision
 	_queue_game_event(event_card_data, from_zone, to_zone, event_details)
 
 func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_details: Dictionary) -> void:
@@ -194,9 +201,8 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	
 	# Package the event context
 	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
-	if game_event_trigger == GameEventType.DAMAGE_DEALT:
-		# DamageTaken effects belong to the ability's controller, not the damage
-		# source (in EventContext) or the card's owner. Keep this after lethal damage.
+	if game_event_trigger in [GameEventType.DAMAGE_DEALT, GameEventType.CARD_CHANGED_ZONES]:
+		# Preserve the ability controller at trigger time, not the event source or card owner.
 		event_context["eventOwner"] = Effect.GameEventScript.Owner.PLAYER if owner.playerControlled else Effect.GameEventScript.Owner.OPPONENT
 		event_context["eventOwnerRole"] = owner.lieutenant_role if not owner.playerControlled else ""
 	event_context["EventContext"]["event_type"] = game_event_trigger
@@ -220,15 +226,20 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	
 	var trigger_zones = trigger_conditions.get(TriggerCondition.TRIGGER_ZONES, [])
 	if not skip_zone_check_for_own_death and trigger_zones is Array and trigger_zones.size() > 0:
-		var cardData_zone = game.game_data.get_card_zone(cardData)
-		if game_event_trigger == GameEventType.CARD_CHANNELED and event_card_data == cardData and cardData_zone == GameZone.e.UNKNOWN:
-			cardData_zone = GameZone.e.HAND_PLAYER
-		if cardData_zone not in trigger_zones:
+		var active_zone: GameZone.e = game.game_data.get_card_zone(cardData)
+		var active_in_zone: bool = active_zone in trigger_zones
+		if game_event_trigger == GameEventType.CARD_CHANGED_ZONES \
+				and event_card_data == cardData and from_zone != null and to_zone != null:
+			active_in_zone = from_zone in trigger_zones or to_zone in trigger_zones
+		elif game_event_trigger == GameEventType.CARD_CHANNELED \
+				and event_card_data == cardData and active_zone == GameZone.e.UNKNOWN:
+			active_in_zone = GameZone.e.HAND_PLAYER in trigger_zones
+		if not active_in_zone:
 			return false
 		# For END_OF_COMBAT, also require the owner is in the specific zone that ended combat
 		if game_event_trigger == GameEventType.END_OF_COMBAT and from_zone != null \
 				and trigger_conditions.get(TriggerCondition.CONDITION, "") != "Self.Fought+ThisCombat":
-			if cardData_zone != from_zone:
+			if active_zone != from_zone:
 				return false
 
 	if game_event_trigger == GameEventType.BEFORE_STRIKE:
@@ -241,17 +252,23 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	# Check Origin condition for zone changes (e.g., "Origin$ Hand")
 	var origin_filter = trigger_conditions.get(TriggerCondition.ORIGIN, "")
 	if origin_filter != "" and from_zone != null:
-		if not GameZone.matches_zone_filter(from_zone, origin_filter):
+		if not _matches_transition_zone(from_zone, origin_filter, cardData):
 			return false
 	
 	# Check Destination condition for zone changes (e.g., "Destination$ Combat")
 	var destination_filter = trigger_conditions.get(TriggerCondition.DESTINATION, "")
 	if destination_filter != "" and to_zone != null:
-		if not GameZone.matches_zone_filter(to_zone, destination_filter):
+		if not _matches_transition_zone(to_zone, destination_filter, cardData):
 			# Debug logging for Elusive destination check
 			var owner = get_owner()
 			if owner and owner.cardName == "Grave Whisperer":
 				print("🔍 [ELUSIVE] Destination filter '", destination_filter, "' did not match zone: ", GameZone.get_as_string(to_zone))
+			return false
+
+	var origin_location: String = trigger_conditions.get(TriggerCondition.ORIGIN_LOCATION, "")
+	if origin_location == "Source":
+		if from_zone == null or GameZone.location_index_of(from_zone) < 0 \
+				or GameZone.location_index_of(from_zone) != GameZone.location_index_of(cardData.current_zone):
 			return false
 			
 	var valid_card_filter = trigger_conditions.get(TriggerCondition.VALID_CARD, "")
@@ -281,6 +298,21 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	
 	return true
 
+func _matches_transition_zone(zone: GameZone.e, filters: String, source: CardData) -> bool:
+	for filter: String in filters.split(","):
+		filter = filter.strip_edges()
+		if filter == "Created" and zone == GameZone.e.UNKNOWN:
+			return true
+		if filter == "Graveyard.Controller":
+			if zone == (GameZone.e.GRAVEYARD_PLAYER if source.playerControlled else GameZone.e.GRAVEYARD_OPPONENT):
+				return true
+		elif filter == "Graveyard.Opponent":
+			if zone == (GameZone.e.GRAVEYARD_OPPONENT if source.playerControlled else GameZone.e.GRAVEYARD_PLAYER):
+				return true
+		elif filter != "Created" and GameZone.matches_zone_filter(zone, filter):
+			return true
+	return false
+
 ## Helper methods
 
 static func event_to_string(event: GameEventType) -> String:
@@ -296,6 +328,8 @@ static func event_to_string(event: GameEventType) -> String:
 			return "CardEnteredPlay"
 		GameEventType.CARD_DRAWN:
 			return "CardDrawn"
+		GameEventType.CARD_CHANGED_ZONES:
+			return "ChangedZone"
 		GameEventType.CARD_CHANNELED:
 			return "CardChanneled"
 		GameEventType.DAMAGE_DEALT:

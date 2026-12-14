@@ -14,11 +14,10 @@ var player_life: SignalInt
 var player_shield: SignalInt
 var player_points: SignalInt
 var player_gold: SignalInt
-var commander_gold: SignalInt  # Gold pool for Commander-owned cards (not tied to a Lieutenant)
+var commander_gold: SignalInt  # Legacy alias for the leftmost Lieutenant's budget.
 var channeling_remaining: SignalInt
 var combatLocationDatas: Array[CombatLocationData] = []
 # Game state using SignalInt
-var danger_level: SignalInt
 var current_turn: SignalInt
 
 # Deck configurations
@@ -30,10 +29,15 @@ var lieutenant_datas: Array[LieutenantData] = []
 # === CARD TRACKING (Data Model) ===
 # Unified zone tracking - all zones use the same pattern (PRIVATE: use get_cards_in_zone())
 var _cards_by_zone: Dictionary = {}  # GameZone.e -> Array[CardData]
+var _compartment_cards: Dictionary[CardData, Array] = {}
+var _compartment_sources: Dictionary[CardData, CardData] = {}
+var _tracked_exile_cards: Dictionary[CardData, Array] = {}
+var _tracked_exile_sources: Dictionary[CardData, CardData] = {}
 var _combat_columns: Dictionary[CardData, int] = {}
 var _locked_combat_zones: Array[GameZone.e] = []
 signal combat_positions_changed(zone: GameZone.e)
 signal zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool)
+signal compartments_changed
 signal game_reset
 
 func lock_combat_positions(index: int) -> void:
@@ -106,9 +110,7 @@ func _init():
 	player_shield = SignalInt.new(3)
 	player_points = SignalInt.new(0)
 	player_gold = SignalInt.new(3)  # Starting gold
-	commander_gold = SignalInt.new(0)
 	channeling_remaining = SignalInt.new(3)  # Channeling uses per turn
-	danger_level = SignalInt.new(0)
 	current_turn = SignalInt.new(1)
 	for _index: int in range(3):
 		combatLocationDatas.append(CombatLocationData.new())
@@ -122,16 +124,13 @@ func _init():
 		LieutenantData.new("control", GameZone.e.DECK_CONTROL, GameZone.e.HAND_CONTROL),
 		LieutenantData.new("combo", GameZone.e.DECK_COMBO, GameZone.e.HAND_COMBO),
 	]
+	commander_gold = lieutenant_datas[0].gold
 	
 	# Initialize all zone arrays
 	for zone in GameZone.e.values():
 		if zone != GameZone.e.UNKNOWN:
 			var zone_cards: Array[CardData] = []
 			_cards_by_zone[zone] = zone_cards
-
-func increase_danger_level():
-	"""Increase danger by 1 when the player conquers a location"""
-	danger_level.value += 1
 
 func damage_player(amount: float):
 	"""Apply damage to the player, shield absorbs damage first"""
@@ -168,11 +167,14 @@ func has_gold(amount: int, card_data: CardData) -> bool:
 	return get_gold_pool(card_data).getValue() >= amount
 
 func get_gold_pool(card_data: CardData) -> SignalInt:
-	"""Resolve which gold pool a card pays from: the player, its owning Lieutenant, or the Commander"""
+	"""Resolve the player's or owning Lieutenant's gold pool."""
 	if card_data.playerControlled:
 		return player_gold
 	var lieutenant = get_lieutenant_data_by_role(card_data.lieutenant_role)
-	return lieutenant.gold if lieutenant else commander_gold
+	if lieutenant:
+		return lieutenant.gold
+	push_warning("Opponent card '%s' has no Lieutenant role; using the leftmost budget" % card_data.cardName)
+	return lieutenant_datas[0].gold
 
 func start_new_turn():
 	"""Start a new turn and reset channeling uses"""
@@ -191,7 +193,6 @@ func get_game_state() -> Dictionary:
 		"player_shield": player_shield.value,
 		"player_points": player_points.value,
 		"player_gold": player_gold.value,
-		"danger_level": danger_level.value,
 		"current_turn": current_turn.value,
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
@@ -204,12 +205,14 @@ func reset_game():
 	player_points.value = 0
 	player_gold.value = 3
 	commander_gold.value = 0
-	danger_level.value = 0
 	current_turn.value = 1
 	
 	# Reset both sides' location life without replacing reactive bindings.
 	for c: CombatLocationData in combatLocationDatas:
 		c.reset_life()
+		c.clear_lingering()
+		c.base_danger.value = 0
+		c.accumulated_danger.value = 0
 	reset_combat_resolution_flags()
 	
 	# New combat: reset each Lieutenant's since-last-conquest refill counter
@@ -217,6 +220,8 @@ func reset_game():
 		lieutenant.reset_since_last_conquest()
 		lieutenant.player_wins = 0
 		lieutenant.lieutenant_wins = 0
+	clear_all_compartments()
+	clear_all_tracked_exiles()
 	game_reset.emit()
 
 func reset_combat_resolution_flags():
@@ -239,18 +244,17 @@ func get_lieutenant_data_by_role(role: String) -> LieutenantData:
 			return lieutenant
 	return null
 
-func setOpponentGold():
-	"""Each Lieutenant's budget is BASE + player wins - Lieutenant wins at its location; the Commander
-	still follows danger level. Whatever gold the Commander didn't spend last turn is handed to a
-	random Lieutenant on top of their own budget this turn."""
-	var leftover_commander_gold = commander_gold.getValue()
-	for lieutenant in lieutenant_datas:
-		lieutenant.gold.setValue(lieutenant.get_turn_budget())
-	commander_gold.setValue(danger_level.getValue())
-	
-	if leftover_commander_gold > 0 and lieutenant_datas.size() > 0:
-		var chosen_lieutenant = lieutenant_datas[randi() % lieutenant_datas.size()]
-		chosen_lieutenant.gold.setValue(chosen_lieutenant.gold.getValue() + leftover_commander_gold)
+func setOpponentGold() -> void:
+	"""Calculate each Lieutenant's budget from its location's danger, then advance danger."""
+	for index: int in range(combatLocationDatas.size()):
+		var location: CombatLocationData = combatLocationDatas[index]
+		if index < lieutenant_datas.size():
+			var lieutenant: LieutenantData = lieutenant_datas[index]
+			lieutenant.gold.setValue(lieutenant.get_turn_budget(location.get_total_danger()))
+		# The budget above uses this turn's starting danger; danger rises immediately after.
+		location.increase_accumulated_danger()
+	for index: int in range(combatLocationDatas.size(), lieutenant_datas.size()):
+		lieutenant_datas[index].gold.setValue(LieutenantData.BASE_BUDGET)
 
 func debug_player_resources():
 	"""Debug function to print current player resources"""
@@ -260,7 +264,6 @@ func debug_player_resources():
 	print("Gold: ", player_gold.value)
 	print("Points: ", player_points.value)
 	print("Turn: ", current_turn.value)
-	print("Danger Level: ", danger_level.value)
 	print("========================")
 
 func get_combat_location(index: int) -> CombatLocationData:
@@ -268,6 +271,18 @@ func get_combat_location(index: int) -> CombatLocationData:
 		push_error("GameData: invalid combat location index " + str(index))
 		return null
 	return combatLocationDatas[index]
+
+## Sum effective creature power by controller, regardless of which side holds the card.
+func get_location_strength(location_index: int, player_controlled: bool) -> int:
+	if location_index < 0 or location_index >= combatLocationDatas.size():
+		push_error("GameData: invalid combat location index " + str(location_index))
+		return 0
+	var strength: int = 0
+	for zone: GameZone.e in GameZone.zones_at_location(location_index):
+		for card: CardData in get_cards_in_zone(zone):
+			if card.playerControlled == player_controlled and card.hasType(CardData.CardType.CREATURE):
+				strength += card.power
+	return strength
 
 # === CARD DATA MODEL METHODS ===
 
@@ -304,18 +319,33 @@ func get_player_owned_cards() -> Array[CardData]:
 func get_opponent_owned_cards() -> Array[CardData]:
 	return get_cards_in_play().filter(func(c): return not c.playerOwned)
 
+func validate_card_destination(card_data: CardData, zone: GameZone.e) -> bool:
+	if GameZone.is_combat_zone(zone) and not card_data.hasType(CardData.CardType.CREATURE):
+		push_warning("Cannot place non-creature %s in combat" % card_data.cardName)
+		return false
+	return true
+
 ## Add a card to a specific zone
-func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1, deferred_draw: bool = false) -> int:
+func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1, deferred_draw: bool = false,
+		compartment_source: CardData = null) -> int:
 	if not card_data:
 		push_error("GameData.add_card_to_zone: card_data is null")
 		return -1
 	if not _cards_by_zone.has(zone):
 		push_error("GameData.add_card_to_zone: Cannot add to UNKNOWN or invalid zone")
 		return -1
-	return _commit_card_to_zone(card_data, zone, index, -1, deferred_draw)
+	return _commit_card_to_zone(card_data, zone, index, -1, deferred_draw, compartment_source)
 
 ## Shared add/move commit path; callers validate destination and selected column first.
-func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, combat_column: int, deferred_draw: bool) -> int:
+func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, combat_column: int, deferred_draw: bool,
+		compartment_source: CardData = null) -> int:
+	if not validate_card_destination(card_data, zone):
+		return -1
+	if compartment_source and (compartment_source == card_data \
+			or not GameZone.is_in_play(get_card_zone(compartment_source)) \
+			or zone not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]):
+		push_error("GameData: compartment cards require another in-play source and a graveyard destination")
+		return -1
 	var from_zone: GameZone.e = card_data.current_zone
 	
 	# Remove from previous zone if exists
@@ -323,7 +353,6 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 		var removalSuccess: bool = _detach_card_from_zone(card_data)
 		if !removalSuccess:
 			return -1
-	
 	# Add to zone array
 	# Insert at specified index or append to end
 	if zone in _locked_combat_zones:
@@ -335,12 +364,22 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 		_combat_columns[card_data] = combat_column
 	card_data.current_zone = zone
 	var result: int
+	if compartment_source:
+		index = -1
+	elif zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+		for position: int in range(_cards_by_zone[zone].size()):
+			if _compartment_sources.has(_cards_by_zone[zone][position]):
+				if index < 0 or index > position:
+					index = position
+				break
 	if index >= 0 and index < _cards_by_zone[zone].size():
 		_cards_by_zone[zone].insert(index, card_data)
 		result = index
 	else:
 		_cards_by_zone[zone].append(card_data)
 		result = _cards_by_zone[zone].size()
+	if compartment_source:
+		_track_compartment_card(card_data, compartment_source)
 	# Publish only the real transition, after membership and placement are committed.
 	if from_zone != zone:
 		card_data.zone_changed.emit(from_zone, zone)
@@ -374,6 +413,8 @@ func _detach_card_from_zone(card_data: CardData) -> bool:
 	# Remove from zone array
 	_cards_by_zone[zone].erase(card_data)
 	_combat_columns.erase(card_data)
+	_untrack_compartment_card(card_data)
+	untrack_exiled_card(card_data)
 	
 	# Clear card's zone tracking
 	card_data.current_zone = GameZone.e.UNKNOWN
@@ -381,7 +422,8 @@ func _detach_card_from_zone(card_data: CardData) -> bool:
 	return true
 
 ## Move a card from one zone to another
-func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1, deferred_draw: bool = false) -> int:
+func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1,
+		deferred_draw: bool = false, compartment_source: CardData = null) -> int:
 	if not card_data:
 		push_error("GameData.move_card: card_data is null")
 		return -1
@@ -393,7 +435,8 @@ func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat
 		return -1
 	if card_data.current_zone == GameZone.e.UNKNOWN:
 		return -1
-	return _commit_card_to_zone(card_data, to_zone, index, combat_column, deferred_draw)
+	return _commit_card_to_zone(card_data, to_zone, index, combat_column, deferred_draw,
+		compartment_source)
 
 ## Completely destroy a card - remove from all tracking
 func destroy_card(card_data: CardData) -> bool:
@@ -460,7 +503,153 @@ func get_card_combat_index(card_data: CardData) -> int:
 func get_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
 	if not _cards_by_zone.has(zone):
 		return []
-	return (_cards_by_zone[zone] as Array[CardData])
+	return _cards_by_zone[zone] as Array[CardData]
+
+func get_visible_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
+	var result: Array[CardData] = []
+	for card: CardData in get_cards_in_zone(zone):
+		if not _compartment_sources.has(card):
+			result.append(card)
+	return result
+
+func get_cards_for_effect(zone: GameZone.e, source: CardData, general_controller: Variant = null) -> Array[CardData]:
+	var result: Array[CardData] = get_cards_in_zone(zone).duplicate()
+	if (not source and not general_controller is bool) \
+			or zone not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+		return result
+	for tracker: CardData in _tracked_exile_cards:
+		if not GameZone.is_in_play(get_card_zone(tracker)) \
+				or (source.playerControlled if source else general_controller) != tracker.playerControlled:
+			continue
+		var contributes: bool = false
+		for modifier: Dictionary in tracker.zone_query_modifiers:
+			if modifier.get("Zone", "") == "Graveyard.Controller" \
+					and modifier.get("Add", "") == "TrackedExile" \
+					and modifier.get("Scope", "") == "SameControllerAtLocationOrGeneral":
+				contributes = true
+				break
+		if not contributes:
+			continue
+		var tracker_graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if tracker.playerControlled \
+			else GameZone.e.GRAVEYARD_OPPONENT
+		if zone != tracker_graveyard:
+			continue
+		if source and not source.played_by_general:
+			var source_location: int = GameZone.location_index_of(source.current_zone)
+			if source_location < 0:
+				source_location = source.casting_location if source.casting_location >= 0 \
+					else source.last_battlefield_location
+			if source_location != GameZone.location_index_of(tracker.current_zone):
+				continue
+		for card: CardData in _tracked_exile_cards[tracker]:
+			if get_card_zone(card) in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+				result.append(card)
+	return result
+
+func track_exiled_card(card: CardData, source: CardData) -> void:
+	if not card or not source or card == source or not GameZone.is_in_play(get_card_zone(source)) \
+			or get_card_zone(card) not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+		push_error("GameData: tracked exile requires an exiled card and an in-play source")
+		return
+	untrack_exiled_card(card)
+	if not _tracked_exile_cards.has(source):
+		_tracked_exile_cards[source] = []
+		source.command_state_changed.connect(_on_tracked_source_changed)
+	_tracked_exile_cards[source].append(card)
+	_tracked_exile_sources[card] = source
+	compartments_changed.emit()
+
+func untrack_exiled_card(card: CardData) -> void:
+	if not _tracked_exile_sources.has(card):
+		return
+	var source: CardData = _tracked_exile_sources[card]
+	_tracked_exile_sources.erase(card)
+	_tracked_exile_cards[source].erase(card)
+	if _tracked_exile_cards[source].is_empty():
+		_tracked_exile_cards.erase(source)
+		source.command_state_changed.disconnect(_on_tracked_source_changed)
+	compartments_changed.emit()
+
+func _on_tracked_source_changed() -> void:
+	compartments_changed.emit()
+
+func clear_tracked_exiles(source: CardData) -> void:
+	if not _tracked_exile_cards.has(source):
+		return
+	for card: CardData in _tracked_exile_cards[source]:
+		_tracked_exile_sources.erase(card)
+	_tracked_exile_cards.erase(source)
+	source.command_state_changed.disconnect(_on_tracked_source_changed)
+	compartments_changed.emit()
+
+func clear_all_tracked_exiles() -> void:
+	var had_cards: bool = not _tracked_exile_cards.is_empty()
+	for source: CardData in _tracked_exile_cards:
+		source.command_state_changed.disconnect(_on_tracked_source_changed)
+	_tracked_exile_cards.clear()
+	_tracked_exile_sources.clear()
+	if had_cards:
+		compartments_changed.emit()
+
+func _track_compartment_card(card: CardData, source: CardData) -> void:
+	if not _compartment_cards.has(source):
+		_compartment_cards[source] = []
+	_compartment_cards[source].append(card)
+	_compartment_sources[card] = source
+	compartments_changed.emit()
+
+func _untrack_compartment_card(card: CardData) -> void:
+	if not _compartment_sources.has(card):
+		return
+	var source: CardData = _compartment_sources[card]
+	_compartment_sources.erase(card)
+	_compartment_cards[source].erase(card)
+	if _compartment_cards[source].is_empty():
+		_compartment_cards.erase(source)
+	compartments_changed.emit()
+
+func take_compartment_cards(source: CardData) -> Array[Dictionary]:
+	var cards: Array[Dictionary] = []
+	if not _compartment_cards.has(source):
+		return cards
+	for card: CardData in _compartment_cards[source]:
+		cards.append({"card": card, "zone": get_card_zone(card), "revision": card.zone_revision})
+		_compartment_sources.erase(card)
+	_compartment_cards.erase(source)
+	compartments_changed.emit()
+	return cards
+
+func clear_all_compartments() -> void:
+	var had_cards: bool = not _compartment_cards.is_empty()
+	_compartment_cards.clear()
+	_compartment_sources.clear()
+	if had_cards:
+		compartments_changed.emit()
+
+func get_compartment_count(source: CardData, zone: GameZone.e) -> int:
+	var count: int = 0
+	for card: CardData in _compartment_cards.get(source, []):
+		if get_card_zone(card) == zone:
+			count += 1
+	return count
+
+func resolve_display_value(card: CardData, query: Dictionary) -> String:
+	var query_type: String = query.get("Query", "")
+	if query_type == "TrackedExileCount":
+		return str(_tracked_exile_cards.get(card, []).size())
+	if query_type == "CompartmentCount":
+		var tracked_zone: GameZone.e = parse_zone_string_to_enum(
+			query.get("Zone", "Graveyard.Controller"), card.playerControlled
+		)
+		return str(get_compartment_count(card, tracked_zone))
+	if query_type != "ZoneCount":
+		push_warning("GameData: unsupported display query " + query_type)
+		return ""
+	var zone_name: String = query.get("Zone", "")
+	var zone: GameZone.e = parse_zone_string_to_enum(zone_name, card.playerControlled)
+	if zone == GameZone.e.UNKNOWN:
+		return ""
+	return str(get_cards_for_effect(zone, card).size())
 
 ## Parse zone string to GameZone.e enum
 func parse_zone_string_to_enum(zone_str: String, from_player_perspective: bool) -> GameZone.e:
@@ -493,6 +682,10 @@ func parse_zone_string_to_enum(zone_str: String, from_player_perspective: bool) 
 			return GameZone.e.GRAVEYARD_PLAYER
 		"Graveyard.Opponent":
 			return GameZone.e.GRAVEYARD_OPPONENT
+		"Exile.Player":
+			return GameZone.e.EXILE_PLAYER
+		"Exile.Opponent":
+			return GameZone.e.EXILE_OPPONENT
 		"Deck.Player":
 			return GameZone.e.DECK_PLAYER
 		"Deck.Opponent":
@@ -520,12 +713,13 @@ func serialize() -> Dictionary:
 			"points": player_points.value,
 			"gold": player_gold.value,
 			"commander_gold": commander_gold.value,
-			"danger_level": danger_level.value,
 			"current_turn": current_turn.value
 		},
 		"zones": {},
 		"positions": {},
 		"combat_spots": {},
+		"compartments": {},
+		"tracked_exiles": {},
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
 	}
@@ -533,6 +727,15 @@ func serialize() -> Dictionary:
 	# Serialize each zone (use GameZone.get_as_string() for keys)
 	for zone in _cards_by_zone:
 		data["zones"][GameZone.get_as_string(zone)] = _serialize_card_array(_cards_by_zone[zone])
+	for source: CardData in _compartment_cards:
+		var tracked_cards: Array[CardData] = []
+		for card: CardData in _compartment_cards[source]:
+			tracked_cards.append(card)
+		data["compartments"][str(source.get_instance_id())] = _serialize_card_array(tracked_cards)
+	for source: CardData in _tracked_exile_cards:
+		var tracked_cards: Array[CardData] = []
+		tracked_cards.assign(_tracked_exile_cards[source])
+		data["tracked_exiles"][str(source.get_instance_id())] = _serialize_card_array(tracked_cards)
 	
 	return data
 
@@ -571,7 +774,6 @@ func duplicate_state() -> GameData:
 	copy.player_points.value = player_points.value
 	copy.player_gold.value = player_gold.value
 	copy.commander_gold.value = commander_gold.value
-	copy.danger_level.value = danger_level.value
 	copy.current_turn.value = current_turn.value
 	copy.combatLocationDatas.clear()
 	for location: CombatLocationData in combatLocationDatas:
@@ -589,6 +791,12 @@ func duplicate_state() -> GameData:
 	# Deep copy all zone arrays
 	for zone in _cards_by_zone:
 		copy._cards_by_zone[zone] = _cards_by_zone[zone].duplicate()
+	copy._compartment_cards = _compartment_cards.duplicate(true)
+	copy._compartment_sources = _compartment_sources.duplicate()
+	copy._tracked_exile_cards = _tracked_exile_cards.duplicate(true)
+	copy._tracked_exile_sources = _tracked_exile_sources.duplicate()
+	for source: CardData in copy._tracked_exile_cards:
+		source.command_state_changed.connect(copy._on_tracked_source_changed)
 	
 	return copy
 
@@ -596,7 +804,7 @@ func duplicate_state() -> GameData:
 func print_game_state() -> void:
 	print("=== Complete Game State ===")
 	print("Life: ", player_life.value, " | Shield: ", player_shield.value, " | Gold: ", player_gold.value)
-	print("Turn: ", current_turn.value, " | Danger: ", danger_level.value)
+	print("Turn: ", current_turn.value)
 	print("")
 	print("Player Hand: ", get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), " cards")
 	print("Aggro Hand: ", get_cards_in_zone(GameZone.e.HAND_AGGRO).size(), " cards")

@@ -8,17 +8,20 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	var affected_cards: Array[CardData] = []
 	if not targets.is_empty():
 		affected_cards.assign(targets)
-	elif parameters.get("Affected", "") == "Card.PlayerCreaturesAtSourceLocation":
+	elif parameters.get("Affected", "") in [
+			"Card.PlayerCreaturesAtSourceLocation", "Card.AllCreaturesAtSourceLocation"]:
 		if not source_card_data:
 			push_error("DestroyEffect: source location requires a source card")
 			_event_creation_failed = true
 			return []
-		var location_index: int = GameZone.location_index_of(game_context.game_data.get_card_zone(source_card_data))
+		var location_index: int = int(parameters.get("LocationIndex",
+			GameZone.location_index_of(game_context.game_data.get_card_zone(source_card_data))))
 		if location_index < 0:
 			return []
 		for zone in GameZone.zones_at_location(location_index):
 			for card_data in game_context.game_data.get_cards_in_zone(zone):
-				if card_data.playerControlled and card_data.hasType(CardData.CardType.CREATURE):
+				var all_sides: bool = parameters.get("Affected", "") == "Card.AllCreaturesAtSourceLocation"
+				if (all_sides or card_data.playerControlled) and card_data.hasType(CardData.CardType.CREATURE):
 					affected_cards.append(card_data)
 	else:
 		affected_cards.assign(Effect.resolve_affected(parameters, source_card_data, game_context))

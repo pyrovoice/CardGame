@@ -33,7 +33,11 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 			return []
 	
 	var destination: GameZone.e = GameZone.e.HAND_PLAYER
-	if event_owner == GameEventScript.Owner.OPPONENT:
+	var owner_hand: bool = true
+	if parameters.has("Destination"):
+		destination = dest_zone
+		owner_hand = GameZone.is_hand_zone(destination)
+	elif event_owner == GameEventScript.Owner.OPPONENT:
 		var role: String = parameters.get("eventOwnerRole", source_card_data.lieutenant_role if source_card_data and not source_card_data.playerOwned else "")
 		var lieutenant = game_context.game_data.get_lieutenant_data_by_role(role)
 		destination = lieutenant.hand_zone if lieutenant else GameZone.e.HAND_COMMANDER
@@ -41,7 +45,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	event_params["CardPool"] = card_pool
 	event_params["NumCard"] = num_cards
 	event_params["DestinationZone"] = destination
-	event_params["OwnerHand"] = true
+	event_params["OwnerHand"] = owner_hand
 	event_params["OwnerDestinationZone"] = destination
 	event_params["Modif"] = modif
 	return [GameEventScript.new(EffectType.Type.CREATE_CARD, event_params, source_card_data)]

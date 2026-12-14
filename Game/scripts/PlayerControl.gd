@@ -44,6 +44,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_reset_hover_preview()
+	_set_drop_preview_target(null)
 	get_viewport().mouse_entered.disconnect(_on_viewport_mouse_entered)
 	get_viewport().mouse_exited.disconnect(_on_viewport_mouse_exited)
 
@@ -212,9 +213,6 @@ func _process(_delta: float) -> void:
 	if is_instance_valid(_drop_preview_indicator) and (not is_instance_valid(dragged_card) \
 			or not dragged_card.getAnimator().is_being_dragged()):
 		_set_drop_preview_target(null)
-
-func _exit_tree() -> void:
-	_set_drop_preview_target(null)
 
 func cancel_player_drag() -> void:
 	_set_drop_preview_target(null)
@@ -485,9 +483,9 @@ func _scroll_overflow_at(screen_position: Vector2, columns: int) -> bool:
 	# Pre-combat previews may be drawn over the combat row rather than their
 	# camp anchor. A card under the pointer identifies the intended window.
 	var picked: Node3D = getObjectUnderMouse()
-	if picked is Card and picked.get_parent() is GridContainer3D:
-		var picked_grid: GridContainer3D = picked.get_parent() as GridContainer3D
-		if picked_grid.overflow_window:
+	if picked is Card:
+		var picked_grid: GridContainer3D = GridContainer3D.grid_for_card(picked as Card)
+		if picked_grid and picked_grid.overflow_window:
 			return game_view.scroll_grid_overflow(picked_grid, columns)
 	for zone: CombatZone in game_view.combat_zones:
 		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
@@ -590,7 +588,8 @@ func _getObjectAtScreenPosition(mouse_position: Vector2, target_classes: Array) 
 			if ancestor == dragged_card:
 				clipped_card = true
 				break
-			if ancestor is Card and ancestor.get_parent().get("overflow_window"):
+			if ancestor is Card and (ancestor as Card).get_layout_container() \
+					and (ancestor as Card).get_layout_container().get("overflow_window"):
 				if not (ancestor as Card).get_overflow_ray_hit(ray_origin, ray_direction) is Vector3:
 					clipped_card = true
 					break

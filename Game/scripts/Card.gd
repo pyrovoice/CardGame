@@ -167,7 +167,7 @@ func updateDisplay():
 	sub_viewport.size_2d_override = LAYOUT_SIZE_SMALL if is_small else LAYOUT_SIZE_BIG
 	if card_2d:
 		card_2d.hide_cost = true
-		card_2d.hide_power = is_small or cardData.hasType(CardData.CardType.CREATURE)
+		card_2d.hide_power = is_small or cardData.hasType(CardData.CardType.CREATURE) or cardData.hasSubtype("Artifact")
 		card_2d.compact_art = is_small
 		card_2d.update_display()
 	
@@ -200,24 +200,31 @@ func _update_badges() -> void:
 	cost_badge.visible = face_up and in_hand
 	cost_value.text = str(cardData.goldCost)
 	cost_value.modulate = Card2D.stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color(0.12, 0.08, 0.02))
-	stats_badge.visible = face_up and cardData.hasType(CardData.CardType.CREATURE) and (in_play or (in_hand and not is_small))
-	power_value.text = str(cardData.power)
-	power_value.modulate = Card2D.stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE)
+	var is_artifact: bool = cardData.hasSubtype("Artifact")
+	var is_creature: bool = cardData.hasType(CardData.CardType.CREATURE)
+	var artifact_only: bool = is_artifact and not is_creature
+	stats_badge.visible = face_up and (is_artifact or is_creature) and (in_play or (in_hand and not is_small))
+	power_value.text = str(cardData.durability if artifact_only else cardData.power)
+	power_value.modulate = Card2D.stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.WHITE) if artifact_only \
+		else Card2D.stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE)
 	var displayed_life: int = cardData.get_remaining_life(pending_combat_damage) if in_play else int(cardData.toughness)
-	life_value.text = str(displayed_life)
+	life_value.text = str(displayed_life) + (" D" + str(cardData.durability) if is_artifact and is_creature else "")
 	life_value.modulate = Card2D.stat_color(displayed_life, cardData.toughness if in_play else cardData.get_original_stat("toughness"), Color.WHITE)
-	stats_separator.visible = true
-	life_value.visible = true
+	stats_separator.visible = not artifact_only
+	life_value.visible = not artifact_only
 	var badge_font: Font = power_value.font if power_value.font else ThemeDB.fallback_font
 	var text_width: float = badge_font.get_string_size(power_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, power_value.font_size).x * power_value.pixel_size
 	if stats_badge.visible:
 		var power_width: float = text_width
-		var separator_width: float = badge_font.get_string_size(stats_separator.text, HORIZONTAL_ALIGNMENT_LEFT, -1, stats_separator.font_size).x * stats_separator.pixel_size
-		var life_width: float = badge_font.get_string_size(life_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, life_value.font_size).x * life_value.pixel_size
-		text_width += separator_width + life_width
-		power_value.position.x = -text_width / 2.0 + power_width / 2.0
-		stats_separator.position.x = -text_width / 2.0 + power_width + separator_width / 2.0
-		life_value.position.x = text_width / 2.0 - life_width / 2.0
+		if artifact_only:
+			power_value.position.x = 0.0
+		else:
+			var separator_width: float = badge_font.get_string_size(stats_separator.text, HORIZONTAL_ALIGNMENT_LEFT, -1, stats_separator.font_size).x * stats_separator.pixel_size
+			var life_width: float = badge_font.get_string_size(life_value.text, HORIZONTAL_ALIGNMENT_LEFT, -1, life_value.font_size).x * life_value.pixel_size
+			text_width += separator_width + life_width
+			power_value.position.x = -text_width / 2.0 + power_width / 2.0
+			stats_separator.position.x = -text_width / 2.0 + power_width + separator_width / 2.0
+			life_value.position.x = text_width / 2.0 - life_width / 2.0
 	else:
 		power_value.position.x = 0.0
 	var badge_mesh: PlaneMesh = stats_badge.mesh as PlaneMesh
@@ -345,10 +352,15 @@ func set_collision_shape_size(size: Vector3) -> void:
 	if box:
 		box.size = size
 
+## Grid cards live under CardViews, but clipping and layout belong to the grid.
+func get_layout_container() -> Node:
+	var grid: GridContainer3D = GridContainer3D.grid_for_card(self)
+	return grid if grid else get_parent()
+
 func is_overflow_point_visible(world_point: Vector3) -> bool:
 	if hand_group_hidden:
 		return false
-	var container: Node = get_parent()
+	var container: Node = get_layout_container()
 	if container and container.has_method("is_overflow_point_visible"):
 		if not bool(container.call("is_overflow_point_visible", world_point)):
 			return false
@@ -362,7 +374,7 @@ func is_overflow_point_visible(world_point: Vector3) -> bool:
 func is_overflow_fully_visible() -> bool:
 	if hand_group_hidden:
 		return false
-	var container: Node = get_parent()
+	var container: Node = get_layout_container()
 	if not container or not container.has_method("is_overflow_point_visible") or not container.get("overflow_window"):
 		return true
 	var bounds: AABB = card_representation.mesh.get_aabb()
