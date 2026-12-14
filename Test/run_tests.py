@@ -21,6 +21,11 @@ EXPECTED_ERRORS = {
     ("controller", "test_general_timing_invalid_file_is_rejected"): Counter({
         "ERROR: CardLoader: invalid GeneralTiming 'DuringLieutenants' on Invalid Timing Fixture": 1,
     }),
+    ("controller", "test_player_deck_config_counts_reject_invalid_atomically"): Counter({
+        "ERROR: DeckConfig: invalid card entry in 'user://player_deck_count_regression.json'": 6,
+        "ERROR: DeckConfig: invalid limit entry in 'user://player_deck_count_regression.json'": 3,
+        "ERROR: DeckConfig: empty or duplicate card name in 'user://player_deck_count_regression.json'": 1,
+    }),
     ("controller", "test_zone_cleanup_rejected_moves_are_atomic"): Counter({
         "ERROR: GameData.move_card: Cannot move to UNKNOWN or invalid zone": 1,
         "ERROR: GameData.add_card_to_zone: Cannot add to UNKNOWN or invalid zone": 1,
@@ -129,8 +134,9 @@ def main(argv=None):
                         help="Maximum seconds per Godot process (default: 30)")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
                         help="Maximum concurrent Godot processes (default: up to 4; 1 for serial)")
-    parser.add_argument("--batch-size", type=int, default=8,
-                        help="Tests per Godot process (default: 8; 1 for process-per-test isolation)")
+    parser.add_argument("--batch-size", type=int,
+                        help="Tests per Godot process (default: 32 for controller, 8 for view; "
+                             "1 for process-per-test isolation)")
     parser.add_argument("--log-dir", type=Path, help="Save Godot output per test and discovery")
     parser.add_argument("--verbose", action="store_true", help="Print complete Godot output")
     args = parser.parse_args(argv)
@@ -138,7 +144,7 @@ def main(argv=None):
         parser.error("--timeout must be a positive finite number")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    if args.batch_size < 1:
+    if args.batch_size is not None and args.batch_size < 1:
         parser.error("--batch-size must be positive")
     if args.log_dir:
         args.log_dir.mkdir(parents=True, exist_ok=True)
@@ -203,8 +209,9 @@ def main(argv=None):
             if not tests:
                 continue
         print(f"\nRunning {len(tests)} {suite} test(s) with up to {args.jobs} workers", flush=True)
-        batches = [tests[index:index + args.batch_size]
-                   for index in range(0, len(tests), args.batch_size)]
+        batch_size = args.batch_size if args.batch_size is not None else (32 if suite == "controller" else 8)
+        batches = [tests[index:index + batch_size]
+                   for index in range(0, len(tests), batch_size)]
         with ThreadPoolExecutor(max_workers=args.jobs) as executor:
             futures = {
                 executor.submit(run_test_batch, args.godot, suite, batch, args.timeout): batch

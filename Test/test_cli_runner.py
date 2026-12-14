@@ -98,25 +98,27 @@ class CliRunnerTests(unittest.TestCase):
                 self.assertEqual(code, 1)
 
     def test_expected_errors_are_limited_to_exact_test_and_counts(self):
-        test = "test_replacement_filters_reject_unsupported_syntax"
-        result = {"test": test, "passed": True, "error": "", "duration_ms": 1}
-        expected = run_tests.EXPECTED_ERRORS[("controller", test)]
-        output = "".join(error + "\n" for error in expected.elements())
-        discovery = {"suite": "controller", "tests": [test]}
-        record = {"suite": "controller", "result": result}
+        for test in ("test_replacement_filters_reject_unsupported_syntax",
+                     "test_player_deck_config_counts_reject_invalid_atomically"):
+            with self.subTest(test=test):
+                result = {"test": test, "passed": True, "error": "", "duration_ms": 1}
+                expected = run_tests.EXPECTED_ERRORS[("controller", test)]
+                output = "".join(error + "\n" for error in expected.elements())
+                discovery = {"suite": "controller", "tests": [test]}
+                record = {"suite": "controller", "result": result}
 
-        def run(test_output):
-            with mock.patch.object(run_tests, "run_godot", side_effect=[
-                (discovery, "", None), (record, test_output, None)
-            ]), contextlib.redirect_stdout(io.StringIO()):
-                return run_tests.main(["--test", test])
+                def run(test_output):
+                    with mock.patch.object(run_tests, "run_godot", side_effect=[
+                        (discovery, "", None), (record, test_output, None)
+                    ]), contextlib.redirect_stdout(io.StringIO()):
+                        return run_tests.main(["--test", test])
 
-        self.assertEqual(run(output), 0)
-        self.assertEqual(run(output + "ERROR: Unexpected\n"), 1)
-        self.assertEqual(run(output + next(iter(expected)) + "\n"), 1)
-        self.assertEqual(run(output.replace(next(iter(expected)) + "\n", "", 1)), 1)
-        other_result = {"test": "test_example", "passed": True, "error": "", "duration_ms": 1}
-        self.assertEqual(self.run_main(other_result, output)[0], 1)
+                self.assertEqual(run(output), 0)
+                self.assertEqual(run(output + "ERROR: Unexpected\n"), 1)
+                self.assertEqual(run(output + next(iter(expected)) + "\n"), 1)
+                self.assertEqual(run(output.replace(next(iter(expected)) + "\n", "", 1)), 1)
+                other_result = {"test": "test_example", "passed": True, "error": "", "duration_ms": 1}
+                self.assertEqual(self.run_main(other_result, output)[0], 1)
 
     def test_invalid_test_result_returns_nonzero(self):
         result = {"test": "test_example", "passed": "true", "error": "", "duration_ms": 10}
@@ -386,6 +388,35 @@ class CliRunnerTests(unittest.TestCase):
                         code = run_tests.main(arguments + ["--jobs", "1"])
                 self.assertEqual(code, 0)
                 self.assertEqual([call.args[2] for call in run.call_args_list[1:]], expected)
+
+    def test_batch_defaults_and_override_for_both_suites(self):
+        names = [f"test_{index}" for index in range(33)]
+
+        def fake_run(_godot, suite, requested, _timeout):
+            if requested == "--list":
+                return {"suite": suite, "tests": names}, "", None
+            batch = [requested] if isinstance(requested, str) else requested
+            results = [{"test": name, "passed": True, "error": "", "duration_ms": 1}
+                       for name in batch]
+            record = {"suite": suite}
+            record.update({"result": results[0]} if len(batch) == 1 else {"results": results})
+            output = "".join(run_tests.TEST_START_PREFIX + name + "\n" for name in batch)
+            return record, output, None
+
+        for arguments, expected in [
+            ([], {"controller": [32, 1], "view": [8, 8, 8, 8, 1]}),
+            (["--batch-size", "16"], {"controller": [16, 16, 1], "view": [16, 16, 1]}),
+        ]:
+            with self.subTest(arguments=arguments):
+                with mock.patch.object(run_tests, "run_godot", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = run_tests.main(["--suite", "both", "--jobs", "1"] + arguments)
+                self.assertEqual(code, 0)
+                for suite, sizes in expected.items():
+                    batches = [call.args[2] for call in run.call_args_list
+                               if call.args[1] == suite and call.args[2] != "--list"]
+                    self.assertEqual([len(batch) if isinstance(batch, list) else 1
+                                      for batch in batches], sizes)
 
     def test_unmatched_group_is_not_success(self):
         discovery = {"suite": "controller", "tests": ["test_one"]}
