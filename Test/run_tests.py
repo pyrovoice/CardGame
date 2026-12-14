@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run controller and view scenarios with fresh games in batched Godot processes."""
+"""Run test suites with fresh games in batched Godot processes."""
 
 import argparse
 from collections import Counter
@@ -37,7 +37,7 @@ EXPECTED_ERRORS = {
 
 def run_godot(godot, suite, test_name, timeout):
     command = [
-        godot, "--headless", "--path", str(PROJECT),
+        godot, *(["--headless"] if suite != "graphical" else []), "--path", str(PROJECT),
         "--script", "res://Test/CliTestRunner.gd", "--", suite,
         *([test_name] if isinstance(test_name, str) else test_name),
     ]
@@ -119,8 +119,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"),
                         help="Godot executable (default: GODOT_BIN or godot on PATH)")
-    parser.add_argument("--suite", choices=("controller", "view", "both"), default="controller",
-                        help="Suite to run (default: controller)")
+    parser.add_argument("--suite", choices=("controller", "view", "both", "graphical"), default="controller",
+                        help="Suite to run (default: controller; both = controller and view; graphical requires a display)")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--test", help="Run an exact test name in the selected suite(s)")
     selection.add_argument("--match", action="append", default=[],

@@ -9,4 +9,4 @@ T:Mode$ ChangedZone | Origin$ Battlefield | OriginLocation$ Source | Destination
 SVar:StealDiscard$ MoveCard | Origin$ Graveyard | Destination$ Exile.Controller | Affected$ Card.Triggered | TrackExile$ True
 Q:Zone$ Graveyard.Controller | Add$ TrackedExile | Scope$ SameControllerAtLocationOrGeneral
 DV:GY$ TrackedExileCount
-CardText:Free. Play at a random location only if no Graveyard is in play. Steals cards going into discard.
+CardText:Play at a random location only if no Graveyard is in play. Steals cards going into discard.

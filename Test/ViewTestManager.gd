@@ -3,6 +3,16 @@ class_name ViewTestManager
 
 # No @onready - UI references will be set by TestGameRunner
 
+class FormationSelectionProbe extends CombatController:
+	var excluded: CardData
+	var requests: int = 0
+
+	func get_opponent_combat_formation(index: int) -> Array[CardData]:
+		requests += 1
+		var result: Array[CardData] = super.get_opponent_combat_formation(index)
+		result.erase(excluded)
+		return result
+
 func is_headless_mode() -> bool:
 	"""View tests always run in non-headless mode (with animations)"""
 	return false
@@ -1190,7 +1200,7 @@ func test_visual_overflow_integrated_badge_continuous_lifetime_and_clipping() ->
 	var signature: Array = canvas._signature.duplicate(true)
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if not assert_test_true(viewport != null and canvas != null
-			and texture == viewport.get_texture() and material.shader == Card.SURFACE_SHADER,
+			and texture == viewport.get_texture() and material.shader == Card.STATS_BADGE_SHADER,
 			"Badge must be prepared as one cached textured surface before edge movement"):
 		return false
 	card.stats_badge.show()
@@ -2031,6 +2041,227 @@ func _preview_matches_frontline(card: CardData, index: int, column: int) -> bool
 		0.1, (column / zone.opponent_side.grid_size_x) * zone.opponent_side.spacing)
 	return view.global_position.is_equal_approx(zone.opponent_side.to_global(expected)) \
 		and view.card_representation.position.is_zero_approx()
+
+func _formation_test_relic(name: String, zone: GameZone.e) -> CardData:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:%s\nManaCost:0\nTypes:Relic\nCardText:Test relic." % name)
+	return game.createCardData(template, zone, false)
+
+func _formation_test_graveyard(zone: GameZone.e) -> CardData:
+	var template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+	return game.createCardData(template, zone, false)
+
+func _formation_test_camp_slot(card: CardData, index: int, column: int) -> bool:
+	var camp: GridContainer3D = game.game_view.combat_zones[index].opponent_camp
+	var view: Card = game.game_view.get_card_view(card)
+	return view.get_parent() == camp.card_views \
+		and view.global_position.is_equal_approx(camp.to_global(Vector3(column * camp.spacing, 0.1, 0.0)))
+
+func _formation_test_frontline_slot(card: CardData, index: int, column: int) -> bool:
+	var row: GridContainer3D = game.game_view.combat_zones[index].opponent_side
+	var view: Card = game.game_view.get_card_view(card)
+	var x: float = (column + (card.get_combat_size() - 1) / 2.0 - row.overflow_window.visual_offset) * row.spacing
+	return view.global_position.is_equal_approx(row.to_global(Vector3(x, 0.1, 0.0)))
+
+func test_mixed_formation_preview_matches_actual_deployment() -> bool:
+	var camp_zone: GameZone.e = GameZone.camp_zone_for(0, false)
+	var combat_zone: GameZone.e = GameZone.combat_zone_for(0, false)
+	var existing: CardData = createCardFromName("Goblin", combat_zone, false)
+	var graveyard: CardData = _formation_test_graveyard(camp_zone)
+	var first: CardData = createCardFromName("Goblin", camp_zone, false)
+	var relic: CardData = _formation_test_relic("Formation relic", camp_zone)
+	var giant: CardData = createCardFromName("Goblin", camp_zone, false)
+	giant._keywords.append("Giant")
+	var hybrid: CardData = createCardFromName("Goblin", camp_zone, false)
+	hybrid._types.append(CardData.CardType.RELIC)
+	var tail: CardData = _formation_test_relic("Formation tail", camp_zone)
+	var other: CardData = createCardFromName("Goblin", GameZone.camp_zone_for(1, false), false)
+	var changes: Array = []
+	game.card_changed_zones.connect(func(card: CardData, from: GameZone.e, to: GameZone.e) -> void:
+		changes.append([card, from, to]))
+	var original: Array = game.game_data.get_cards_in_zone(camp_zone).duplicate()
+	await _wait_for_formation_preview()
+	if not assert_test_equal(game.runtime.combat.get_opponent_combat_formation(0), [first, giant, hybrid],
+			"Controller formation must contain only the ordered creature and creature-relic fighters"):
+		return false
+	if not assert_test_true(_preview_matches_frontline(first, 0, 1)
+			and _preview_matches_frontline(giant, 0, 2) and _preview_matches_frontline(hybrid, 0, 4)
+			and _preview_matches_frontline(other, 1, 0),
+			"Preview must follow existing occupants and creature widths, independently at each location"):
+		return false
+	for pair: Array in [[graveyard, 0], [relic, 1], [tail, 2]]:
+		if not assert_test_true(_formation_test_camp_slot(pair[0], 0, pair[1]),
+				"Interspersed noncreatures must remain compact in their physical camp"):
+			return false
+	for card: CardData in original:
+		if not assert_test_true(card.current_zone == camp_zone
+				and game.game_view.get_card_view(card).get_parent() == game.game_view.combat_zones[0].opponent_camp.card_views,
+				"Preview must retain every camp model and view parent"):
+			return false
+	if not assert_test_true(changes.is_empty() and game.game_data.get_cards_in_zone(camp_zone) == original,
+			"Preview must not reorder or move the model or emit zone changes"):
+		return false
+	var predicted: Array[Vector3] = []
+	var row: GridContainer3D = game.game_view.combat_zones[0].opponent_side
+	for fighter: CardData in [first, giant, hybrid]:
+		var logical: Vector3 = row.to_local(game.game_view.get_card_view(fighter).global_position)
+		logical.x += row.overflow_window.visual_offset * row.spacing
+		predicted.append(logical)
+	await game.start_combat_for_zone(GameZone.combat_zone_for(0, true))
+	await _wait_for_formation_preview()
+	for i: int in range(3):
+		var fighter: CardData = [first, giant, hybrid][i]
+		var logical: Vector3 = row.to_local(game.game_view.get_card_view(fighter).global_position)
+		logical.x += row.overflow_window.visual_offset * row.spacing
+		if not assert_test_true(fighter.current_zone == combat_zone
+				and game.game_data.get_combat_column(fighter) == [1, 2, 4][i]
+				and logical.is_equal_approx(predicted[i]),
+				"Real deployment must occupy previewed column %d: zone %s, column %d, logical position %s versus %s" % [
+					[1, 2, 4][i], fighter.current_zone, game.game_data.get_combat_column(fighter),
+					logical, predicted[i]]):
+			return false
+	return assert_test_true(existing.current_zone == combat_zone and graveyard.current_zone == camp_zone
+		and relic.current_zone == camp_zone and tail.current_zone == camp_zone
+		and other.current_zone == GameZone.camp_zone_for(1, false)
+		and _formation_test_camp_slot(graveyard, 0, 0) and _formation_test_camp_slot(relic, 0, 1)
+		and _formation_test_camp_slot(tail, 0, 2) and _preview_matches_frontline(other, 1, 0),
+		"Deployment must leave noncreatures in camp and other locations untouched")
+
+func test_mixed_formation_preview_requests_controller_selection() -> bool:
+	var camp_zone: GameZone.e = GameZone.camp_zone_for(0, false)
+	var relic: CardData = _formation_test_relic("Selection relic", camp_zone)
+	var excluded: CardData = createCardFromName("Goblin", camp_zone, false)
+	var fighter: CardData = createCardFromName("Goblin", camp_zone, false)
+	var original: CombatController = game.runtime.combat
+	var probe := FormationSelectionProbe.new(game.runtime)
+	game.runtime.combat = probe
+	await _wait_for_formation_preview()
+	var initial: bool = _preview_matches_frontline(excluded, 0, 0) and _preview_matches_frontline(fighter, 0, 1)
+	var previous_requests: int = probe.requests
+	# Simulate a controller eligibility decision without changing card types or zones.
+	probe.excluded = excluded
+	await _wait_for_formation_preview()
+	var requested: bool = probe.requests > previous_requests
+	var selected: bool = _formation_test_camp_slot(relic, 0, 0) \
+		and _formation_test_camp_slot(excluded, 0, 1) and _preview_matches_frontline(fighter, 0, 0)
+	await game.start_combat_for_zone(GameZone.combat_zone_for(0, true))
+	await _wait_for_formation_preview()
+	var deployed: bool = fighter.current_zone == GameZone.combat_zone_for(0, false) \
+		and game.game_data.get_combat_column(fighter) == 0 \
+		and excluded.current_zone == camp_zone and relic.current_zone == camp_zone
+	game.runtime.combat = original
+	if not assert_test_true(initial and requested, "Preview must request the controller's formation while idle"):
+		return false
+	if not assert_test_true(selected, "A changed controller selection must update preview even without model events"):
+		return false
+	return assert_test_true(deployed, "Real deployment must honor the same controller selection as the preview")
+
+func test_mixed_formation_preview_silent_type_changes_and_combat_states() -> bool:
+	var camp_zone: GameZone.e = GameZone.camp_zone_for(2, false)
+	var graveyard: CardData = _formation_test_graveyard(camp_zone)
+	var first: CardData = createCardFromName("Goblin", camp_zone, false)
+	var relic: CardData = _formation_test_relic("Changing relic", camp_zone)
+	var last: CardData = createCardFromName("Goblin", camp_zone, false)
+	await _wait_for_formation_preview()
+	if not assert_test_true(_preview_matches_frontline(first, 2, 0) and _preview_matches_frontline(last, 2, 1)
+			and _formation_test_camp_slot(graveyard, 2, 0) and _formation_test_camp_slot(relic, 2, 1),
+			"Initial mixed formation must compact both rows"):
+		return false
+	# Mutate the backing type arrays without dirty_data or zone notifications.
+	relic._types.append(CardData.CardType.CREATURE)
+	first._types.erase(CardData.CardType.CREATURE)
+	first._types.append(CardData.CardType.RELIC)
+	await _wait_for_formation_preview()
+	if not assert_test_true(_preview_matches_frontline(relic, 2, 0) and _preview_matches_frontline(last, 2, 1)
+			and _formation_test_camp_slot(graveyard, 2, 0) and _formation_test_camp_slot(first, 2, 1),
+			"Silent type changes must compact both projected fighters and retained camp cards"):
+		return false
+	relic._types.erase(CardData.CardType.CREATURE)
+	first._types.append(CardData.CardType.CREATURE)
+	await _wait_for_formation_preview()
+	if not assert_test_true(_preview_matches_frontline(first, 2, 0) and _preview_matches_frontline(last, 2, 1)
+			and _formation_test_camp_slot(graveyard, 2, 0) and _formation_test_camp_slot(relic, 2, 1),
+			"Reversing silent type changes must restore compact rows"):
+		return false
+	var location: CombatLocationData = game.game_data.get_combat_location(2)
+	location.isCombatStarted = true
+	await _wait_for_formation_preview()
+	for pair: Array in [[graveyard, 0], [first, 1], [relic, 2], [last, 3]]:
+		if not assert_test_true(_formation_test_camp_slot(pair[0], 2, pair[1]),
+				"Started combat must retain all mixed camp cards in normal order"):
+			return false
+	location.isCombatStarted = false
+	location.isCombatResolved.value = true
+	await _wait_for_formation_preview()
+	for pair: Array in [[graveyard, 0], [first, 1], [relic, 2], [last, 3]]:
+		if not assert_test_true(_formation_test_camp_slot(pair[0], 2, pair[1]),
+				"Resolved combat must not project any mixed camp card"):
+			return false
+	return assert_test_equal(game.game_data.get_cards_in_zone(camp_zone), [graveyard, first, relic, last],
+		"Type changes and preview state changes must not change camp model membership")
+
+func test_mixed_formation_preview_independent_overflow_and_wheel() -> bool:
+	var view: GameView = game.game_view
+	var zone: CombatZone = view.combat_zones[0]
+	var camp: GridContainer3D = zone.opponent_camp
+	var camp_zone: GameZone.e = GameZone.camp_zone_for(0, false)
+	var allied: CardData = createCardFromName("Goblin", GameZone.combat_zone_for(0, true), true)
+	var fighters: Array[CardData] = []
+	var relics: Array[CardData] = []
+	for i: int in range(6):
+		relics.append(_formation_test_graveyard(camp_zone) if i == 0 else _formation_test_relic("Overflow relic %d" % i, camp_zone))
+		fighters.append(createCardFromName("Goblin", camp_zone, false))
+	await game.get_tree().create_timer(0.5).timeout
+	view.refresh_overflow_grid(camp)
+	var combat_window: VisualOverflowWindow = zone.ally_side.overflow_window
+	var camp_window: VisualOverflowWindow = camp.get_card_overflow_window(view.get_card_view(relics[0]))
+	var fighter: Card = view.get_card_view(fighters[0])
+	var retained: Card = view.get_card_view(relics[0])
+	var ally: Card = view.get_card_view(allied)
+	if not assert_test_true(camp_window != combat_window and camp_window.content_columns == 6
+			and combat_window.content_columns == 6 and camp.get_card_overflow_window(fighter) == combat_window
+			and camp.get_card_overflow_reference(retained) == camp
+			and camp.get_card_overflow_reference(fighter) == zone.opponent_side,
+			"Mixed camp rows must have separate six-column camp and shared frontline windows"):
+		return false
+	for i: int in range(6):
+		if not assert_test_true(_formation_test_camp_slot(relics[i], 0, i)
+				and _formation_test_frontline_slot(fighters[i], 0, i),
+				"Interspersed rows must have no empty columns before scrolling"):
+			return false
+	for card: Card in [retained, fighter]:
+		var reference: GridContainer3D = camp.get_card_overflow_reference(card)
+		var bounds: Vector2 = reference.get_overflow_bounds()
+		var normal: Vector3 = (reference.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()
+		(card.get_node("CardOverflowClip") as CardOverflowClip)._process(0.0)
+		var material: ShaderMaterial = card.card_representation.get_surface_override_material(0) as ShaderMaterial
+		if not assert_test_true(material != null and material.get_shader_parameter("overflow_clip_enabled")
+				and material.get_shader_parameter("overflow_normal") == normal
+				and is_equal_approx(material.get_shader_parameter("overflow_min"), reference.to_global(Vector3(bounds.x, 0, 0)).dot(normal))
+				and is_equal_approx(material.get_shader_parameter("overflow_max"), reference.to_global(Vector3(bounds.y, 0, 0)).dot(normal))
+				and camp.is_card_overflow_point_visible(card, reference.to_global(Vector3(bounds.x + 0.05, 0.1, 0)))
+				and not camp.is_card_overflow_point_visible(card, reference.to_global(Vector3(bounds.x - 0.05, 0.1, 0))),
+				"Each card must clip and hit-test against its own row's boundaries"):
+			return false
+	view.set_process(false)
+	var retained_start: Vector3 = retained.global_position
+	var fighter_start: Vector3 = fighter.global_position
+	var ally_start: Vector3 = ally.global_position
+	await _send_overflow_wheel(retained.card_representation.global_position, MOUSE_BUTTON_WHEEL_DOWN)
+	view._advance_overflow_windows(2.0)
+	if not assert_test_true(is_equal_approx(camp_window.offset, 1.0) and is_zero_approx(combat_window.offset)
+			and not retained.global_position.is_equal_approx(retained_start)
+			and fighter.global_position.is_equal_approx(fighter_start) and ally.global_position.is_equal_approx(ally_start),
+			"Wheel on retained relic must move only the independent camp row"):
+		return false
+	var retained_scrolled: Vector3 = retained.global_position
+	await _send_overflow_wheel(fighter.card_representation.global_position, MOUSE_BUTTON_WHEEL_DOWN)
+	view._advance_overflow_windows(2.0)
+	return assert_test_true(is_equal_approx(camp_window.offset, 1.0) and is_equal_approx(combat_window.offset, 1.0)
+		and retained.global_position.is_equal_approx(retained_scrolled)
+		and (fighter.global_position - fighter_start).is_equal_approx(ally.global_position - ally_start),
+		"Wheel on projected creature must move both frontlines together, not retained camp cards")
 
 func test_ai_formation_preview_moves_with_battlefield_resize() -> bool:
 	var cards: Array[CardData] = []
@@ -2914,9 +3145,11 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 	original.player_life.value = 4
 	original.opponent_life.value = 7
 	original.base_danger.value = 2
+	if not assert_test_equal(view.location_danger_label.text, "2", "Base danger changes must update the numeric display"):
+		return false
 	original.accumulated_danger.value = 3
 	original.isCombatResolved.value = true
-	if not assert_test_equal(view.location_danger_label.text, "Danger: 5", "Danger display follows the bound location's base and accumulated danger"):
+	if not assert_test_equal(view.location_danger_label.text, "5", "Danger display follows the bound location's base and accumulated danger"):
 		return false
 	if not assert_test_equal(view.location_fill_player.control.current_value, 4.0, "Bound player capture bar must follow runtime state"):
 		return false
@@ -2937,7 +3170,7 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 	original.player_life.value = 9
 	original.base_danger.value = 8
 	original.isCombatResolved.value = true
-	if not assert_test_equal(view.location_danger_label.text, "Danger: 1", "Rebinding disconnects the previous location's danger"):
+	if not assert_test_equal(view.location_danger_label.text, "1", "Rebinding disconnects the previous location's danger"):
 		return false
 	if not assert_test_equal(view.location_fill_player.control.current_value, 2.0, "Rebinding must initialize the new model and disconnect the old capture bar"):
 		return false

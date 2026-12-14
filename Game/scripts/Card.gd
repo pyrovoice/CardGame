@@ -5,6 +5,7 @@ const TEXTURE_SIZE := Vector2i(792, 1068)
 const LAYOUT_SIZE_SMALL := Vector2i(198, 198)
 const LAYOUT_SIZE_BIG := Vector2i(198, 267)
 const SURFACE_SHADER: Shader = preload("res://Assets/shaders/card_surface.gdshader")
+const STATS_BADGE_SHADER: Shader = preload("res://Assets/shaders/stats_badge_surface.gdshader")
 
 @onready var card_representation: MeshInstance3D = $CardRepresentation
 @onready var sub_viewport: SubViewport = $CardRepresentation/SubViewport
@@ -92,7 +93,7 @@ func _prepare_stats_badge_surface() -> void:
 	_stats_badge_surface.labels = [power_value, stats_separator, life_value]
 	_stats_badge_surface.background = stats_badge.get_surface_override_material(0) as StandardMaterial3D
 	var material := ShaderMaterial.new()
-	material.shader = SURFACE_SHADER
+	material.shader = STATS_BADGE_SHADER
 	material.set_shader_parameter("card_texture", _stats_badge_viewport.get_texture())
 	stats_badge.set_surface_override_material(0, material)
 	_stats_badge_viewport.add_child(_stats_badge_surface)
@@ -367,7 +368,9 @@ func is_overflow_point_visible(world_point: Vector3) -> bool:
 		return false
 	var container: Node = get_layout_container()
 	if container and container.has_method("is_overflow_point_visible"):
-		if not bool(container.call("is_overflow_point_visible", world_point)):
+		var visible_point: bool = (container as GridContainer3D).is_card_overflow_point_visible(self, world_point) \
+				if container is GridContainer3D else bool(container.call("is_overflow_point_visible", world_point))
+		if not visible_point:
 			return false
 		if container.get("overflow_window") and container is Node3D \
 				and is_instance_valid(card_representation) and card_representation.mesh is PlaneMesh:
@@ -384,7 +387,10 @@ func is_overflow_fully_visible() -> bool:
 		return true
 	var bounds: AABB = card_representation.mesh.get_aabb()
 	for index: int in range(8):
-		if not bool(container.call("is_overflow_point_visible", card_representation.to_global(bounds.get_endpoint(index)))):
+		var point: Vector3 = card_representation.to_global(bounds.get_endpoint(index))
+		var visible_point: bool = (container as GridContainer3D).is_card_overflow_point_visible(self, point) \
+				if container is GridContainer3D else bool(container.call("is_overflow_point_visible", point))
+		if not visible_point:
 			return false
 	return true
 

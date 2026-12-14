@@ -50,9 +50,13 @@ text = "Run Controller Tests (Headless)"
 layout_mode = 2
 text = "Run View Tests (With Animations)"
 
+[node name="GraphicalButton" type="Button" parent="SuiteSelector/VBox"]
+layout_mode = 2
+text = "Run Graphical Tests (GPU)"
+
 [node name="BothButton" type="Button" parent="SuiteSelector/VBox"]
 layout_mode = 2
-text = "Run Both Test Suites"
+text = "Run Controller + View Tests"
 
 [node name="TestUI" type="Panel" parent="."]
 visible = false

@@ -63,7 +63,7 @@ func _unbind_location() -> void:
 
 func _update_location_danger(_new_value: int = 0, _old_value: int = 0) -> void:
 	if location_data and is_instance_valid(location_danger_label):
-		location_danger_label.text = "Danger: " + str(location_data.get_total_danger())
+		location_danger_label.text = str(location_data.get_total_danger())
 
 func _update_lingering() -> void:
 	if location_data and is_instance_valid(lingering_label):

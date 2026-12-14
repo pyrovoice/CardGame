@@ -28,7 +28,7 @@ func _process(_delta: float) -> void:
 	if container is CardHand and (container as CardHand).overflow_window:
 		bounds = (container as CardHand).get_overflow_bounds()
 	elif container is GridContainer3D and (container as GridContainer3D).overflow_window:
-		container = (container as GridContainer3D).get_overflow_reference()
+		container = (container as GridContainer3D).get_card_overflow_reference(card)
 		bounds = (container as GridContainer3D).get_overflow_bounds()
 	else:
 		if _active:

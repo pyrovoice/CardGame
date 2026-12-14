@@ -493,16 +493,17 @@ func _scroll_overflow_at(screen_position: Vector2, columns: int) -> bool:
 	if picked is Card:
 		var picked_grid: GridContainer3D = GridContainer3D.grid_for_card(picked as Card)
 		if picked_grid and picked_grid.overflow_window:
-			return game_view.scroll_grid_overflow(picked_grid, columns)
+			return game_view.scroll_grid_overflow(picked_grid, columns, picked_grid.get_card_overflow_window(picked as Card))
 	for zone: CombatZone in game_view.combat_zones:
 		for grid: GridContainer3D in [zone.ally_side, zone.opponent_side, zone.ally_camp, zone.opponent_camp]:
-			if not grid.overflow_window or not grid.is_visible_in_tree() or grid.overflow_reference:
+			if not grid.overflow_window or not grid.is_visible_in_tree() or (grid.overflow_reference and not grid.overflow_fallback_window):
 				continue
 			var point: Variant = _intersect_overflow_plane(grid, 0.1, origin, direction)
 			if point is Vector3:
 				var local_point: Vector3 = grid.to_local(point)
-				if absf(local_point.z) <= 0.45 and grid.is_overflow_point_visible(point):
-					return game_view.scroll_grid_overflow(grid, columns)
+				var bounds: Vector2 = grid.get_overflow_bounds()
+				if absf(local_point.z) <= 0.45 and local_point.x >= bounds.x and local_point.x <= bounds.y:
+					return game_view.scroll_grid_overflow(grid, columns, grid.overflow_fallback_window)
 	return false
 
 func _intersect_overflow_plane(container: Node3D, local_y: float, origin: Vector3, direction: Vector3) -> Variant:
