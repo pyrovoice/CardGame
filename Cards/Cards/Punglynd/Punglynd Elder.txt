@@ -9,5 +9,6 @@ A:AB$ Pump | Cost$ Sac<1:Self> | ValidTargets$ Creature+Other | PowerBonus$ 2 | 
 T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ ElderEffect
 SVar:ElderEffect$ AddType | ValidCard$ SourceCtrl+Token+Name<Punglynd Child>+!Grown-up | Types$ Grown-up | Duration$ Permanent | Choice$ Player | Optional$ true | NumCard$ 1 | AlternativeResolve$ ElderFallback
 SVar:ElderFallback$ CreateToken | TokenScript$ Punglynd Child
+CardTextSmall: Enter: Punglynd child or grow up. Sacrifice for +2/+2.
 CardText: When I enter, you may make a Punglynd Child grow up. If you don't, create a Punglynd Child.
 Sacrifice me: Another target creature gets +2/+2 this turn.

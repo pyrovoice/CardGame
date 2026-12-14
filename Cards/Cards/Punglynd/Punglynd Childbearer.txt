@@ -10,6 +10,7 @@ T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Se
 T:Mode$ StartAttack | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ Whenever CARDNAME enters or attack, a Punglynd Child is born.
 SVar:TrigToken$ CreateToken | TokenScript$ Punglynd Child
 A:AB$ RedirectDamage | ValidTargets$ Creature | Duration$ EndOfTurn | Description$ I receive all damage that would be dealt to target creature this turn.
+CardTextSmall: Replace 1, or Grown-up 2. creates Punglynd Child on enter and attack.
 CardText: Replace 1-Cost. If the replaced creature was a Punglynd Grown-up, my cost is reduced by an additional 1.
 Whenever CARDNAME enters or attack, a Punglynd Child is born.
 {0}: I receive all damage that would be dealt to target creature this turn.

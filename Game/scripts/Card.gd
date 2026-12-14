@@ -166,9 +166,14 @@ func updateDisplay():
 	# Update the 2D card display with current data
 	sub_viewport.size_2d_override = LAYOUT_SIZE_SMALL if is_small else LAYOUT_SIZE_BIG
 	if card_2d:
+		card_2d.custom_minimum_size = Vector2(sub_viewport.size_2d_override)
+		card_2d.size = Vector2(sub_viewport.size_2d_override)
 		card_2d.hide_cost = true
 		card_2d.hide_power = is_small or cardData.hasType(CardData.CardType.CREATURE) or cardData.hasSubtype("Artifact")
 		card_2d.compact_art = is_small
+		card_2d.text_display_context = Card2D.TextDisplayContext.FULL
+		if is_small:
+			card_2d.text_display_context = Card2D.TextDisplayContext.COMPACT_HAND if GameZone.is_hand_zone(cardData.current_zone) else Card2D.TextDisplayContext.COMPACT_PLAY
 		card_2d.update_display()
 	
 	# Show/hide face-up vs face-down state

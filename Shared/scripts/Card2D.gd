@@ -1,18 +1,26 @@
 extends Control
 class_name Card2D
 
+enum TextDisplayContext { FULL, COMPACT_HAND, COMPACT_PLAY }
+
 @onready var background: NinePatchRect = $Background
+@onready var card_border: TextureRect = $Background/CardBorder
 @onready var card_art: TextureRect = $Background/CardArt
+@onready var compact_card_art: TextureRect = $Background/CompactCardArt
 @onready var type_label: Label = $Background/TypeLabel
 @onready var text_label: RichTextLabel = $Background/TextLabel
+@onready var small_text_background: ColorRect = $Background/SmallTextBackground
+@onready var small_text_label: Label = $Background/SmallTextBackground/SmallTextLabel
 @onready var cost_background: TextureRect = $Background/costBackground
 @onready var cost_label: Label = $Background/costBackground/CostLabel
 @onready var power_background: Control = $Background/PowerBackground
 @onready var power_label: Label = $Background/PowerBackground/PowerLabel
 @onready var toughness_label: Label = $Background/PowerBackground/ToughnessLabel
 @onready var stat_separator: Label = $Background/PowerBackground/Separator
+@onready var name_background: ColorRect = $Background/ColorRect
 @onready var name_label: AutoSizeLabel = $Background/ColorRect/NameLabel
-@onready var _full_art_bottom: float = card_art.offset_bottom
+@onready var compact_name_background: ColorRect = $Background/CompactNameBackground
+@onready var compact_name_label: AutoSizeLabel = $Background/CompactNameBackground/NameLabel
 var _display_value_panel: PanelContainer
 var _display_value_label: Label
 var _display_game_data: GameData
@@ -23,6 +31,7 @@ var scroll_tween: Tween  # For animated text scrolling
 var hide_cost: bool = false
 var hide_power: bool = false
 var compact_art: bool = false
+var text_display_context: TextDisplayContext = TextDisplayContext.FULL
 const ART_FADE_DURATION: float = 0.3
 var art_fade_tween: Tween
 var _previous_art: TextureRect
@@ -53,6 +62,8 @@ func _ready():
 	gui_input.connect(_on_gui_input)
 	text_label.get_v_scroll_bar().value_changed.connect(_on_scroll_changed)
 	_create_display_value_badge()
+	card_art.resized.connect(_on_art_resized)
+	compact_card_art.resized.connect(_on_art_resized)
 	update_display()
 
 func _enter_tree() -> void:
@@ -173,14 +184,20 @@ func update_display():
 		return
 		
 	name_label.text = cardData.cardName
+	compact_name_label.text = cardData.cardName
+	name_background.visible = not compact_art
+	compact_name_background.visible = compact_art
 	cost_background.visible = not hide_cost
 	cost_label.text = str(cardData.goldCost)
 	cost_label.add_theme_color_override("font_color", stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color.BLACK))
 	type_label.text = cardData.getFullTypeString()
 	type_label.visible = not compact_art
-	text_label.visible = not compact_art
-	card_art.offset_bottom = background.size.x - 2.0 - background.size.y * card_art.anchor_bottom if compact_art else _full_art_bottom
-	card_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if compact_art else TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	card_border.visible = not compact_art
+	text_label.visible = text_display_context == TextDisplayContext.FULL
+	small_text_background.visible = text_display_context == TextDisplayContext.COMPACT_HAND \
+			and not cardData.text_box_small.strip_edges().is_empty()
+	card_art.visible = not compact_art
+	compact_card_art.visible = compact_art
 	
 	if hide_power:
 		power_background.visible = false
@@ -209,6 +226,7 @@ func update_display():
 	# Process text with keyword formatting
 	text_label.text = format_text_with_keywords(cardData)
 	_update_display_values()
+	small_text_label.text = format_text_with_keywords(cardData, true)
 	display_changed.emit()
 
 func _layout_stat_labels() -> void:
@@ -233,6 +251,7 @@ func _update_art() -> void:
 	var animate: bool = _art_initialized and old_texture != null
 	_finish_art_fade()
 	card_art.texture = art
+	compact_card_art.texture = art
 	_art_initialized = true
 	if not animate:
 		return
@@ -250,12 +269,19 @@ func _update_art() -> void:
 	art_fade_tween.tween_callback(_finish_art_fade)
 
 func _sync_previous_art_layout() -> void:
-	_previous_art.position = card_art.position
-	_previous_art.size = card_art.size
-	_previous_art.stretch_mode = card_art.stretch_mode
+	var current_art: TextureRect = compact_card_art if compact_art else card_art
+	_previous_art.position = current_art.position
+	_previous_art.size = current_art.size
+	_previous_art.expand_mode = current_art.expand_mode
+	_previous_art.stretch_mode = current_art.stretch_mode
+
+func _on_art_resized() -> void:
+	if _previous_art:
+		_sync_previous_art_layout()
 
 func _set_art_fade(progress: float) -> void:
 	card_art.self_modulate.a = progress
+	compact_card_art.self_modulate.a = progress
 	if _previous_art:
 		_previous_art.self_modulate.a = 1.0 - progress
 	display_changed.emit()
@@ -270,10 +296,12 @@ func _finish_art_fade() -> void:
 		_previous_art = null
 	if is_instance_valid(card_art):
 		card_art.self_modulate.a = 1.0
+	if is_instance_valid(compact_card_art):
+		compact_card_art.self_modulate.a = 1.0
 	display_changed.emit()
 
-func format_text_with_keywords(data: CardData) -> String:
-	var formatted_text = ""
+func format_text_with_keywords(data: CardData, use_small_text: bool = false) -> String:
+	var formatted_text: String = ""
 	
 	# Prepend keywords from the keywords array (keywords appear first)
 	var keywords_list = data.keywords  # Use property accessor to get keywords with temp effects
@@ -284,20 +312,22 @@ func format_text_with_keywords(data: CardData) -> String:
 		formatted_text = " ".join(keyword_texts) + "."
 	
 	# Add the main card text after keywords
-	var main_text = data.text_box
-	main_text = main_text.replace("\n", "[p]")
+	var main_text: String = data.text_box_small if use_small_text else data.text_box
+	if not use_small_text:
+		main_text = main_text.replace("\n", "[p]")
 	main_text = main_text.replace("CARDNAME", data.cardName)
 	
 	if not main_text.is_empty():
 		if not formatted_text.is_empty():
-			formatted_text += "[p]"
+			formatted_text += "\n" if use_small_text else "[p]"
 		formatted_text += main_text
 	
 	# Highlight all known keywords from KeywordManager
-	for keyword in KeywordManager.keywords.keys():
-		# Simply replace the keyword with bold version
-		# This will find the keyword anywhere it appears as a whole word
-		formatted_text = formatted_text.replace(keyword, "[outline_size=3][color=#705E05]" + keyword + "[/color][/outline_size]")
+	if not use_small_text:
+		for keyword in KeywordManager.keywords.keys():
+			# Simply replace the keyword with bold version
+			# This will find the keyword anywhere it appears as a whole word
+			formatted_text = formatted_text.replace(keyword, "[outline_size=3][color=#705E05]" + keyword + "[/color][/outline_size]")
 	
 	return formatted_text
 

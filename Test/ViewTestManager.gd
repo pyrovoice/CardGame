@@ -186,6 +186,7 @@ func test_graveyard_display_count_refreshes_on_events_in_small_card_and_popup() 
 		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
 	var source: CardData = runtime.createCardData(graveyard_template,
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	source.text_box_small = "Compact graveyard text"
 	source.is_facedown = false
 	await test_runner.get_tree().process_frame
 	await test_runner.get_tree().process_frame
@@ -204,6 +205,19 @@ func test_graveyard_display_count_refreshes_on_events_in_small_card_and_popup() 
 		return false
 	if not _assert_display_state(small_card, popup_card, "GY 0", "GY 0", false, false,
 			"initial zero tracked-exile count"):
+		return false
+	small_card.text_display_context = Card2D.TextDisplayContext.COMPACT_HAND
+	small_card.update_display()
+	if not assert_test_true(small_card.small_text_background.visible
+			and small_card.small_text_label.text.contains("Compact graveyard text")
+			and small_card._display_value_panel.visible
+			and small_card._display_value_label.text == "GY 0",
+			"Compact rules text and the tracked-exile badge must display together"):
+		return false
+	small_card.text_display_context = Card2D.TextDisplayContext.COMPACT_PLAY
+	small_card.update_display()
+	if not assert_test_false(small_card.small_text_background.visible,
+			"Compact rules text must remain hidden in play"):
 		return false
 
 	var tracked: CardData = await _create_view_graveyard_card(runtime, source,
@@ -4530,15 +4544,19 @@ func test_card_badges_compact_hand_and_expanded_artwork() -> bool:
 		return false
 	if not assert_test_true(card.cost_badge.mesh is CylinderMesh and is_equal_approx(card.cost_badge.mesh.get_aabb().size.x, 0.1) and is_equal_approx(card.cost_badge.mesh.get_aabb().size.z, 0.1), "Cost badge must be circular with half the original rectangle's width"):
 		return false
-	var art_rect: Rect2 = card.card_2d.card_art.get_global_rect()
-	if not assert_test_true(art_rect.position.x >= 0 and art_rect.end.x <= card.sub_viewport.size_2d_override.x and art_rect.end.y <= card.sub_viewport.size_2d_override.y, "Compact layout must contain the entire artwork rectangle"):
+	var art_rect: Rect2 = card.card_2d.compact_card_art.get_rect()
+	if not assert_test_true(art_rect.position.is_equal_approx(Vector2.ZERO) and art_rect.size.is_equal_approx(Vector2(Card.LAYOUT_SIZE_SMALL)), "Compact artwork must fill the entire square"):
 		return false
-	if not assert_test_equal(card.card_2d.card_art.stretch_mode, TextureRect.STRETCH_KEEP_ASPECT_CENTERED, "Compact artwork must fit instead of cropping the source image"):
+	if not assert_test_true(card.card_2d.compact_card_art.visible and not card.card_2d.card_art.visible
+			and card.card_2d.compact_card_art.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED,
+			"Compact artwork must fill the square without changing its aspect ratio"):
 		return false
 	if not assert_test_equal(card.sub_viewport.size_2d_override.x, card.sub_viewport.size_2d_override.y, "Square compact meshes must use square logical layouts so fitted artwork is not distorted"):
 		return false
 	await card.getAnimator().lift_and_scale().wait()
 	if not assert_test_true(card.cost_badge.visible and card.stats_badge.visible and card.power_value.text == str(data.power) and card.life_value.text == str(data.toughness) and card.life_value.visible, "Expanded hand cards must show power and toughness"):
+		return false
+	if not assert_test_true(card.card_2d.card_art.visible and not card.card_2d.compact_card_art.visible, "Expanded cards must restore the full artwork layout"):
 		return false
 	if not assert_test_false(card.card_2d.cost_background.visible or card.card_2d.power_background.visible, "Expanded 3D creatures must not duplicate the badges in the 2D texture"):
 		return false
@@ -4660,6 +4678,40 @@ func test_art_change_crossfades_for_point_three_seconds() -> bool:
 	replacement.cardArt = changed
 	display.set_card(replacement)
 	return assert_test_true(display.art_fade_tween == null and display._previous_art == null and display.card_art.texture == changed, "Rebinding a display must clear any previous card's transition")
+
+func test_compact_art_crops_and_crossfades() -> bool:
+	var data: CardData = createCardFromName("Punglynd Childbearer", GameZone.e.HAND_PLAYER)
+	var card: Card = game.game_view.get_card_view(data)
+	await _wait_for_formation_preview()
+	var display: Card2D = card.card_2d
+	var childbearer: Texture2D = CardLoaderAL.load_card_art("Punglynd Childbearer")
+	var bolt: Texture2D = CardLoaderAL.load_card_art("bolt")
+	if not assert_test_true(childbearer != null and bolt != null
+			and display.compact_card_art.texture == childbearer,
+			"Compact artwork must use the actual card image"):
+		return false
+	data.cardArt = bolt
+	data.dirty_data.emit()
+	var fade: Tween = display.art_fade_tween
+	if not assert_test_not_null(fade, "Compact artwork changes must crossfade"):
+		return false
+	fade.pause()
+	if not assert_test_true(display.compact_card_art.texture == bolt and display._previous_art.texture == childbearer
+			and display._previous_art.get_rect().is_equal_approx(display.compact_card_art.get_rect())
+			and display._previous_art.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED,
+			"Both compact artworks must use the same aspect-preserving cropped layout"):
+		return false
+	card.getAnimator().make_big()
+	await game.get_tree().process_frame
+	if not assert_test_true(display._previous_art.get_rect().is_equal_approx(display.card_art.get_rect())
+			and display.card_art.visible and not display.compact_card_art.visible,
+			"An active crossfade must follow the full-size artwork layout"):
+		return false
+	card.getAnimator().make_small()
+	await game.get_tree().process_frame
+	return assert_test_true(display._previous_art.get_rect().is_equal_approx(display.compact_card_art.get_rect())
+			and display.compact_card_art.visible and not display.card_art.visible,
+			"An active crossfade must return to the compact artwork layout")
 
 func test_child_growup_updates_live_artwork_and_popup() -> bool:
 	var child: CardData = createCardFromName("Punglynd Child", GameZone.e.COMBAT_PLAYER_1)

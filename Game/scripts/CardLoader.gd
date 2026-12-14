@@ -58,6 +58,11 @@ func parse_card_data(card_text: String) -> CardData:
 			if not first_line.is_empty():
 				card_text_content.append(first_line)
 			continue
+
+		# Unlike CardText, the optional compact text is a single-line field.
+		if line.begins_with("CardTextSmall:"):
+			properties["CardTextSmall"] = line.substr(14).strip_edges()
+			continue
 			
 		# Parse key:value pairs for non-CardText lines
 		if ":" in line:
@@ -129,6 +134,9 @@ func parse_card_data(card_text: String) -> CardData:
 		display_query["Name"] = display_name
 		card_data.display_values.append(display_query)
 	
+	if "CardTextSmall" in properties:
+		card_data.text_box_small = properties["CardTextSmall"]
+
 	# Set CardText from collected content
 	if card_text_content.size() > 0:
 		card_data.text_box = "\n".join(card_text_content).strip_edges()
@@ -1488,6 +1496,7 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy._power = original._power
 	copy._toughness = original._toughness
 	copy.text_box = original.text_box
+	copy.text_box_small = original.text_box_small
 	copy.colors = original.colors.duplicate()
 	copy.rarity = original.rarity
 	copy.durability = original.durability

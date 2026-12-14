@@ -35,7 +35,6 @@ var combat_zones: Array[CombatZone] = []
 
 # UI references
 @onready var game_ui: GameUI = $UI
-@onready var admin_button: Button = $UI/AdminButton
 @onready var alternative_cast_choice: Control = $UI/AlternativeCastChoice
 @onready var admin_scene: AdminConsole = $UI/AdminScene
 @onready var container_visualizer: CardContainerVizualizer = $UI/CardContainerVizualizer
@@ -1005,14 +1004,13 @@ func arrange_hand(hand_zone: CardHand, cards: Array[Card] = []) -> void:
 	_refresh_hand_layout(hand_zone, cards)
 
 ## Setup UI connections and bindings
-func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable, on_admin_callback: Callable) -> void:
+func setup_ui_connections(game_data: GameData, on_main_action_callback: Callable) -> void:
 	# Setup UI to follow game data signals
 	game_ui.setup_game_data(game_data)
 
 	# Route through dispatchers so the stack can override behavior
 	main_action_button.pressed.connect(_dispatch_main_action)
 	secondary_action_button.pressed.connect(_dispatch_secondary_action)
-	admin_button.pressed.connect(on_admin_callback)
 
 	# Push defaults — text from scene, callbacks from game
 	_btn_stack = [{
@@ -1721,9 +1719,9 @@ func update_extra_deck_outline(has_castable_cards: bool) -> void:
 	else:
 		extra_deck.get_node("MeshInstance3D/Outline").hide()
 
-## Show admin console
-func show_admin_console() -> void:
-	admin_scene.show()
+## Toggle admin console
+func toggle_admin_console() -> void:
+	admin_scene.visible = not admin_scene.visible
 
 ## Get combat zones array
 func get_combat_zones() -> Array[CombatZone]:
