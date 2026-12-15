@@ -1,0 +1,8 @@
+Name:Grave powered Ritualist
+Color:Black
+ManaCost:5
+Power:0
+Toughness:0
+Types:Creature Human Ritualist
+S:AB$ SetBaseStats | Zone$ Graveyard.Controller | CountValid$ Creature
+CardText:My power and toughness are equal to the number of creatures in my graveyard.
