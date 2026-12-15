@@ -362,7 +362,6 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 		_combat_columns[card_data] = column
 	if combat_column >= 0:
 		_combat_columns[card_data] = combat_column
-	card_data.current_zone = zone
 	var result: int
 	if compartment_source:
 		index = -1
@@ -378,6 +377,8 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 	else:
 		_cards_by_zone[zone].append(card_data)
 		result = _cards_by_zone[zone].size()
+	# Controller/location observers may query membership synchronously.
+	card_data.current_zone = zone
 	if compartment_source:
 		_track_compartment_card(card_data, compartment_source)
 	# Publish only the real transition, after membership and placement are committed.

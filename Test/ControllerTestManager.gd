@@ -13,6 +13,11 @@ func requires_game(test_method: String) -> bool:
 		"test_crumbling_skeleton_replaced_and_prevented_damage",
 		"test_crumbling_skeleton_lethal_controller_graveyards",
 		"test_graveyard_real_card_parsing_and_encounter_registration",
+		"test_location_background_metadata_parses_and_duplicates",
+		"test_grave_powered_ritualist_real_card_and_deck_membership",
+		"test_ritualist_dynamic_stats_follow_graveyard_and_zone_changes",
+		"test_ritualist_stat_loss_requests_state_based_actions",
+		"test_ritualist_counts_tracked_exiles_for_local_and_general",
 		"test_graveyard_general_casts_once_to_an_opponent_camp",
 		"test_graveyard_blocks_duplicates_and_direct_casts",
 		"test_graveyard_free_cast_bypasses_general_play_limit",
@@ -417,6 +422,10 @@ func _necromancers_hand_template() -> CardData:
 func _graveyard_template() -> CardData:
 	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
 		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+
+func _ritualist_template() -> CardData:
+	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Grave powered Ritualist.txt"))
 
 func _graveyards_in_play(runtime: MatchRuntime) -> Array[CardData]:
 	var result: Array[CardData] = []
@@ -1018,6 +1027,241 @@ func test_graveyard_real_card_parsing_and_encounter_registration() -> bool:
 		return false
 	return assert_test_equal(encounter.general_deck.deck_cards.size(), 3,
 		"Loading Graveyard must preserve the Necromancer's other General cards")
+
+func test_location_background_metadata_parses_and_duplicates() -> bool:
+	var template: CardData = _graveyard_template()
+	if not assert_test_not_null(template, "The real Graveyard file must parse"):
+		return false
+	var duplicate: CardData = CardLoaderAL.duplicateCardScript(template)
+	var ordinary: CardData = CardLoaderAL.parse_card_data(
+		"Name:Ordinary location card\nTypes:Relic\nCardText:No location background.")
+	if not assert_test_equal([
+			template.location_background, duplicate.location_background, ordinary.location_background,
+		], [true, true, false],
+			"Graveyard's visual metadata must parse and copy, while ordinary cards default to false"):
+		return false
+	if not assert_test_equal(template.text_box,
+			"Play at a random location only if no Graveyard is in play. Steals cards going into discard.",
+			"Parsing visual metadata must leave the real Graveyard's printed text unchanged"):
+		return false
+	if not assert_test_equal([
+			template.goldCost, duplicate.goldCost,
+			template.location_choice, duplicate.location_choice,
+			template.castingConditions, duplicate.castingConditions,
+			template.has_keyword("Free"), duplicate.has_keyword("Free"),
+		], [0, 0, "Random", "Random",
+			["InPlayCount<=0:Name<Graveyard>"], ["InPlayCount<=0:Name<Graveyard>"],
+			true, true],
+			"The hidden flag must not change the Graveyard's cost, targeting, conditions or Free gameplay"):
+		return false
+	return assert_test_equal(template.triggered_abilities.size(), 2,
+		"The real Graveyard's two printed triggers must remain present")
+
+func test_grave_powered_ritualist_real_card_and_deck_membership() -> bool:
+	var template: CardData = _ritualist_template()
+	if not assert_test_not_null(template, "The real Grave powered Ritualist file must parse"):
+		return false
+	var ability: StaticAbility = template.static_abilities[0] if not template.static_abilities.is_empty() else null
+	if not assert_test_true(template.cardName == "Grave powered Ritualist"
+			and template.goldCost == 5
+			and template.hasType(CardData.CardType.CREATURE)
+			and [template._power, template._toughness] == [0, 0],
+			"The real Ritualist must retain its printed 5-cost 0/0 creature stats"):
+		return false
+	if not assert_test_true(template.static_abilities.size() == 1 and ability != null
+			and ability.effect_type == EffectType.Type.SET_BASE_STATS
+			and ability.effect_parameters.get("Zone", "") == "Graveyard.Controller"
+			and ability.effect_parameters.get("CountValid", "") == "Creature",
+			"The real card text must parse its controller-graveyard creature-count base stats"):
+		return false
+	var encounter: EncounterDeckList = EncounterDeckList.load_from_file(
+		"res://DeckData/Opponents/Necromancer.json")
+	if not assert_test_not_null(encounter, "The Necromancer encounter must load with the Ritualist"):
+		return false
+	var control_count: int = 0
+	var combo_count: int = 0
+	for card: CardData in encounter.control_deck.deck_cards:
+		if card.cardName == "Grave powered Ritualist":
+			control_count += 1
+	for card: CardData in encounter.combo_deck.deck_cards:
+		if card.cardName == "Grave powered Ritualist":
+			combo_count += 1
+	return assert_test_equal([control_count, combo_count], [1, 1],
+		"The real opponent deck must include one Ritualist in both control and combo")
+
+func test_ritualist_dynamic_stats_follow_graveyard_and_zone_changes() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var initial_creature: CardData = _runtime_creature(runtime, "Ritualist initial grave creature",
+		GameZone.e.GRAVEYARD_PLAYER, true, 2)
+	_runtime_creature(runtime, "Ritualist second grave creature",
+		GameZone.e.GRAVEYARD_PLAYER, true, 2)
+	var relic_template := CardData.new()
+	relic_template.cardName = "Ritualist grave noncreature"
+	relic_template.addType(CardData.CardType.RELIC)
+	runtime.createCardData(relic_template, GameZone.e.GRAVEYARD_PLAYER, true)
+	_runtime_creature(runtime, "Ritualist opposing grave creature",
+		GameZone.e.GRAVEYARD_OPPONENT, false, 2)
+
+	var direct_entry_stats: Array[int] = []
+	var direct_entry_listener: Callable = func(
+			zone: GameZone.e, card: CardData, added: bool, _deferred_draw: bool) -> void:
+		if zone == GameZone.e.LOCATION_1_PLAYER_CAMP and card.cardName == "Grave powered Ritualist" and added:
+			direct_entry_stats.assign([card.power, card.toughness])
+	runtime.data.zone_card_changed.connect(direct_entry_listener)
+	var ritualist: CardData = runtime.createCardData(_ritualist_template(),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.data.zone_card_changed.disconnect(direct_entry_listener)
+	if not assert_test_not_null(ritualist, "The real Ritualist must be directly creatable on the battlefield"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([ritualist._power, ritualist._toughness, ritualist.power, ritualist.toughness],
+			[0, 0, 2, 2],
+			"Directly created battlefield Ritualist must keep printed fields but compute two controller-graveyard creatures"):
+		runtime.shutdown()
+		return false
+
+	var added_creature: CardData = _runtime_creature(runtime, "Ritualist added grave creature",
+		GameZone.e.GRAVEYARD_PLAYER, true, 2)
+	if not assert_test_equal([ritualist.power, ritualist.toughness], [3, 3],
+			"Adding a controller graveyard creature must raise both dynamic stats"):
+		runtime.shutdown()
+		return false
+	_runtime_creature(runtime, "Ritualist later opposing creature",
+		GameZone.e.GRAVEYARD_OPPONENT, false, 2)
+	var later_relic_template := CardData.new()
+	later_relic_template.cardName = "Ritualist later grave relic"
+	later_relic_template.addType(CardData.CardType.RELIC)
+	runtime.createCardData(later_relic_template, GameZone.e.GRAVEYARD_PLAYER, true)
+	if not assert_test_equal([ritualist.power, ritualist.toughness], [3, 3],
+			"Noncreatures and the other controller's graveyard must not contribute"):
+		runtime.shutdown()
+		return false
+	if not assert_test_true(await runtime.execute_move_card(added_creature,
+			GameZone.e.HAND_PLAYER, GameZone.e.GRAVEYARD_PLAYER),
+			"A controller-graveyard creature must be movable out through the real movement path"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([ritualist.power, ritualist.toughness], [2, 2],
+			"Moving a counted creature out of the controller graveyard must lower both stats"):
+		runtime.shutdown()
+		return false
+
+	ritualist.add_temporary_effect(TemporaryEffect.create_power_boost_effect(
+		2, TemporaryEffect.Duration.END_OF_TURN, ritualist))
+	ritualist.add_temporary_effect(TemporaryEffect.create_toughness_boost_effect(
+		4, TemporaryEffect.Duration.END_OF_TURN, ritualist))
+	if not assert_test_equal([ritualist.power, ritualist.toughness], [4, 6],
+			"Additive modifiers must apply after the dynamic base value"):
+		runtime.shutdown()
+		return false
+
+	var reentry_stats: Array[Array] = []
+	var zone_listener: Callable = func(_from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+		if GameZone.is_in_play(to_zone):
+			reentry_stats.append([ritualist.power, ritualist.toughness])
+	ritualist.zone_changed.connect(zone_listener)
+	var left_battlefield: bool = await runtime.execute_move_card(ritualist,
+		GameZone.e.HAND_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(left_battlefield and ritualist.current_zone == GameZone.e.HAND_PLAYER,
+			"The Ritualist must leave play through the real movement path without a 0-toughness rule"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([ritualist.power, ritualist.toughness], [0, 0],
+			"Outside the battlefield the Ritualist must show its printed stats, not the computed base"):
+		runtime.shutdown()
+		return false
+	var reentered: bool = await runtime.execute_move_card(ritualist,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.HAND_PLAYER)
+	if not assert_test_true(reentered and [ritualist.power, ritualist.toughness] == [2, 2],
+			"Re-entering play must restore dynamic stats and clear stale temporary modifiers"):
+		runtime.shutdown()
+		return false
+	var left_again: bool = await runtime.execute_move_card(ritualist,
+		GameZone.e.HAND_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	ritualist.zone_changed.disconnect(zone_listener)
+	if not assert_test_true(left_again and [ritualist.power, ritualist.toughness] == [0, 0],
+			"A second exit must disconnect the computed base cleanly"):
+		runtime.shutdown()
+		return false
+	var synchronous_stats_ok: bool = assert_test_equal(
+		[direct_entry_stats, reentry_stats], [[2, 2], [[2, 2]]],
+		"Committed entry notifications must expose computed stats synchronously; observed %s" % [
+			str([direct_entry_stats, reentry_stats])])
+	runtime.shutdown()
+	return synchronous_stats_ok
+
+func test_ritualist_stat_loss_requests_state_based_actions() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var removed_creature: CardData = _runtime_creature(runtime, "Ritualist removed creature",
+		GameZone.e.GRAVEYARD_PLAYER, true, 2)
+	_runtime_creature(runtime, "Ritualist remaining creature", GameZone.e.GRAVEYARD_PLAYER, true, 2)
+	var ritualist: CardData = runtime.createCardData(_ritualist_template(),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	ritualist.receiveDamage(1)
+	var moved: bool = await runtime.execute_move_card(removed_creature,
+		GameZone.e.HAND_PLAYER, GameZone.e.GRAVEYARD_PLAYER)
+	await runtime.resolve_queue()
+	var result: bool = assert_test_true(moved and ritualist.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+		"A graveyard count decrease must check lethal damage against the reduced toughness")
+	runtime.shutdown()
+	return result
+
+func test_ritualist_counts_tracked_exiles_for_local_and_general() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var graveyard: CardData = runtime.createCardData(_graveyard_template(),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var tracked: CardData = await _create_graveyard_discard_card(runtime, graveyard,
+		GameZone.e.GRAVEYARD_OPPONENT)
+	if not assert_test_not_null(tracked, "The real Graveyard must create its controller-discard creature"):
+		runtime.shutdown()
+		return false
+	await runtime.resolve_queue()
+	if not assert_test_true(tracked.current_zone == GameZone.e.EXILE_OPPONENT
+			and tracked in runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT)
+			and tracked not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT),
+			"The Graveyard must leave its tracked creature physically in exile"):
+		runtime.shutdown()
+		return false
+	var local_ritualist: CardData = runtime.createCardData(_ritualist_template(),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var remote_ritualist: CardData = runtime.createCardData(_ritualist_template(),
+		GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	if not assert_test_equal([
+			local_ritualist.power, local_ritualist.toughness,
+			remote_ritualist.power, remote_ritualist.toughness,
+		], [1, 1, 0, 0],
+			"Only a same-controller, same-location Ritualist counts the tracked logical-graveyard creature"):
+		runtime.shutdown()
+		return false
+
+	var general_ritualist: CardData = runtime.createCardData(_ritualist_template(),
+		GameZone.e.HAND_COMMANDER, false)
+	_set_lieutenant_budgets(runtime, [2, 2, 1])
+	var general_cast: bool = await runtime.casting.play_general(general_ritualist,
+		GameZone.e.LOCATION_3_OPPONENT_CAMP)
+	if not assert_test_true(general_cast and general_ritualist.played_by_general,
+			"The real Ritualist must enter through an actual General cast to verify General query scope"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([general_ritualist.power, general_ritualist.toughness], [1, 1],
+			"A General-cast Ritualist must count a tracked controller graveyard card at another location"):
+		runtime.shutdown()
+		return false
+
+	var graveyard_left: bool = await runtime.execute_move_card(graveyard,
+		GameZone.e.HAND_COMMANDER, GameZone.e.LOCATION_1_OPPONENT_CAMP)
+	if not assert_test_true(graveyard_left and tracked.current_zone == GameZone.e.EXILE_OPPONENT,
+			"When Graveyard leaves, its tracked card must remain physically exiled"):
+		runtime.shutdown()
+		return false
+	var cleanup_ok: bool = assert_test_equal([
+			local_ritualist.power, local_ritualist.toughness,
+			general_ritualist.power, general_ritualist.toughness,
+			_tracked_exile_count(runtime, graveyard),
+		], [0, 0, 0, 0, 0],
+			"Leaving Graveyard must clear its logical-graveyard contribution for local and General queries")
+	runtime.shutdown()
+	return cleanup_ok
 
 func test_graveyard_general_casts_once_to_an_opponent_camp() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())

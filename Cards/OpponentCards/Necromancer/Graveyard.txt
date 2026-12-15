@@ -1,6 +1,7 @@
 Name:Graveyard
 ManaCost:0
 Types:Relic
+LocationBackground:True
 K:Free
 LocationChoice:Random
 CC:$ InPlayCount<=0:Name<Graveyard>

@@ -45,7 +45,222 @@ func runTests():
 	
 	return {"passed": passed, "failed": failed, "results": test_results}
 
+func _location_background_template(card_name: String, art: Texture2D,
+		is_location_background: bool = true) -> CardData:
+	var template := CardData.new()
+	template.cardName = card_name
+	template.addType(CardData.CardType.CREATURE)
+	template._power = 2
+	template._toughness = 2
+	template.location_background = is_location_background
+	template.cardArt = art
+	return template
+
+func _location_background_test_texture(color: Color) -> Texture2D:
+	var image: Image = Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	image.fill(color)
+	return ImageTexture.create_from_image(image)
+
+func _location_floor_material(zone: CombatZone) -> BaseMaterial3D:
+	return zone.floor_mesh.material_override as BaseMaterial3D
+
+func _location_floor_texture(zone: CombatZone) -> Texture2D:
+	var material: BaseMaterial3D = _location_floor_material(zone)
+	return material.albedo_texture if material else null
+
 # === VIEW TESTS (Animation and visual feedback tests) ===
+
+func test_location_background_tracks_real_runtime_transitions_and_reset() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var zones: Array[CombatZone] = game.game_view.combat_zones
+	if not assert_test_equal(zones.size(), 3, "The GameView must expose all three actual CombatZones"):
+		return false
+	var first_zone: CombatZone = zones[0]
+	var second_zone: CombatZone = zones[1]
+	var third_zone: CombatZone = zones[2]
+	var original_materials: Array[BaseMaterial3D] = [
+		first_zone._floor_material, second_zone._floor_material, third_zone._floor_material,
+	]
+	var original_textures: Array[Texture2D] = [
+		first_zone._floor_material.albedo_texture,
+		second_zone._floor_material.albedo_texture,
+		third_zone._floor_material.albedo_texture,
+	]
+
+	# The real card has no art file in this checkout, so its standard CardData
+	# placeholder is the expected floor image.
+	var graveyard_template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+	var graveyard: CardData = runtime.createCardData(graveyard_template,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_true(graveyard != null and graveyard.cardArt == null
+			and graveyard.location_background
+			and _location_floor_texture(first_zone) == graveyard.getArt()
+			and _location_floor_material(first_zone) != original_materials[0],
+			"Directly creating the real Graveyard must show getArt()'s placeholder on only its location"):
+		return false
+	var ordinary_template: CardData = _location_background_template("Ordinary no-background",
+		_location_background_test_texture(Color.BLUE), false)
+	var ordinary: CardData = runtime.createCardData(ordinary_template,
+		GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	if not assert_test_true(ordinary != null and not ordinary.location_background
+			and _location_floor_material(third_zone) == original_materials[2]
+			and _location_floor_texture(third_zone) == original_textures[2],
+			"An ordinary card's art must not replace another location's original floor"):
+		return false
+
+	var art_a: Texture2D = _location_background_test_texture(Color.RED)
+	var art_b: Texture2D = _location_background_test_texture(Color.GREEN)
+	var first: CardData = runtime.createCardData(
+		_location_background_template("Background A", art_a), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var second: CardData = runtime.createCardData(
+		_location_background_template("Background B", art_b), GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	if not assert_test_true(first != null and second != null
+			and _location_floor_texture(first_zone) == art_b
+			and _location_floor_material(second_zone) == original_materials[1],
+			"The latest qualifying entry must win only at its actual location"):
+		return false
+	graveyard.cardArt = _location_background_test_texture(Color.YELLOW)
+	if not assert_test_equal(_location_floor_texture(first_zone), art_b,
+			"Updating an overwritten nonwinner must not reclaim the floor"):
+		return false
+	var updated_winner_art: Texture2D = _location_background_test_texture(Color.CYAN)
+	second.cardArt = updated_winner_art
+	if not assert_test_equal(_location_floor_texture(first_zone), updated_winner_art,
+			"Changing the current owner's art must refresh its floor image"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(graveyard, GameZone.e.HAND_PLAYER,
+			GameZone.e.LOCATION_1_PLAYER_CAMP)
+			and _location_floor_texture(first_zone) == updated_winner_art,
+			"A nonwinning card leaving play must not clear the current owner's override"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(second, GameZone.e.HAND_COMMANDER,
+			GameZone.e.LOCATION_1_OPPONENT_CAMP)
+			and _location_floor_material(first_zone) == original_materials[0]
+			and _location_floor_texture(first_zone) == original_textures[0],
+			"Leaving as winner must restore the authored floor without resurrecting an overwritten card"):
+		return false
+
+	var identical_art: Texture2D = _location_background_test_texture(Color.PURPLE)
+	var identical_first: CardData = runtime.createCardData(_location_background_template(
+		"Identical background A", identical_art), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var identical_second: CardData = runtime.createCardData(_location_background_template(
+		"Identical background B", identical_art), GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	if not assert_test_true(identical_first != null and identical_second != null
+			and _location_floor_texture(first_zone) == identical_art,
+			"Later entry must own the override even when two cards share one texture"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(identical_second, GameZone.e.HAND_COMMANDER,
+			GameZone.e.LOCATION_1_OPPONENT_CAMP)
+			and _location_floor_material(first_zone) == original_materials[0]
+			and _location_floor_texture(first_zone) == original_textures[0],
+			"An identical-texture contender leaving must restore the original, not the earlier card's art"):
+		return false
+
+	var moving_art: Texture2D = _location_background_test_texture(Color.ORANGE)
+	var moving: CardData = runtime.createCardData(_location_background_template(
+		"Moving background", moving_art), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var independent_art: Texture2D = _location_background_test_texture(Color.BROWN)
+	var independent: CardData = runtime.createCardData(_location_background_template(
+		"Independent background", independent_art), GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	if not assert_test_true(moving != null and independent != null
+			and _location_floor_texture(first_zone) == moving_art
+			and _location_floor_texture(third_zone) == independent_art,
+			"Two locations must maintain independent current background owners"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(moving, GameZone.e.COMBAT_PLAYER_1,
+			GameZone.e.LOCATION_1_PLAYER_CAMP)
+			and _location_floor_texture(first_zone) == moving_art,
+			"Movement between camp and combat at one location must retain the current winner"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(moving, GameZone.e.LOCATION_2_PLAYER_CAMP,
+			GameZone.e.COMBAT_PLAYER_1)
+			and _location_floor_material(first_zone) == original_materials[0]
+			and _location_floor_texture(second_zone) == moving_art
+			and _location_floor_texture(third_zone) == independent_art,
+			"Cross-location movement must clear the old owner, set the new one, and isolate neighbors"):
+		return false
+	var moved_art: Texture2D = _location_background_test_texture(Color.DEEP_SKY_BLUE)
+	moving.cardArt = moved_art
+	if not assert_test_equal(_location_floor_texture(second_zone), moved_art,
+			"The new location must refresh the moved card's current art"):
+		return false
+	if not assert_test_true(runtime.data.remove_card_from_zone(moving)
+			and _location_floor_material(second_zone) == original_materials[1]
+			and _location_floor_texture(second_zone) == original_textures[1],
+			"Raw model removal must clear the current override"):
+		return false
+
+	# Reset is not a membership reset: ownership and its subscription must
+	# persist until this still-in-play card actually leaves its location.
+	if not assert_test_true(independent in runtime.data.get_cards_in_zone(GameZone.e.LOCATION_3_PLAYER_CAMP),
+			"The reset fixture must still be a member of its location"):
+		return false
+	runtime.data.reset_game()
+	if not assert_test_true(independent in runtime.data.get_cards_in_zone(GameZone.e.LOCATION_3_PLAYER_CAMP)
+			and _location_floor_texture(third_zone) == independent_art
+			and _location_floor_material(third_zone) != original_materials[2],
+			"GameData.reset_game() must preserve the background override while the card remains in play"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(independent, GameZone.e.HAND_PLAYER,
+			GameZone.e.LOCATION_3_PLAYER_CAMP)
+			and _location_floor_material(third_zone) == original_materials[2]
+			and _location_floor_texture(third_zone) == original_textures[2],
+			"The retained owner must remain tracked across reset and restore the floor when it later leaves"):
+		return false
+	return assert_test_true(identical_first in runtime.data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP),
+		"Reset must leave unrelated card membership intact as well")
+
+func test_location_background_material_highlight_and_compact_isolation() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var zones: Array[CombatZone] = game.game_view.combat_zones
+	var first_zone: CombatZone = zones[0]
+	var second_zone: CombatZone = zones[1]
+	var first_original: BaseMaterial3D = first_zone._floor_material
+	var second_original: BaseMaterial3D = second_zone._floor_material
+	var first_art: Texture2D = _location_background_test_texture(Color.RED)
+	var second_art: Texture2D = _location_background_test_texture(Color.GREEN)
+	var first: CardData = runtime.createCardData(_location_background_template(
+		"Highlight isolation background", first_art), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var second: CardData = runtime.createCardData(_location_background_template(
+		"Neighbor background", second_art), GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	if not assert_test_true(first != null and second != null
+			and first_zone._background_floor_material != second_zone._background_floor_material
+			and first_zone._background_floor_material != first_original
+			and second_zone._background_floor_material != second_original,
+			"Location background materials must be isolated from each other and authored materials"):
+		return false
+
+	first_zone.set_location_highlight(true)
+	if not assert_test_true(first_zone.floor_mesh.material_override == first_zone._highlight_floor_material
+			and first_zone._highlight_floor_material.albedo_texture != first_art
+			and first_zone._background_floor_material.albedo_texture == first_art
+			and _location_floor_texture(second_zone) == second_art,
+			"Highlighting must isolate the highlight material without mutating either background texture"):
+		return false
+	var refreshed_art: Texture2D = _location_background_test_texture(Color.CYAN)
+	first.cardArt = refreshed_art
+	if not assert_test_true(first_zone.floor_mesh.material_override == first_zone._highlight_floor_material
+			and first_zone._background_floor_material.albedo_texture == refreshed_art,
+			"An art refresh while highlighted must update the hidden background material only"):
+		return false
+	first_zone.set_location_highlight(false)
+	if not assert_test_equal(_location_floor_texture(first_zone), refreshed_art,
+			"Removing the highlight must reveal the refreshed card art"):
+		return false
+
+	var base_width: float = first_zone._base_mesh_size.x
+	first_zone.set_compact(true, 0.0)
+	if not assert_test_true(is_equal_approx((first_zone.floor_mesh.mesh as QuadMesh).size.x,
+			base_width * CombatZone.COMPACT_WIDTH_SCALE)
+			and _location_floor_texture(first_zone) == refreshed_art,
+			"Compact sizing must retain the correct image while cropping the actual location floor"):
+		return false
+	first_zone.set_compact(false, 0.0)
+	return assert_test_true(is_equal_approx((first_zone.floor_mesh.mesh as QuadMesh).size.x, base_width)
+			and _location_floor_texture(first_zone) == refreshed_art
+			and _location_floor_texture(second_zone) == second_art,
+			"Restoring full width must retain both independent location textures")
 
 func test_necromancers_hand_is_visible_at_its_strongest_location_only() -> bool:
 	var runtime: MatchRuntime = game.runtime
@@ -280,6 +495,65 @@ func test_graveyard_display_count_refreshes_on_events_in_small_card_and_popup() 
 	source.is_facedown = false
 	return assert_test_false(badge_leaks,
 		"Hiding a face-down popup's Background must also hide its display-value badge")
+
+func test_ritualist_dynamic_stats_refresh_in_rendered_card_views() -> bool:
+	var runtime: MatchRuntime = game.runtime
+	var ritualist_template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
+		"res://Cards/OpponentCards/Necromancer/Grave powered Ritualist.txt"))
+	_graveyard_view_creature("Rendered Ritualist first grave creature",
+		GameZone.e.GRAVEYARD_PLAYER, true)
+	_graveyard_view_creature("Rendered Ritualist second grave creature",
+		GameZone.e.GRAVEYARD_PLAYER, true)
+	var ritualist: CardData = runtime.createCardData(ritualist_template,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	ritualist.is_facedown = false
+	ritualist.dirty_data.emit()
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	var card_view: Card = game.game_view.get_card_view(ritualist)
+	if not assert_test_not_null(card_view, "The real battlefield Ritualist must have its rendered Card view"):
+		return false
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card_view)
+	var rendered_card: Card2D = popup.card_in_popup
+	if not assert_test_not_null(rendered_card, "The Ritualist popup must have an actual Card2D"):
+		return false
+	await test_runner.get_tree().process_frame
+	var initial_rendered_stats: Array[String] = [
+		card_view.power_value.text, card_view.life_value.text,
+		rendered_card.power_label.text, rendered_card.toughness_label.text,
+	]
+
+	_graveyard_view_creature("Rendered Ritualist third grave creature",
+		GameZone.e.GRAVEYARD_PLAYER, true)
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	var refreshed_rendered_stats: Array[String] = [
+		card_view.power_value.text, card_view.life_value.text,
+		rendered_card.power_label.text, rendered_card.toughness_label.text,
+	]
+	var base_colors: Array[Color] = [
+		card_view.power_value.modulate,
+		rendered_card.power_label.get_theme_color("font_color"),
+		rendered_card.toughness_label.get_theme_color("font_color"),
+	]
+	CardModifier.modify_card(ritualist, "power_boost", {"amount": 2}, "EndOfTurn")
+	await test_runner.get_tree().process_frame
+	var boosted_power: Array = [
+		card_view.power_value.text, rendered_card.power_label.text,
+		card_view.power_value.modulate, rendered_card.power_label.get_theme_color("font_color"),
+	]
+	popup.hide_popup()
+	if not assert_test_equal([initial_rendered_stats, refreshed_rendered_stats],
+		[["2", "2", "2", "2"], ["3", "3", "3", "3"]],
+		"Rendered Card and Card2D stats must initialize and refresh; observed %s" % str([
+			initial_rendered_stats, refreshed_rendered_stats])):
+		return false
+	if not assert_test_equal(base_colors, [Color.WHITE, Color.WHITE, Color.WHITE],
+			"Computed base stats must not be displayed as bonuses"):
+		return false
+	return assert_test_equal(boosted_power, ["5", "5", Color.GREEN, Color.GREEN],
+		"A power bonus on the computed base must be displayed as a bonus")
 
 func test_graveyard_selection_offers_ordinary_and_tracked_exile_cards() -> bool:
 	var runtime: MatchRuntime = game.runtime

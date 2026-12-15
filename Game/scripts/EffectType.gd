@@ -59,6 +59,7 @@ enum Type {
 	RECYCLE_CARD,
 	REDIRECT_DAMAGE,
 	CHANGE_ART,
+	SET_BASE_STATS,  # Static, self-only battlefield characteristic
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -72,6 +73,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "Rest"
 		Type.PUMP:
 			return "Pump"
+		Type.SET_BASE_STATS:
+			return "SetBaseStats"
 		Type.DRAW:
 			return "Draw"
 		Type.CREATE_TOKEN:
@@ -153,6 +156,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.REST
 		"Pump":
 			return Type.PUMP
+		"SetBaseStats":
+			return Type.SET_BASE_STATS
 		"Draw":
 			return Type.DRAW
 		"CreateToken":

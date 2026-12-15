@@ -57,7 +57,15 @@ var zone_query_modifiers: Array[Dictionary] = []
 # Casting conditions (must be met to cast the card)
 var castingConditions: Array[String] = []  # Filter strings like "YouCtrl+Grown-up"
 # Card artwork texture
-var cardArt: Texture2D
+signal art_changed
+
+var location_background: bool = false  # Hidden presentation metadata, not an ability.
+var cardArt: Texture2D:
+	set(value):
+		if cardArt == value:
+			return
+		cardArt = value
+		art_changed.emit()
 # Controller and ownership properties
 signal command_state_changed
 
@@ -83,6 +91,10 @@ var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 		if current_zone != value:
 			zone_revision += 1
 		current_zone = value
+		# Membership is already committed by GameData. Activate zone-scoped
+		# characteristics before any observer can read this new zone.
+		for ability: StaticAbility in static_abilities:
+			ability.activate_for_zone(value)
 		command_state_changed.emit()
 var damage: int = 0  # Damage dealt to this card this turn
 var is_facedown: bool = true  # Whether the card is face-down
@@ -101,6 +113,19 @@ func capture_original_stats() -> void:
 
 func get_original_stat(stat: String) -> int:
 	return _original_stats.get(stat, get(stat))
+
+## Preserve the original-stat comparison for cards without a computed base.
+func get_stat_display_reference(stat: String) -> int:
+	var override: Variant = _static_base_override(stat)
+	return int(override) if override != null else get_original_stat(stat)
+
+func _static_base_override(stat: String) -> Variant:
+	if stat in ["power", "toughness"]:
+		for ability: StaticAbility in static_abilities:
+			var value: Variant = ability.stat_base(stat)
+			if value != null:
+				return value
+	return null
 
 func get_remaining_life(deferred_damage: int = 0) -> int:
 	return maxi(0, int(self.toughness) - damage + deferred_damage)
@@ -160,6 +185,9 @@ func _set(property, value):
 func _apply_modification_layers(property_name: String, base_value):
 	"""Apply temporary effect modifications in layers"""
 	var result = base_value
+	var base_override: Variant = _static_base_override(property_name)
+	if base_override != null:
+		result = base_override
 	
 	# For arrays, duplicate to avoid modifying base
 	if result is Array:

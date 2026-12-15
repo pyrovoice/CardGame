@@ -28,8 +28,10 @@ Cards are line-based `Key:Value` files. `CardText:` must be last: the parser tre
 |---|---|
 | Card types, properties and copying | `Game/scripts/CardData.gd`; `Game/scripts/CardLoader.gd` including `duplicateCardScript()` |
 | Full and compact card text | `Game/scripts/CardLoader.gd` (`parse_card_data()`); `Shared/scripts/Card2D.gd` |
+| Location background metadata | `Game/scripts/CardLoader.gd`; `Game/scripts/combat_zone.gd` |
 | Trigger syntax and execution | `Game/scripts/CardLoader.gd` (`parse_triggered_ability()` and trigger conversion); `Game/scripts/TriggeredAbility.gd`; `Game/scripts/MatchAbilities.gd` |
 | Activated abilities and costs | `Game/scripts/CardLoader.gd` (`parse_activated_ability()`, `parse_activation_costs()`); `Game/scripts/MatchAbilities.gd`; `Game/scripts/MatchPayment.gd` |
+| Static stat abilities | `Game/scripts/CardLoader.gd` (`parse_abilities()`); `Game/scripts/StaticAbility.gd`; `Game/scripts/CardData.gd` (stat layers) |
 | Replacement effects | `Game/scripts/CardLoader.gd` (`parse_replacement_effect()`); `Shared/scripts/Abilities/ReplacementEffects/`; `Shared/scripts/Abilities/Events/EventResolver.gd` |
 | Additional costs and casting conditions | `Game/scripts/CardLoader.gd` (`parse_additional_costs()`, `parse_casting_conditions()`); `Game/scripts/MatchPayment.gd` |
 | Effect names and implementation | `Game/scripts/EffectType.gd`; `Shared/scripts/Abilities/EffectFactory.gd`; the matching file in `Shared/scripts/Abilities/Effects/` and its event rule in `Shared/scripts/Abilities/Events/Rules/` |

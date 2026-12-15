@@ -106,6 +106,12 @@ func parse_card_data(card_text: String) -> CardData:
 	
 	if "Countdown" in properties:
 		card_data.countdown = int(properties["Countdown"])
+	if "LocationBackground" in properties:
+		var value: String = properties["LocationBackground"].to_lower()
+		if value in ["true", "false"]:
+			card_data.location_background = value == "true"
+		else:
+			push_error("CardLoader: invalid LocationBackground value '" + value + "'")
 	for keyword: String in properties.get("K", []):
 		card_data.add_keyword(keyword.strip_edges())
 	for query_line: String in properties.get("Q", []):
@@ -446,6 +452,14 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 			for line: String in properties[key]:
 				var parts: PackedStringArray = line.split(" | ")
 				var parameters: Dictionary = _parse_effect_parameters_from_parts(Array(parts).slice(1))
+				if parts[0] == "AB$ SetBaseStats":
+					if parameters.get("Zone", "") != "Graveyard.Controller" or parameters.get("CountValid", "") not in ["Creature", "Card"]:
+						push_error("Unsupported SetBaseStats query: " + line)
+						continue
+					var base_ability := StaticAbility.new(card_data, EffectType.Type.SET_BASE_STATS)
+					base_ability.effect_parameters = parameters
+					abilities.append(base_ability)
+					continue
 				if parts[0] != "AB$ Pump" or not parameters.has("CountValid") or not (parameters.has("PowerBonus") or parameters.has("ToughnessBonus")):
 					push_error("Unsupported static stat ability: " + line)
 					continue
@@ -1504,6 +1518,7 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.lingering_trigger = original.lingering_trigger
 	copy.location_choice = original.location_choice
 	copy.general_timing = original.general_timing
+	copy.location_background = original.location_background
 	copy.display_values = original.display_values.duplicate(true)
 	copy.zone_query_modifiers = original.zone_query_modifiers.duplicate(true)
 	copy._original_stats = original._original_stats.duplicate()

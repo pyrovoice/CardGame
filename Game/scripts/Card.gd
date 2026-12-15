@@ -212,7 +212,7 @@ func _update_badges() -> void:
 	stats_badge.visible = face_up and (is_artifact or is_creature) and (in_play or (in_hand and not is_small))
 	power_value.text = str(cardData.durability if artifact_only else cardData.power)
 	power_value.modulate = Card2D.stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.WHITE) if artifact_only \
-		else Card2D.stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE)
+		else Card2D.stat_color(cardData.power, cardData.get_stat_display_reference("power"), Color.WHITE)
 	var displayed_life: int = cardData.get_remaining_life(pending_combat_damage) if in_play else int(cardData.toughness)
 	life_value.text = str(displayed_life) + (" D" + str(cardData.durability) if is_artifact and is_creature else "")
 	life_value.modulate = Card2D.stat_color(displayed_life, cardData.toughness if in_play else cardData.get_original_stat("toughness"), Color.WHITE)

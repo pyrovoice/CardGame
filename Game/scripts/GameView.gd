@@ -285,6 +285,7 @@ func setup(is_headless: bool = false) -> void:
 	for hand_zone: GameZone.e in LIEUTENANT_HAND_ZONES:
 		_sync_lieutenant_hand_count(hand_zone)
 	for zone: CombatZone in combat_zones:
+		zone.bind_background_model(data, combat_zones.find(zone))
 		var combat_window := VisualOverflowWindow.new()
 		zone.ally_side.overflow_window = combat_window
 		zone.opponent_side.overflow_window = combat_window

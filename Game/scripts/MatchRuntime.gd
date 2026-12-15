@@ -278,6 +278,9 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 	if not game_data.validate_card_destination(new_card_data, destination_zone):
 		return null
 
+	for ability: StaticAbility in new_card_data.static_abilities:
+		ability.prepare_zone_lifecycle(self)
+
 	# Add to zone first
 	if game_data.add_card_to_zone(new_card_data, destination_zone, -1, false, compartment_source) < 0:
 		push_error("createCardData: could not add card to destination")

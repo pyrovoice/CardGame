@@ -56,6 +56,8 @@ func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, ind
 		return false
 	if not _game.game_data.validate_card_destination(card, destination):
 		return false
+	for ability: StaticAbility in card.static_abilities:
+		ability.prepare_zone_lifecycle(_game)
 	if _game.game_data.move_card(card, destination, index, combat_column, defer_draw_view,
 			compartment_source) < 0:
 		push_error("apply_card_movement: could not move " + card.cardName)
@@ -166,6 +168,8 @@ func unregister_abilities(card: CardData) -> void:
 	for ability: ActivatedAbility in card.activated_abilities:
 		ability.unregister_from_game(_game)
 	_remove_continuous_abilities(card)
+	for ability: StaticAbility in card.static_abilities:
+		ability.forget_zone_lifecycle()
 	card.unsubscribe_from_game_signals(_game)
 
 func _expire_damage_redirections(card: CardData) -> void:
@@ -179,9 +183,12 @@ func _apply_continuous_abilities(card: CardData) -> void:
 	for ability: ReplacementAbility in card.replacement_abilities:
 		ability.apply_to_game(_game)
 
-func _remove_continuous_abilities(card: CardData) -> void:
+func _remove_continuous_abilities(card: CardData, include_base_stats: bool = true) -> void:
+	# Base-stat abilities disconnect on the committed transition. A delayed
+	# presentation must not disconnect one that has since re-entered play.
 	for ability: StaticAbility in card.static_abilities:
-		ability.remove_from_game(_game)
+		if include_base_stats or ability.effect_type != EffectType.Type.SET_BASE_STATS:
+			ability.remove_from_game(_game)
 	for ability: ReplacementAbility in card.replacement_abilities:
 		ability.remove_from_game(_game)
 
@@ -252,7 +259,7 @@ func _enter_graveyard(card: CardData, destination: GameZone.e, origin: GameZone.
 		synchronize_zone_abilities(card, origin)
 		_game.emit_game_event(TriggeredAbility.GameEventType.CARD_DIED, card)
 	if GameZone.is_in_play(origin):
-		_remove_continuous_abilities(card)
+		_remove_continuous_abilities(card, false)
 	synchronize_zone_abilities(card, destination)
 	_publish_zone_change(card, origin, destination, revision)
 	_game.presentation.destroy_card(card)
@@ -275,6 +282,6 @@ func _move_generic(card: CardData, destination: GameZone.e, origin: GameZone.e, 
 	if _game.is_gameplay_cancelled():
 		return
 	if GameZone.is_in_play(origin):
-		_remove_continuous_abilities(card)
+		_remove_continuous_abilities(card, false)
 	synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
 	_publish_zone_change(card, origin, destination, revision)

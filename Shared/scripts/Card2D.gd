@@ -215,8 +215,8 @@ func update_display():
 		stat_separator.show()
 		power_label.text = str(cardData.power)
 		toughness_label.text = str(cardData.toughness) + (" D" + str(cardData.durability) if cardData.hasSubtype("Artifact") else "")
-		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_original_stat("power"), Color.WHITE))
-		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_original_stat("toughness"), Color.WHITE))
+		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_stat_display_reference("power"), Color.WHITE))
+		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_stat_display_reference("toughness"), Color.WHITE))
 	else:
 		power_background.visible = false
 	_layout_stat_labels()

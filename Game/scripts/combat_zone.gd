@@ -35,8 +35,94 @@ var _base_collision_size: Vector3
 var _resize_tween: Tween = null
 var _floor_material: BaseMaterial3D
 var _highlight_floor_material: StandardMaterial3D
+var _background_floor_material: BaseMaterial3D
+var _location_highlighted: bool = false
+var _background_model: GameData
+var _background_location_index: int = -1
+var _background_cards: Dictionary[CardData, bool] = {}
+var _background_card: CardData
 var _authored_grid_x: Dictionary[GridContainer3D, float] = {}
 var location_data: CombatLocationData
+
+## Observe committed model transitions, not animated Card node reparenting.
+func bind_background_model(data: GameData, location_index: int) -> void:
+	if _background_model == data and _background_location_index == location_index:
+		return
+	_unbind_background_model()
+	_background_model = data
+	_background_location_index = location_index
+	if not data:
+		return
+	data.zone_card_changed.connect(_on_background_membership_changed)
+	# Normal setup binds before cards enter. For an already populated model,
+	# seed in zone/list order; the model does not retain historical entry order.
+	for zone: GameZone.e in GameZone.zones_at_location(location_index):
+		for card: CardData in data.get_cards_in_zone(zone):
+			_track_background_card(card)
+
+func _unbind_background_model() -> void:
+	if _background_model:
+		_background_model.zone_card_changed.disconnect(_on_background_membership_changed)
+	_reset_background()
+	_background_model = null
+	_background_location_index = -1
+
+func _reset_background() -> void:
+	_set_background_card(null)
+	for card: CardData in _background_cards:
+		card.zone_changed.disconnect(_on_background_zone_changed.bind(card))
+	_background_cards.clear()
+
+func _on_background_membership_changed(zone: GameZone.e, card: CardData, added: bool, _deferred_draw: bool) -> void:
+	# Removal notifications also occur halfway through moves. Wait for the
+	# completed zone_changed signal before deciding whether this location was left.
+	if added and GameZone.location_index_of(zone) == _background_location_index:
+		_track_background_card(card)
+
+func _track_background_card(card: CardData) -> void:
+	if not card.location_background or _background_cards.has(card):
+		return
+	_background_cards[card] = true
+	card.zone_changed.connect(_on_background_zone_changed.bind(card))
+	_set_background_card(card)
+
+func _on_background_zone_changed(_from_zone: GameZone.e, to_zone: GameZone.e, card: CardData) -> void:
+	if GameZone.location_index_of(to_zone) == _background_location_index:
+		return  # Same-location moves must not reclaim priority.
+	if _background_card == card:
+		_set_background_card(null)  # Deliberately never restore an older card.
+	card.zone_changed.disconnect(_on_background_zone_changed.bind(card))
+	_background_cards.erase(card)
+
+func _set_background_card(card: CardData) -> void:
+	if _background_card:
+		_background_card.art_changed.disconnect(_update_background_art)
+	_background_card = card
+	if card:
+		card.art_changed.connect(_update_background_art)
+	_update_background_art()
+
+func _update_background_art() -> void:
+	if _background_card and _floor_material:
+		if not _background_floor_material:
+			_background_floor_material = _floor_material.duplicate() as BaseMaterial3D
+			_background_floor_material.albedo_color = Color.WHITE
+		_background_floor_material.albedo_texture = _background_card.getArt()
+	elif _background_floor_material:
+		_background_floor_material.albedo_texture = null
+	_apply_floor_material()
+
+func _apply_floor_material() -> void:
+	if not is_instance_valid(floor_mesh) or not _floor_material:
+		return
+	if _location_highlighted:
+		floor_mesh.material_override = _highlight_floor_material
+	elif _background_card and _background_floor_material:
+		floor_mesh.material_override = _background_floor_material
+	else:
+		floor_mesh.material_override = _floor_material
+	if floor_mesh.mesh is QuadMesh:
+		_set_floor_width((floor_mesh.mesh as QuadMesh).size.x)
 
 func bind_location(data: CombatLocationData) -> void:
 	if location_data:
@@ -73,6 +159,7 @@ func _update_lingering() -> void:
 		lingering_label.text = "\n".join(names)
 
 func _exit_tree() -> void:
+	_unbind_background_model()
 	if location_data:
 		_unbind_location()
 
@@ -102,11 +189,8 @@ func set_location_highlight(active: bool) -> void:
 		if not _highlight_floor_material:
 			_highlight_floor_material = StandardMaterial3D.new()
 			_highlight_floor_material.albedo_color = Color(1.0, 0.9, 0.2)
-		floor_mesh.material_override = _highlight_floor_material
-	else:
-		floor_mesh.material_override = _floor_material
-	if floor_mesh.mesh is QuadMesh:
-		_set_floor_width((floor_mesh.mesh as QuadMesh).size.x)
+	_location_highlighted = active
+	_apply_floor_material()
 
 func set_compact(compact: bool, duration: float = _DEFAULT_RESIZE_DURATION) -> void:
 	"""Smoothly shrink (or restore) this zone's floor and collision width for the overview.
@@ -154,6 +238,8 @@ func _set_floor_width(width: float) -> void:
 		_set_floor_uv(_floor_material, scale_x)
 	if _highlight_floor_material:
 		_set_floor_uv(_highlight_floor_material, scale_x)
+	if _background_floor_material:
+		_set_floor_uv(_background_floor_material, scale_x)
 
 func _set_floor_uv(material: BaseMaterial3D, scale_x: float) -> void:
 	# Only the horizontal transform changes; retain authored vertical/depth UVs.
@@ -203,6 +289,7 @@ func _ready() -> void:
 	ally_side.card_views.child_exiting_tree.connect(_on_child_exiting)
 	opponent_side.card_views.child_entered_tree.connect(_on_child_change)
 	opponent_side.card_views.child_exiting_tree.connect(_on_child_exiting)
+	_update_background_art()
 	
 func _on_child_exiting(node: Node) -> void:
 	_update_total_strength(node)
