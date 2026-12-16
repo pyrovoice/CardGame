@@ -370,6 +370,9 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 		if cast_location < 0:
 			cast_location = 0 if cardData.playerControlled else GameZone.location_index_of(_default_combat_zone_for_opponent_card(cardData))
 		cardData.last_battlefield_location = cast_location
+		await emit_game_event(TriggeredAbility.GameEventType.SPELL_CAST, cardData)
+		if is_gameplay_cancelled():
+			return OperationResult.new(OperationResult.Status.CANCELLED)
 		var cast: OperationResult = await _executeSpellWithTargets(cardData, spell_targets, context)
 		if cast.status == OperationResult.Status.CANCELLED:
 			return cast

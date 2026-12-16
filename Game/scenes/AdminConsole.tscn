@@ -18,7 +18,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 offset_left = 318.0
 offset_top = 174.0
-offset_right = -388.0
+offset_right = -345.0
 offset_bottom = -259.0
 grow_horizontal = 2
 grow_vertical = 2
@@ -71,3 +71,33 @@ offset_top = 281.0
 offset_right = 737.0
 offset_bottom = 313.0
 text = "Win Fight"
+
+[node name="PlayEnemyCard" type="Button" parent="."]
+layout_mode = 0
+offset_left = 430.0
+offset_top = 328.0
+offset_right = 520.0
+offset_bottom = 360.0
+text = "Play Enemy"
+
+[node name="EnemyCardName" type="TextEdit" parent="."]
+layout_mode = 0
+offset_left = 533.0
+offset_top = 328.0
+offset_right = 678.0
+offset_bottom = 360.0
+placeholder_text = "Enemy Card Name"
+
+[node name="EnemyLocation" type="OptionButton" parent="."]
+layout_mode = 0
+offset_left = 690.0
+offset_top = 328.0
+offset_right = 788.0
+offset_bottom = 360.0
+
+[node name="EnemyCardStatus" type="Label" parent="."]
+layout_mode = 0
+offset_left = 430.0
+offset_top = 363.0
+offset_right = 788.0
+offset_bottom = 386.0

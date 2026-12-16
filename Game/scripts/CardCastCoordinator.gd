@@ -19,6 +19,55 @@ func play_general(card: CardData, destination: GameZone.e) -> bool:
 		_run_play.bind(card, destination, null, false, true), card)
 	return result == true
 
+func play_admin(card: CardData, destination: GameZone.e, as_general: bool) -> bool:
+	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.CAST,
+		_run_admin_play.bind(card, destination, as_general), card)
+	return result == true
+
+func _run_admin_play(session: InteractionCoordinator.Session, card: CardData, destination: GameZone.e, as_general: bool) -> bool:
+	session.add_cleanup(_game.presentation.refresh_highlights)
+	if not card or not _game._canPlayCard(_game.game_data.get_card_zone(card)) \
+			or not GameZone.is_in_play(destination):
+		push_error("Admin cast requires a card in hand and a valid location")
+		return false
+	var previous_general: bool = card.played_by_general
+	var previous_location: int = card.casting_location
+	card.played_by_general = as_general
+	card.casting_location = GameZone.location_index_of(destination)
+	var played: bool = await _execute_admin_play(session, card, destination)
+	card.casting_location = previous_location
+	if not played:
+		card.played_by_general = previous_general
+	return played
+
+func _execute_admin_play(session: InteractionCoordinator.Session, card: CardData, destination: GameZone.e) -> bool:
+	var targets: Array[CardData] = []
+	if card.hasType(CardData.CardType.SPELL):
+		for effect: Dictionary in card.spell_effects:
+			var parameters: Dictionary = effect.get("effect_parameters", {})
+			if not Effect.requires_target(parameters):
+				continue
+			var pool: Array[CardData] = resolve_spell_target_pool(parameters["ValidTargets"], card)
+			if pool.is_empty():
+				if not parameters.get("Optional", false):
+					push_warning("Admin: no valid target for " + card.cardName)
+					return false
+				targets.append(null)
+			else:
+				targets.append(pool.pick_random())
+		if not validate_spell_targets(card, targets).success:
+			return false
+	var origin: GameZone.e = _game.game_data.get_card_zone(card)
+	if not await _game.presentation.prepare_cast(session, card, origin) or not session.is_open:
+		return false
+	if _game.game_data.get_card_zone(card) != origin:
+		push_warning("Admin: card moved while preparing to cast")
+		return false
+	if card.hasType(CardData.CardType.SPELL) and not validate_spell_targets(card, targets).success:
+		return false
+	var result: OperationResult = await _game._executeCardPlay(card, targets, destination)
+	return session.is_open and result.success
+
 func _run_play(session: InteractionCoordinator.Session, card_data: CardData, destination: GameZone.e, selections: MatchSelections.CardPlaySelections, pay_cost: bool, general_payment: bool) -> bool:
 	session.add_cleanup(_game.presentation.refresh_highlights)
 	if not card_data:

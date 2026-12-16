@@ -6793,3 +6793,178 @@ func test_death_from_the_grave_targeting() -> bool:
 
 	print("✅ Death-from-the-Grave targeting UI test passed!")
 	return true
+
+func _admin_console_template(card_name: String) -> CardData:
+	for template: CardData in CardLoaderAL.opponentCards:
+		if template.cardName.to_lower() == card_name.to_lower():
+			return template
+	return null
+
+func _admin_console_cast(console: AdminConsole) -> bool:
+	console.play_enemy_button.pressed.emit()
+	for _frame: int in range(180):
+		await test_runner.get_tree().process_frame
+		if console.visible and not console.play_enemy_button.disabled:
+			return true
+	return false
+
+func _admin_console_cleanup(console: AdminConsole) -> void:
+	if is_instance_valid(console):
+		console.queue_free()
+		await test_runner.get_tree().process_frame
+
+func _admin_lingering_counts() -> Array[int]:
+	var counts: Array[int] = []
+	for index: int in range(game.game_data.combatLocationDatas.size()):
+		counts.append(game.game_data.get_combat_location(index).lingering_effects.size())
+	return counts
+
+func _admin_find_opponent_card(card_name: String) -> CardData:
+	for index: int in range(3):
+		for card: CardData in game.game_data.get_cards_in_zone(GameZone.camp_zone_for(index, false)):
+			if card.cardName == card_name:
+				return card
+	return null
+
+func test_admin_enemy_ui_random_default_and_fixed_locations() -> bool:
+	var template: CardData = _admin_console_template("Wrath of Above")
+	if not assert_test_not_null(template, "Use the real opponent Wrath card definition"):
+		return false
+	var console: AdminConsole = load("res://Game/scenes/AdminConsole.tscn").instantiate()
+	console.game = game
+	test_runner.add_child(console)
+	await test_runner.get_tree().process_frame
+	if not assert_test_equal(console.enemy_location.item_count, 4,
+			"Admin location dropdown must expose Random and the three locations"):
+		await _admin_console_cleanup(console)
+		return false
+	if not assert_test_equal(console.enemy_location.get_item_text(console.enemy_location.selected),
+			"Random", "Admin location selection defaults to Random"):
+		await _admin_console_cleanup(console)
+		return false
+	console.enemy_card_input.text = "Wrath of Above"
+	var initial_budgets: Array[int] = []
+	for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+		initial_budgets.append(lieutenant.gold.getValue())
+	var initial_player_gold: int = game.game_data.player_gold.getValue()
+	if not assert_test_true(await _admin_console_cast(console),
+			"Pressing the real admin button casts at a random location"):
+		await _admin_console_cleanup(console)
+		return false
+	var expected_counts: Array[int] = _admin_lingering_counts()
+	if not assert_test_equal(expected_counts.reduce(func(total: int, n: int) -> int: return total + n, 0),
+			1, "The default Random selection creates exactly one Wrath"):
+		await _admin_console_cleanup(console)
+		return false
+	for selected: int in [1, 2, 3]:
+		console.enemy_location.select(selected)
+		expected_counts[selected - 1] += 1
+		if not assert_test_true(await _admin_console_cast(console),
+				"Admin button must cast with dropdown selection " + str(selected)):
+			await _admin_console_cleanup(console)
+			return false
+		if not assert_test_equal(_admin_lingering_counts(), expected_counts,
+				"Left, Middle and Right selections must cast at their exact locations"):
+			await _admin_console_cleanup(console)
+			return false
+		if not assert_test_true(console.visible and not console.play_enemy_button.disabled
+				and console.enemy_card_status.text.is_empty(),
+				"Successful UI casts restore the console without an error status"):
+			await _admin_console_cleanup(console)
+			return false
+	var budgets_after: Array[int] = []
+	for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+		budgets_after.append(lieutenant.gold.getValue())
+	var passed: bool = assert_test_equal([budgets_after, game.game_data.player_gold.getValue()],
+		[initial_budgets, initial_player_gold],
+		"Admin casts ignore Wrath's printed cost and casting conditions without spending gold")
+	await _admin_console_cleanup(console)
+	return passed
+
+func test_admin_enemy_ui_assigns_lieutenant_role_or_general_provenance() -> bool:
+	var template: CardData = _admin_console_template("Graveyard")
+	if not assert_test_not_null(template, "Use the real opponent Graveyard definition"):
+		return false
+	var console: AdminConsole = load("res://Game/scenes/AdminConsole.tscn").instantiate()
+	console.game = game
+	test_runner.add_child(console)
+	await test_runner.get_tree().process_frame
+	console.enemy_card_input.text = "Graveyard"
+	console.enemy_location.select(2)
+	var budgets_before: Array[int] = []
+	for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+		budgets_before.append(lieutenant.gold.getValue())
+	if not assert_test_true(await _admin_console_cast(console),
+			"An opponent card outside the General deck casts as the selected Lieutenant"):
+		await _admin_console_cleanup(console)
+		return false
+	var lieutenant_card: CardData = _admin_find_opponent_card("Graveyard")
+	if not assert_test_not_null(lieutenant_card, "Lieutenant's Graveyard enters play"):
+		await _admin_console_cleanup(console)
+		return false
+	var lieutenant_role: String = game.game_data.lieutenant_datas[1].role
+	if not assert_test_equal([lieutenant_card.lieutenant_role, lieutenant_card.played_by_general],
+			[lieutenant_role, false],
+			"Lieutenant casts carry the chosen Lieutenant role, not General provenance"):
+		await _admin_console_cleanup(console)
+		return false
+	game.game_data.encounter_deck_list.general_deck = DeckList.new([template])
+	console.enemy_location.select(1)
+	if not assert_test_true(await _admin_console_cast(console),
+			"The same card name in the General deck casts through the General route"):
+		await _admin_console_cleanup(console)
+		return false
+	var general_card: CardData = null
+	for card: CardData in game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_OPPONENT_CAMP):
+		if card.cardName == "Graveyard":
+			general_card = card
+	if not assert_test_not_null(general_card, "General's Graveyard enters at the selected location"):
+		await _admin_console_cleanup(console)
+		return false
+	var passed: bool = assert_test_true(general_card.played_by_general
+			and general_card.lieutenant_role.is_empty(),
+			"General casts retain General provenance and have no Lieutenant role")
+	if passed:
+		passed = assert_test_equal(budgets_before, [
+			game.game_data.lieutenant_datas[0].gold.getValue(),
+			game.game_data.lieutenant_datas[1].gold.getValue(),
+			game.game_data.lieutenant_datas[2].gold.getValue(),
+		], "Neither route spends Lieutenant gold")
+	await _admin_console_cleanup(console)
+	return passed
+
+func test_admin_enemy_spell_no_legal_target_cleans_up_without_spellcast() -> bool:
+	var template: CardData = CardData.new()
+	template.cardName = "Admin No-Target Spell Fixture"
+	template.addType(CardData.CardType.SPELL)
+	template.spell_effects = [{
+		"effect_type": EffectType.Type.DEAL_DAMAGE,
+		"effect_parameters": {"ValidTargets": "Creature+Card.OppCtrl", "NumDamage": 1},
+	}]
+	CardLoaderAL.opponentCards.append(template)
+	var console: AdminConsole = load("res://Game/scenes/AdminConsole.tscn").instantiate()
+	console.game = game
+	test_runner.add_child(console)
+	await test_runner.get_tree().process_frame
+	console.enemy_card_input.text = template.cardName
+	var hands_before: int = 0
+	for zone: GameZone.e in [GameZone.e.HAND_COMMANDER, GameZone.e.HAND_AGGRO,
+			GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO]:
+		hands_before += game.game_data.get_cards_in_zone(zone).size()
+	var spell_events: Array[CardData] = []
+	game.runtime.spell_cast.connect(func(card: CardData) -> void: spell_events.append(card))
+	var clicked: bool = await _admin_console_cast(console)
+	var hands_after: int = 0
+	for zone: GameZone.e in [GameZone.e.HAND_COMMANDER, GameZone.e.HAND_AGGRO,
+			GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO]:
+		hands_after += game.game_data.get_cards_in_zone(zone).size()
+	var passed: bool = assert_test_true(clicked and console.visible
+			and not console.play_enemy_button.disabled
+			and console.enemy_card_status.text.contains("Could not play enemy card")
+			and hands_after == hands_before
+			and spell_events.is_empty()
+			and not game.runtime.interactions.is_busy(),
+			"No legal mandatory target must fail, destroy its temporary card, emit no SpellCast, and restore the UI")
+	CardLoaderAL.opponentCards.erase(template)
+	await _admin_console_cleanup(console)
+	return passed

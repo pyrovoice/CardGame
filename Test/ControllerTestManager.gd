@@ -14058,3 +14058,153 @@ func test_adventure_combat_result_is_reported_once() -> bool:
 	if not assert_test_equal(run.exploration_points, 1, "Repeated combat-end checks award the fight only once"):
 		return false
 	return assert_test_equal(run.life, 2, "Reported result preserves remaining life")
+
+func test_admin_cast_ignores_conditions_and_costs_and_keeps_controller_role() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Admin Forced Enemy\nManaCost:8\nTypes:Creature\nPower:2\nToughness:2\n" +
+		"CC:$ LocationDanger>=99\n" +
+		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Creature | Count 3")
+	if not assert_test_true(template.castingConditions.size() == 1
+			and template.additionalCosts.size() == 1,
+			"Fixture must carry both a failing condition and an unpayable additional cost"):
+		runtime.shutdown()
+		return false
+	var lieutenant: LieutenantData = runtime.data.get_lieutenant_data_by_role("aggro")
+	var lieutenant_index: int = runtime.data.lieutenant_datas.find(lieutenant)
+	var lieutenant_camp: GameZone.e = GameZone.camp_zone_for(lieutenant_index, false)
+	var lieutenant_combat: GameZone.e = GameZone.combat_zone_for(lieutenant_index, false)
+	lieutenant.gold.setValue(0)
+	var watcher: CardData = _runtime_creature(runtime, "Admin zone-change watcher",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var zone_trigger := TriggeredAbility.new(watcher,
+		TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, EffectType.Type.ADD_GOLD)
+	zone_trigger.effect_parameters = {"Amount": 1}
+	zone_trigger.trigger_conditions = {
+		TriggeredAbility.TriggerCondition.VALID_CARD: "Card.OppCtrl",
+		TriggeredAbility.TriggerCondition.ORIGIN: "Battlefield",
+		TriggeredAbility.TriggerCondition.DESTINATION: "Combat",
+	}
+	watcher.triggered_abilities.append(zone_trigger)
+	zone_trigger.register_to_game(runtime)
+	var lieutenant_card: CardData = runtime.createCardData(template, lieutenant.hand_zone, false)
+	lieutenant_card.lieutenant_role = lieutenant.role
+	var changes: Array = []
+	runtime.card_changed_zones.connect(func(card: CardData, origin: GameZone.e,
+			destination: GameZone.e) -> void:
+		if card == lieutenant_card:
+			changes.append([origin, destination]))
+	var passed: bool = await runtime.casting.play_admin(lieutenant_card,
+		lieutenant_combat, false)
+	if not assert_test_true(passed
+			and lieutenant_card.current_zone == lieutenant_camp
+			and lieutenant_card.lieutenant_role == lieutenant.role
+			and not lieutenant_card.played_by_general
+			and lieutenant.gold.getValue() == 0
+			and changes == [[lieutenant.hand_zone, lieutenant_camp]],
+			"Admin cast bypasses conditions and costs, keeps its role, and publishes normal entry movement"):
+		runtime.shutdown()
+		return false
+	var player_gold: int = runtime.data.player_gold.getValue()
+	if not assert_test_true(await runtime.execute_move_card(lieutenant_card, lieutenant_combat),
+			"Admin-created permanent must still use normal battlefield movement"):
+		runtime.shutdown()
+		return false
+	await runtime.resolve_queue()
+	if not assert_test_equal(changes, [
+			[lieutenant.hand_zone, lieutenant_camp],
+			[lieutenant_camp, lieutenant_combat],
+		], "Admin-cast cards retain the ordinary zone-change event sequence"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(runtime.data.player_gold.getValue(), player_gold + 1,
+			"An existing registered zone-change trigger still resolves after the admin cast"):
+		runtime.shutdown()
+		return false
+
+	runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
+	var general_card: CardData = runtime.createCardData(template, GameZone.e.HAND_COMMANDER, false)
+	passed = await runtime.casting.play_admin(general_card, GameZone.e.COMBAT_OPPONENT_3, true)
+	if not assert_test_true(passed
+			and general_card.current_zone == GameZone.e.LOCATION_3_OPPONENT_CAMP
+			and general_card.played_by_general
+			and general_card.lieutenant_role.is_empty(),
+			"Admin General casts use General provenance rather than a Lieutenant role"):
+		runtime.shutdown()
+		return false
+	var budgets: Array[int] = []
+	for data: LieutenantData in runtime.data.lieutenant_datas:
+		budgets.append(data.gold.getValue())
+	passed = assert_test_equal(budgets, [0, 0, 0],
+		"Neither admin cast spends gold, including the General's printed cost")
+	runtime.shutdown()
+	return passed
+
+func test_normal_and_admin_spell_cast_emit_once_and_resolve_registered_trigger() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var watcher: CardData = _runtime_creature(runtime, "SpellCast watcher",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var triggered := TriggeredAbility.new(watcher,
+		TriggeredAbility.GameEventType.SPELL_CAST, EffectType.Type.ADD_GOLD)
+	triggered.effect_parameters = {"Amount": 1}
+	triggered.exhausts_on_use = false
+	watcher.triggered_abilities.append(triggered)
+	triggered.register_to_game(runtime)
+	var events: Array[CardData] = []
+	runtime.spell_cast.connect(func(card: CardData) -> void: events.append(card))
+	var starting_gold: int = runtime.data.player_gold.getValue()
+
+	var normal_spell: CardData = runtime.createCardData(
+		_general_spell_template("Normal SpellCast Event", 0), GameZone.e.HAND_PLAYER, true)
+	var normal_played: bool = await runtime.casting.play(
+		normal_spell, GameZone.e.LOCATION_1_PLAYER_CAMP, null, false)
+	await runtime.resolve_queue()
+	var target: CardData = _runtime_creature(runtime, "Automatic admin target",
+		GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 3)
+	var target_power: int = target.power
+	var admin_spell_template: CardData = _general_spell_template("Admin SpellCast Event", 0)
+	admin_spell_template.spell_effects = [{
+		"effect_type": EffectType.Type.PUMP,
+		"effect_parameters": {
+			"ValidTargets": "Creature+Card.OppCtrl",
+			"PowerBonus": 1,
+			"Duration": "Permanent",
+		},
+	}]
+	var admin_spell: CardData = runtime.createCardData(
+		admin_spell_template, GameZone.e.HAND_COMMANDER, false)
+	var admin_played: bool = await runtime.casting.play_admin(
+		admin_spell, GameZone.e.COMBAT_OPPONENT_2, true)
+	await runtime.resolve_queue()
+	if not assert_test_true(normal_played and admin_played
+			and events == [normal_spell, admin_spell]
+			and target.power == target_power + 1,
+			"Normal and admin spells emit once; admin automatically selects its sole legal target"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(runtime.data.player_gold.getValue(), starting_gold + 2,
+			"The registered SpellCast TriggeredAbility must resolve once for each successful path"):
+		runtime.shutdown()
+		return false
+
+	if not assert_test_true(await runtime.execute_move_card(target, GameZone.e.HAND_AGGRO),
+			"Remove the sole valid target before testing mandatory-target failure"):
+		runtime.shutdown()
+		return false
+	var no_target_template: CardData = _general_spell_template("Uncastable Admin Spell", 0)
+	no_target_template.spell_effects = [{
+		"effect_type": EffectType.Type.DEAL_DAMAGE,
+		"effect_parameters": {"ValidTargets": "Creature+Card.OppCtrl", "NumDamage": 1},
+	}]
+	var no_target_spell: CardData = runtime.createCardData(
+		no_target_template, GameZone.e.HAND_AGGRO, false)
+	var failed: bool = await runtime.casting.play_admin(
+		no_target_spell, GameZone.e.COMBAT_OPPONENT_1, false)
+	if not assert_test_true(not failed and events.size() == 2
+			and no_target_spell.current_zone == GameZone.e.HAND_AGGRO
+			and not runtime.interactions.is_busy(),
+			"Failed mandatory targeting emits no SpellCast, preserves origin, and releases the cast session"):
+		runtime.shutdown()
+		return false
+	runtime.shutdown()
+	return true
