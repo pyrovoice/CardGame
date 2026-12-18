@@ -25,7 +25,8 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			return []
 		if not require_owner():
 			return []
-		game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER))
+		game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER),
+			event.source, event.parameters.get("Cause", "Effect") == "Combat")
 		applied_amount = maxi(damage, 0)
 		if event.parameters.get("Cause", "Effect") == "Combat":
 			game_context.combat.record_location_combat_damage(location_index,
@@ -43,9 +44,13 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var combat_damage: bool = event.parameters.get("Cause", "Effect") == "Combat"
 	if combat_damage:
 		game_context.presentation.defer_combat_damage(target, damage)
+	var remaining_life: int = target.get_remaining_life()
 	target.receiveDamage(damage)
 	applied_amount = damage
 	applied_data = {"amount": damage, "target": target, "combat_damage": combat_damage}
+	# Identify this hit, not damage from a redirect or replacement instruction.
+	applied_data["damage_event_id"] = event.get_instance_id()
+	applied_data["remaining_life_before_damage"] = remaining_life
 	applied_data["presentation"] = {"card": target, "text": "-" + str(damage), "color": Color.RED}
 	if damage > 0:
 		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, {

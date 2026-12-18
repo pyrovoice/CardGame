@@ -25,6 +25,9 @@ func apply_modification(effect_context: Dictionary, game_context: MatchRuntime) 
 	push_error("ReplacementEffect.apply_modification() must be implemented by subclass")
 	return effect_context
 
+func replaced_event_status() -> OperationResult.Status:
+	return OperationResult.Status.PREVENTED
+
 ## Check if this replacement effect applies to the given effect
 ## @param effect_type: EffectType.Type - The type of effect being checked (e.g., EffectType.Type.CREATE_TOKEN)
 ## @param effect_context: Dictionary - The effect context to check

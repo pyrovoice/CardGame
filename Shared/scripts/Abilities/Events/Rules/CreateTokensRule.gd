@@ -32,7 +32,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			continue
 		token.isToken = true
 		if destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
-			game_context.movement.publish_created_card(token)
+			await game_context.movement.publish_created_card(token)
 		if GameZone.is_in_play(destination):
 			game_context.presentation.reveal_card(token)
 		created.append(token)

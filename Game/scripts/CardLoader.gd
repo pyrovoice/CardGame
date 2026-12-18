@@ -28,7 +28,39 @@ func _ready():
 	# Initialize named card pools
 	card_pools["Punglynd_Corrupted"] = []
 	load_all_cards()
-	
+
+func _parse_refresh(card: CardData) -> bool:
+	var seen: Dictionary = {}
+	for part: String in card.refresh_condition.split("|"):
+		var pieces: PackedStringArray = part.split("$", true, 1)
+		if pieces.size() != 2:
+			push_error("CardLoader: malformed Refresh on " + card.cardName)
+			return false
+		var key: String = pieces[0].strip_edges()
+		var value: String = pieces[1].strip_edges()
+		if key in seen:
+			push_error("CardLoader: duplicate Refresh parameter '" + key + "' on " + card.cardName)
+			return false
+		seen[key] = true
+		match key:
+			"Mode":
+				if value != "LoseHeartOrArmor":
+					push_error("CardLoader: unsupported Refresh mode '" + value + "' on " + card.cardName)
+					return false
+				card.refresh_event = value
+			"ValidPlayer":
+				if value != "Player":
+					push_error("CardLoader: unsupported Refresh ValidPlayer '" + value + "' on " + card.cardName)
+					return false
+				card.refresh_player_filter = value
+			_:
+				push_error("CardLoader: unsupported Refresh parameter '" + key + "' on " + card.cardName)
+				return false
+	if card.refresh_event.is_empty():
+		push_error("CardLoader: missing Refresh mode on " + card.cardName)
+		return false
+	return true
+
 # Parse card data from text content (can be from file or string)
 func parse_card_data(card_text: String) -> CardData:
 	var card_data = CardData.new()
@@ -72,7 +104,7 @@ func parse_card_data(card_text: String) -> CardData:
 				var value = parts[1].strip_edges()
 				
 				# Handle keys that can have multiple values (store as array)
-				if key in ["SVar", "T", "R", "AA", "A", "K", "E", "S", "CC", "DV", "Q"]:
+				if key in ["SVar", "T", "R", "AA", "A", "K", "E", "S", "CC", "DV", "Q", "AC", "AC$"]:
 					if not properties.has(key):
 						properties[key] = []
 					properties[key].append(value)
@@ -84,12 +116,55 @@ func parse_card_data(card_text: String) -> CardData:
 		card_data.cardName = properties["Name"]
 	
 	if "ManaCost" in properties:
-		card_data.goldCost = int(properties["ManaCost"])
+		var printed_cost: String = properties["ManaCost"]
+		while printed_cost.ends_with("X"):
+			card_data.x_cost_count += 1
+			printed_cost = printed_cost.left(-1)
+		if not printed_cost.is_empty() and (not printed_cost.is_valid_int() or int(printed_cost) < 0):
+			push_error("CardLoader: invalid ManaCost on " + card_data.cardName)
+			return null
+		if printed_cost.is_empty() and card_data.x_cost_count == 0:
+			push_error("CardLoader: invalid ManaCost on " + card_data.cardName)
+			return null
+		card_data.goldCost = int(printed_cost) if not printed_cost.is_empty() else 0
+	if "MaxX" in properties:
+		var maximum: String = properties["MaxX"]
+		if not maximum.is_valid_int() or int(maximum) < 0 or card_data.x_cost_count == 0:
+			push_error("CardLoader: invalid MaxX on " + card_data.cardName)
+			return null
+		card_data.max_x = int(maximum)
+	if "MinX" in properties:
+		var minimum: String = properties["MinX"]
+		if not minimum.is_valid_int() or int(minimum) < 0 or card_data.x_cost_count == 0:
+			push_error("CardLoader: invalid MinX on " + card_data.cardName)
+			return null
+		card_data.min_x = int(minimum)
+		if card_data.max_x >= 0 and card_data.min_x > card_data.max_x:
+			push_error("CardLoader: MinX exceeds MaxX on " + card_data.cardName)
+			return null
 	
 	if "Power" in properties:
-		card_data.power = int(properties["Power"])
+		var printed_power: String = properties["Power"]
+		card_data.power_is_x = printed_power.ends_with("X")
+		if card_data.power_is_x:
+			var coefficient: String = printed_power.left(-1)
+			if not coefficient.is_empty() and not _is_unsigned_decimal(coefficient):
+				push_error("CardLoader: invalid Power on " + card_data.cardName)
+				return null
+			card_data.power_x_coefficient = int(coefficient) if not coefficient.is_empty() else 1
+		if not card_data.power_is_x:
+			card_data.power = int(properties["Power"])
 	if "Toughness" in properties:
-		card_data.toughness = int(properties["Toughness"])
+		var printed_toughness: String = properties["Toughness"]
+		card_data.toughness_is_x = printed_toughness.ends_with("X")
+		if card_data.toughness_is_x:
+			var coefficient: String = printed_toughness.left(-1)
+			if not coefficient.is_empty() and not _is_unsigned_decimal(coefficient):
+				push_error("CardLoader: invalid Toughness on " + card_data.cardName)
+				return null
+			card_data.toughness_x_coefficient = int(coefficient) if not coefficient.is_empty() else 1
+		if not card_data.toughness_is_x:
+			card_data.toughness = int(properties["Toughness"])
 	
 	if "Color" in properties:
 		var color_parts = properties["Color"].split(",")
@@ -106,6 +181,16 @@ func parse_card_data(card_text: String) -> CardData:
 	
 	if "Countdown" in properties:
 		card_data.countdown = int(properties["Countdown"])
+	if "Refresh" in properties:
+		card_data.refresh_condition = properties["Refresh"]
+		if not _parse_refresh(card_data):
+			return null
+	if "RefreshValue" in properties:
+		var refresh_value: String = properties["RefreshValue"]
+		if not refresh_value.is_valid_int() or int(refresh_value) < 1:
+			push_error("CardLoader: invalid RefreshValue on " + card_data.cardName)
+			return null
+		card_data.refresh_base = int(refresh_value)
 	if "LocationBackground" in properties:
 		var value: String = properties["LocationBackground"].to_lower()
 		if value in ["true", "false"]:
@@ -178,6 +263,10 @@ func parse_card_data(card_text: String) -> CardData:
 	
 	# Parse additional costs
 	card_data.additionalCosts = parse_additional_costs(properties)
+	for cost: Dictionary in card_data.additionalCosts:
+		if cost.has("invalid_recycle_cost") or (cost.get("cost_type", "") == "Recycle" and card_data.x_cost_count == 0):
+			push_error("CardLoader: invalid Recycle casting cost on " + card_data.cardName)
+			return null
 	
 	# Parse casting conditions
 	card_data.castingConditions = parse_casting_conditions(properties)
@@ -193,6 +282,11 @@ func parse_card_data(card_text: String) -> CardData:
 		return null
 	if card_data.hasType(CardData.CardType.LINGERING):
 		card_data.lingering_trigger = properties.get("LingeringTrigger", "")
+		var remove_on_capture: String = properties.get("LingeringRemoveOnCapture", "False").to_lower()
+		if remove_on_capture not in ["true", "false"]:
+			push_error("CardLoader: invalid LingeringRemoveOnCapture on " + card_data.cardName)
+			return null
+		card_data.lingering_remove_on_capture = remove_on_capture == "true"
 	
 	card_data.capture_original_stats()
 	return card_data
@@ -280,7 +374,10 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 		elif part.begins_with("NumCards$"):
 			parameters["NumCards"] = part.substr(10)
 		elif part.begins_with("NumCard$"):
-			parameters["NumCard"] = int(part.substr(9))
+			var count: String = part.substr(9).strip_edges()
+			parameters["NumCard"] = count if count == "FightsWonThisTurn" else int(count)
+		elif part.begins_with("Location$"):
+			parameters["Location"] = part.substr(10).strip_edges()
 		elif part.begins_with("NumDmg$"):
 			var val = part.substr(8).strip_edges()
 			# Keep as string when the value is a formula (e.g. "Card.Remembered.Power")
@@ -379,6 +476,9 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dictionary:
 	var trigger_event_str: String = ""
 	var nested_effect_str: String = ""
+	var trigger_valid: String = ""
+	var trigger_location: String = ""
+	var lingering_text: String = ""
 	
 	# Parse CreateDelayedEffect-specific parameters
 	for part in parts:
@@ -388,12 +488,26 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 			trigger_event_str = part.substr(14)
 		elif part.begins_with("Effect$"):
 			nested_effect_str = part.substr(8)
+		elif part.begins_with("TriggerValid$"):
+			trigger_valid = part.substr(14).strip_edges()
+		elif part.begins_with("TriggerLocation$"):
+			trigger_location = part.substr(17).strip_edges()
+		elif part.begins_with("LingeringText$"):
+			lingering_text = part.substr(15).strip_edges()
 	
 	# Parse nested effect parameters using shared parser (filters out TriggerEvent$ and Effect$)
 	var nested_parameters = _parse_effect_parameters_from_parts(parts)
 	
 	if nested_effect_str.is_empty():
 		push_error("❌ [CARD LOAD ERROR] CreateDelayedEffect requires Effect$ parameter for card: " + card_data.cardName)
+		return {}
+	if trigger_event_str not in ["EndOfTurn", "BeginningOfTurn", "CardDrawn", "EndOfCombat", "CardDies"]:
+		push_error("CardLoader: unsupported delayed trigger on " + card_data.cardName)
+		return {}
+	if (not lingering_text.is_empty() or not trigger_valid.is_empty() or not trigger_location.is_empty()) \
+			and (lingering_text.is_empty() or trigger_event_str != "CardDies" \
+			or trigger_valid != "Creature" or trigger_location != "Source"):
+		push_error("CardLoader: unsupported lingering trigger on " + card_data.cardName)
 		return {}
 	
 	# Validate nested effect type
@@ -411,7 +525,10 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 	var parameters: Dictionary = {
 		"TriggerEvent": trigger_event,  # GameEventType enum (pre-parsed)
 		"NestedEffectType": nested_effect_type,  # EffectType enum (pre-parsed)
-		"NestedParameters": nested_parameters  # Parameters for nested effect
+		"NestedParameters": nested_parameters,  # Parameters for nested effect
+		"TriggerValid": trigger_valid,
+		"TriggerLocation": trigger_location,
+		"LingeringText": lingering_text,
 	}
 	
 	# Return dictionary with effect type and parameters
@@ -537,11 +654,14 @@ func _parse_multiple_triggered_abilities(trigger_text: String, svar_effects: Dic
 		return abilities
 	
 	# Create a triggered ability for each effect
+	var presentation_group: TriggeredAbility.PresentationGroup = TriggeredAbility.PresentationGroup.new()
 	for effect_name in execute_effects:
 		# Reconstruct trigger with single Execute$
 		var single_trigger = base_trigger + " | Execute$ " + effect_name
 		var ability = parse_triggered_ability(single_trigger, svar_effects, card_data)
 		if ability:
+			ability.presentation_group = presentation_group
+			ability.presentation_member = abilities.size()
 			abilities.append(ability)
 	
 	return abilities
@@ -553,6 +673,7 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 	var effect_parameters: Dictionary = {}
 	var effect_name: String = ""
 	var exhausts_on_use: bool = true
+	var trigger_description: String = ""
 	
 	var trigger_parts = trigger_text.split(" | ")
 	
@@ -594,6 +715,8 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 				push_warning("Invalid ExhaustsOnUse value '" + value + "' for card: " + card_data.cardName)
 		elif part.begins_with("Execute$"):
 			effect_name = part.substr(9)
+		elif part.begins_with("TriggerDescription$"):
+			trigger_description = part.trim_prefix("TriggerDescription$").strip_edges()
 	
 	# Get effect parameters from SVar
 	if effect_name in svar_effects:
@@ -638,6 +761,7 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 	ability.trigger_conditions = trigger_conditions
 	ability.effect_parameters = effect_parameters
 	ability.exhausts_on_use = exhausts_on_use
+	ability.description = trigger_description
 	
 	return ability
 
@@ -651,6 +775,8 @@ func parse_game_event_from_string(event_str: String) -> TriggeredAbility.GameEve
 			return TriggeredAbility.GameEventType.BEGINNING_OF_TURN
 		"CardDrawn":
 			return TriggeredAbility.GameEventType.CARD_DRAWN
+		"CardDies":
+			return TriggeredAbility.GameEventType.CARD_DIED
 		"EndOfCombat":
 			return TriggeredAbility.GameEventType.END_OF_COMBAT
 		_:
@@ -1096,16 +1222,25 @@ func parse_effect_parameters(effect_text: String) -> Dictionary:
 	return parameters
 
 # Parse additional costs from card properties
+func _is_unsigned_decimal(value: String) -> bool:
+	if value.is_empty():
+		return false
+	for index: int in range(value.length()):
+		if value.unicode_at(index) < 48 or value.unicode_at(index) > 57:
+			return false
+	return true
+
 func parse_additional_costs(properties: Dictionary) -> Array[Dictionary]:
 	var additional_costs: Array[Dictionary] = []
 	
 	# Look for AC$ lines (Additional Cost)
 	for key in properties.keys():
 		if key == "AC$" or key == "AC":
-			var cost_line = properties[key]
-			var cost_data = parse_single_additional_cost(cost_line)
-			if not cost_data.is_empty():
-				additional_costs.append(cost_data)
+			var cost_lines: Array = properties[key] if properties[key] is Array else [properties[key]]
+			for cost_line: String in cost_lines:
+				var cost_data: Dictionary = parse_single_additional_cost(cost_line)
+				if not cost_data.is_empty():
+					additional_costs.append(cost_data)
 	
 	return additional_costs
 
@@ -1124,6 +1259,10 @@ func parse_single_additional_cost(cost_text: String) -> Dictionary:
 			cost_data["cost_type"] = "Replace"
 		elif part == "CastDiscount" or part == "$ CastDiscount":
 			cost_data["cost_type"] = "CastDiscount"
+		elif part == "CostReduction" or part == "$ CostReduction":
+			cost_data["cost_type"] = "CostReduction"
+		elif part == "Recycle" or part == "$ Recycle":
+			cost_data["cost_type"] = "Recycle"
 		# Parameters
 		elif part.begins_with("ValidCard$"):
 			cost_data["valid_card"] = part.substr(11)
@@ -1136,9 +1275,24 @@ func parse_single_additional_cost(cost_text: String) -> Dictionary:
 		elif part.begins_with("AddReduction "):
 			cost_data["add_reduction"] = int(part.substr(13))
 		elif part.begins_with("Amount$"):
-			cost_data["amount"] = int(part.substr(8))
+			var amount: String = part.substr(7).strip_edges()
+			cost_data["_amount_text"] = amount
 		# Add more cost types as needed (PayLife, DiscardCard, etc.)
 	
+	if cost_data.get("cost_type", "") == "Recycle":
+		var expression: String = cost_data.get("_amount_text", "")
+		var coefficient: String = expression.left(-1) if expression.ends_with("X") else ""
+		if not expression.ends_with("X") or (not coefficient.is_empty() and not _is_unsigned_decimal(coefficient)):
+			cost_data["invalid_recycle_cost"] = true
+		else:
+			cost_data["x_multiplier"] = int(coefficient) if not coefficient.is_empty() else 1
+	elif cost_data.has("_amount_text"):
+		var amount: String = cost_data["_amount_text"]
+		if amount == "FightsWonThisTurn":
+			cost_data["amount_formula"] = amount
+		else:
+			cost_data["amount"] = int(amount)
+	cost_data.erase("_amount_text")
 	return cost_data
 
 # Parse casting conditions from card properties
@@ -1453,6 +1607,8 @@ func _duplicate_triggered_ability(original: TriggeredAbility, new_owner: CardDat
 	copy.effect_parameters = original.effect_parameters.duplicate()
 	copy.trigger_conditions = original.trigger_conditions.duplicate()
 	copy.targeting_requirements = original.targeting_requirements.duplicate()
+	copy.description = original.description
+	copy.presentation_member = original.presentation_member
 	_copy_ability_exhaustion_configuration(original, copy)
 	return copy
 
@@ -1507,6 +1663,13 @@ func duplicateCardScript(original: CardData) -> CardData:
 	# Copy basic properties
 	copy.cardName = original.cardName
 	copy.goldCost = original.goldCost
+	copy.x_cost_count = original.x_cost_count
+	copy.min_x = original.min_x
+	copy.max_x = original.max_x
+	copy.power_is_x = original.power_is_x
+	copy.toughness_is_x = original.toughness_is_x
+	copy.power_x_coefficient = original.power_x_coefficient
+	copy.toughness_x_coefficient = original.toughness_x_coefficient
 	copy._power = original._power
 	copy._toughness = original._toughness
 	copy.text_box = original.text_box
@@ -1515,7 +1678,12 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.rarity = original.rarity
 	copy.durability = original.durability
 	copy.countdown = original.countdown
+	copy.refresh_base = original.refresh_base
+	copy.refresh_condition = original.refresh_condition
+	copy.refresh_event = original.refresh_event
+	copy.refresh_player_filter = original.refresh_player_filter
 	copy.lingering_trigger = original.lingering_trigger
+	copy.lingering_remove_on_capture = original.lingering_remove_on_capture
 	copy.location_choice = original.location_choice
 	copy.general_timing = original.general_timing
 	copy.location_background = original.location_background
@@ -1543,10 +1711,16 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.castingConditions = original.castingConditions.duplicate()
 	
 	# Deep copy abilities - each ability needs to reference the new card
+	var presentation_groups: Dictionary = {}
 	for ability in original.triggered_abilities:
 		if ability.effect_type in [EffectType.Type.RELIC_DURABILITY_TICK, EffectType.Type.COUNTDOWN_TICK]:
 			continue
-		copy.triggered_abilities.append(_duplicate_triggered_ability(ability, copy))
+		var duplicated: TriggeredAbility = _duplicate_triggered_ability(ability, copy)
+		if ability.presentation_group:
+			if not presentation_groups.has(ability.presentation_group):
+				presentation_groups[ability.presentation_group] = TriggeredAbility.PresentationGroup.new()
+			duplicated.presentation_group = presentation_groups[ability.presentation_group]
+		copy.triggered_abilities.append(duplicated)
 	
 	for ability in original.activated_abilities:
 		copy.activated_abilities.append(_duplicate_activated_ability(ability, copy))

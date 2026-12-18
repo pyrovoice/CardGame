@@ -12,7 +12,7 @@ var refills_since_reset: int = 0  # Since combat started or this Lieutenant's lo
 var player_wins: int = 0  # Times the player captured this Lieutenant's location
 var lieutenant_wins: int = 0  # Times this Lieutenant captured its location
 
-const BASE_BUDGET := 3
+const BASE_BUDGET := 2
 
 func _init(p_role: String, p_deck_zone: GameZone.e, p_hand_zone: GameZone.e):
 	role = p_role

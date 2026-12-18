@@ -19,10 +19,17 @@ Preserve compatible existing opponent logic where possible.
 ## Location danger and budgets
 
 - Each location starts with base and accumulated danger of 0. Its Lieutenant's
-  turn budget is 3 plus their sum; then accumulated danger increases by 1,
+  turn budget is 2 plus their sum; then accumulated danger increases by 1,
   including after the first budget calculation.
+- After each combat, resolve combat deaths, the win draw, and associated effects
+  before checking all locations at zero life for capture. Complete all capture
+  cleanup and rewards in a wave before resolving resulting triggers; repeat for
+  locations reduced to zero by those triggers.
+- Sacrifices during capture do not award gold. An opponent capture still awards
+  the player its separate 1-gold reward.
 - Either side capturing a location resets its accumulated danger. A player
-  capture also increases its base danger by 1 for the rest of the match.
+  capture increases its base danger by 1; an opponent capture decreases it
+  by 1, to a minimum of 0. For a tie, apply both effects in that order.
 
 ## General Deck and responses
 
@@ -39,13 +46,14 @@ Preserve compatible existing opponent logic where possible.
 - **Wrath of Above** targets the first location from left to right with danger
   at least 5 and at least four player-controlled creatures. It creates a
   Lingering effect that destroys all creatures there at the end of the current
-  turn, unless the location is captured first.
+  turn. Capturing that location removes it first.
 - **Necromancer's Hand** is a zero-cost Free Lingering card played after the
   Lieutenants at the location with the highest total power of Necromancer-controlled
   creatures. If the Necromancer deals more actual combat damage to that location
   than the player, it steals up to three random cards from the player's graveyard
-  before capture cleanup. It expires after combat, at end of turn, or upon capture.
-  Lingering effects are visible but aren't permanents and cannot be affected or
+  before capture cleanup. It expires after combat or at end of turn. Lingering
+  effects remain at their location through capture unless they explicitly say
+  otherwise; they are visible but aren't permanents and cannot be affected or
   counted by other effects.
 
 ## Capture incentives

@@ -15,7 +15,8 @@ func can_issue_commands() -> bool:
 	return not _runtime.is_gameplay_cancelled() and not _runtime.finished \
 		and not _runtime.playerControlLock.isLocked() and not _runtime.interactions.is_busy() \
 		and not _runtime.is_resolving_triggers and _runtime.effect_resolution_depth == 0 \
-		and _runtime.event_batch_depth == 0 and not _runtime.resolution.is_checking_state
+		and _runtime.event_batch_depth == 0 and not _runtime.resolution.is_checking_state \
+		and not _runtime.trigger_queue.is_collecting()
 
 func can_execute() -> bool:
 	return can_issue_commands() and _runtime.state_based_defer_depth == 0 \
@@ -28,6 +29,8 @@ func is_source_available(card: CardData) -> bool:
 		return false
 	if GameZone.is_in_play(card.current_zone):
 		return true
+	if card.current_zone == GameZone.e.EXTRA_DECK_PLAYER:
+		return card.is_extra_deck_slot and card.refresh_remaining == 0
 	return card.current_zone in [GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER]
 
 func validate(command: PlayerCommand, executing: bool = true) -> String:

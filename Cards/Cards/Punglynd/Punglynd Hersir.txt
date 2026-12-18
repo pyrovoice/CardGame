@@ -5,6 +5,7 @@ ManaCost:3
 Types:Creature Punglynd
 Power:2
 Toughness:5
+K:Giant
 AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature | ValidCardAlt$ Card.YouCtrl+Cost.1+Grown-up | AddReduction 1
 AA:$ PumpAll | Cost$ Sac<Self> | ValidCards$ Creature.YouCtrl | KW$ Spellshield | Duration$ EndOfTurn
 CardText:Replace 1-Cost. If the replaced creature was a Punglynd Grown-up, my cost is reduced by an additional 1.

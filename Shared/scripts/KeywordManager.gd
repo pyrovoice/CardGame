@@ -10,7 +10,8 @@ static func _static_init():
 static func initialize_keywords():
 	keywords["Flying"] = "Flying is a key word with an effect. I'm going to make it very long, just to check that it's well integrate with the rest. Is this long enough? Let's see."
 	keywords["Ganking"] = "Ganking is a key word with an effect"
-	keywords["Trample"] = "Trample is a key word with an effect"
+	keywords["Trample"] = "Excess combat damage this creature deals to each blocking creature damages the opposing location life."
+	keywords["Survivor"] = "When this creature would be sacrificed because its location is conquered, it loses Survivor instead."
 	keywords["First Strike"] = "First Strike is a key word with an effect"
 	keywords["Double Strike"] = "Double Strike is a key word with an effect"
 	keywords["Haste"] = "Haste is a key word with an effect"
@@ -38,6 +39,13 @@ static func parse_keywords_from_text(card_text: String) -> Array[String]:
 			found_keywords.append(keyword)
 	
 	return found_keywords
+
+static func keywords_for_card(card: CardData) -> Array[String]:
+	var found: Array[String] = parse_keywords_from_text(card.text_box)
+	for keyword: String in card.keywords:
+		if keywords.has(keyword) and keyword not in found:
+			found.append(keyword)
+	return found
 
 static func add_keyword(keyword: String, reminder_text: String):
 	keywords[keyword] = reminder_text

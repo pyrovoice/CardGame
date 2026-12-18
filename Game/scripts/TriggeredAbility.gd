@@ -94,6 +94,43 @@ var trigger_conditions: Dictionary = {}  # Conditions that must be met (ValidCar
 # Orphaned ability flags (for abilities not attached to cards)
 var one_shot: bool = false  # If true, ability auto-removes after triggering once
 var cleanup_at_end_of_turn: bool = false  # If true, ability is removed at end of turn regardless
+var owns_lingering_display: bool = false
+var retained_source: CardData
+
+## Split Execute$ instructions retain their individual queue entries. Only their
+## presentation is shared, once per synchronous signal delivery.
+class PresentationTicket extends RefCounted:
+	var acknowledged: bool = false
+
+class PresentationGroup extends RefCounted:
+	var last_member: int = -1
+	var ticket: PresentationTicket
+
+	func for_member(index: int) -> PresentationTicket:
+		if ticket == null or index <= last_member:
+			ticket = PresentationTicket.new()
+		last_member = index
+		return ticket
+
+var presentation_group: PresentationGroup
+var presentation_member: int = 0
+
+func is_player_facing() -> bool:
+	return effect_is_player_facing(effect_type, effect_parameters)
+
+static func effect_is_player_facing(type: EffectType.Type, parameters: Dictionary) -> bool:
+	if type not in [
+		EffectType.Type.RELIC_DURABILITY_TICK, EffectType.Type.COUNTDOWN_TICK,
+		EffectType.Type.CHANGE_ART, EffectType.Type.NONE,
+	]:
+		return true
+	# Hide art-only bookkeeping, not a gameplay instruction following it.
+	for prefix: String in ["subAbility", "alternativeResolve"]:
+		var nested_type: String = parameters.get(prefix + "_effect_type", "")
+		if not nested_type.is_empty() and effect_is_player_facing(
+				EffectType.string_to_type(nested_type), parameters.get(prefix + "_parameters", {})):
+			return true
+	return false
 
 func _event_callback() -> Callable:
 	if game_event_trigger in [GameEventType.CARD_DRAWN, GameEventType.CARD_HEALED, GameEventType.DAMAGE_DEALT, GameEventType.SUBTYPE_ADDED]:
@@ -177,6 +214,10 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 	_queue_game_event(event_card_data, from_zone, to_zone, event_details)
 
 func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_details: Dictionary) -> void:
+	# Advance even when unavailable/filtered, so separate emissions never share
+	# an acknowledgement merely because some instructions did not enqueue.
+	var ticket: PresentationTicket = presentation_group.for_member(presentation_member) \
+		if presentation_group else PresentationTicket.new()
 	var owner = get_owner()
 	if not owner:
 		return  # Owner was destroyed
@@ -201,6 +242,7 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	
 	# Package the event context
 	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
+	event_context["TriggerPresentationTicket"] = ticket
 	if game_event_trigger in [GameEventType.DAMAGE_DEALT, GameEventType.CARD_CHANGED_ZONES]:
 		# Preserve the ability controller at trigger time, not the event source or card owner.
 		event_context["eventOwner"] = Effect.GameEventScript.Owner.PLAYER if owner.playerControlled else Effect.GameEventScript.Owner.OPPONENT
@@ -210,7 +252,11 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	if event_card_data:
 		event_context["TriggeredCardData"] = event_card_data
 	
-	game.trigger_queue.add_resolvable(owner, self, event_context)
+	if effect_type in [EffectType.Type.RELIC_DURABILITY_TICK, EffectType.Type.COUNTDOWN_TICK,
+			EffectType.Type.CHANGE_ART] and not is_player_facing():
+		game.trigger_queue.add_immediate(owner, self, event_context)
+	else:
+		game.trigger_queue.add_resolvable(owner, self, event_context)
 	mark_exhausted()
 	
 	# If this is a one-shot orphaned ability, unregister it after triggering
@@ -267,8 +313,13 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 
 	var origin_location: String = trigger_conditions.get(TriggerCondition.ORIGIN_LOCATION, "")
 	if origin_location == "Source":
-		if from_zone == null or GameZone.location_index_of(from_zone) < 0 \
-				or GameZone.location_index_of(from_zone) != GameZone.location_index_of(cardData.current_zone):
+		var origin_index: int = GameZone.location_index_of(from_zone) if from_zone != null else -1
+		if game_event_trigger == GameEventType.CARD_DIED and event_card_data:
+			origin_index = event_card_data.last_battlefield_location
+		var source_index: int = GameZone.location_index_of(cardData.current_zone)
+		if source_index < 0 and game_event_trigger == GameEventType.CARD_DIED:
+			source_index = cardData.last_battlefield_location
+		if origin_index < 0 or origin_index != source_index:
 			return false
 			
 	var valid_card_filter = trigger_conditions.get(TriggerCondition.VALID_CARD, "")

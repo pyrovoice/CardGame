@@ -19,6 +19,43 @@ var channeling_remaining: SignalInt
 var combatLocationDatas: Array[CombatLocationData] = []
 # Game state using SignalInt
 var current_turn: SignalInt
+var _fight_results: Dictionary = {}
+var fight_results_revision: int = 0
+signal fight_wins_changed
+
+## One result per location and turn: 1 = player, -1 = opponent, 0 = tie.
+func record_fight_result(index: int, player_damage: int, opponent_damage: int) -> void:
+	if index < 0 or index >= combatLocationDatas.size() or _fight_results.has(index):
+		return
+	_fight_results[index] = 1 if player_damage > opponent_damage else (-1 if opponent_damage > player_damage else 0)
+	if _fight_results[index] != 0:
+		fight_wins_changed.emit()
+
+func fight_result(index: int) -> int:
+	return int(_fight_results.get(index, 0))
+
+func fights_won_this_turn(player_side: bool) -> int:
+	var winner: int = 1 if player_side else -1
+	var count: int = 0
+	for result: int in _fight_results.values():
+		if result == winner:
+			count += 1
+	return count
+
+func discard_fight_result(index: int, revision: int) -> void:
+	if revision == fight_results_revision and _fight_results.has(index):
+		var had_winner: bool = _fight_results[index] != 0
+		_fight_results.erase(index)
+		if had_winner:
+			fight_wins_changed.emit()
+
+func _reset_fight_results(notify: bool = true) -> bool:
+	var had_wins: bool = fights_won_this_turn(true) > 0 or fights_won_this_turn(false) > 0
+	_fight_results.clear()
+	fight_results_revision += 1
+	if had_wins and notify:
+		fight_wins_changed.emit()
+	return had_wins
 
 # Deck configurations
 var playerDeckList: DeckList
@@ -39,6 +76,7 @@ signal combat_positions_changed(zone: GameZone.e)
 signal zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool)
 signal compartments_changed
 signal game_reset
+signal player_resources_lost(amount: int)
 
 func lock_combat_positions(index: int) -> void:
 	for player_side: bool in [true, false]:
@@ -134,6 +172,8 @@ func _init():
 
 func damage_player(amount: float):
 	"""Apply damage to the player, shield absorbs damage first"""
+	var previous_shield: int = player_shield.value
+	var previous_life: int = player_life.value
 	var remaining_damage = amount
 	
 	# Shield absorbs damage first
@@ -145,6 +185,9 @@ func damage_player(amount: float):
 	# Remaining damage goes to life
 	if remaining_damage > 0:
 		player_life.value -= remaining_damage
+	var lost: int = maxi(0, previous_shield - player_shield.value) + maxi(0, previous_life - player_life.value)
+	if lost > 0:
+		player_resources_lost.emit(lost)
 
 func add_player_points(amount: int):
 	"""Add points to the player's score"""
@@ -178,6 +221,7 @@ func get_gold_pool(card_data: CardData) -> SignalInt:
 
 func start_new_turn():
 	"""Start a new turn and reset channeling uses"""
+	_reset_fight_results()
 	current_turn.value += 1
 	# Reset channeling uses
 	channeling_remaining.value = 3
@@ -194,12 +238,14 @@ func get_game_state() -> Dictionary:
 		"player_points": player_points.value,
 		"player_gold": player_gold.value,
 		"current_turn": current_turn.value,
+		"fight_results": _fight_results.duplicate(),
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
 	}
 
 func reset_game():
 	"""Reset the game to initial state"""
+	var had_fight_wins: bool = _reset_fight_results(false)
 	player_life.value = 3
 	player_shield.value = 3
 	player_points.value = 0
@@ -222,6 +268,8 @@ func reset_game():
 		lieutenant.lieutenant_wins = 0
 	clear_all_compartments()
 	clear_all_tracked_exiles()
+	if had_fight_wins:
+		fight_wins_changed.emit()
 	game_reset.emit()
 
 func reset_combat_resolution_flags():
@@ -250,11 +298,13 @@ func setOpponentGold() -> void:
 		var location: CombatLocationData = combatLocationDatas[index]
 		if index < lieutenant_datas.size():
 			var lieutenant: LieutenantData = lieutenant_datas[index]
-			lieutenant.gold.setValue(lieutenant.get_turn_budget(location.get_total_danger()))
+			var budget: int = lieutenant.get_turn_budget(location.get_total_danger())
+			lieutenant.gold.setValue(budget)
 		# The budget above uses this turn's starting danger; danger rises immediately after.
 		location.increase_accumulated_danger()
 	for index: int in range(combatLocationDatas.size(), lieutenant_datas.size()):
-		lieutenant_datas[index].gold.setValue(LieutenantData.BASE_BUDGET)
+		var lieutenant: LieutenantData = lieutenant_datas[index]
+		lieutenant.gold.setValue(LieutenantData.BASE_BUDGET)
 
 func debug_player_resources():
 	"""Debug function to print current player resources"""
@@ -721,6 +771,7 @@ func serialize() -> Dictionary:
 		"combat_spots": {},
 		"compartments": {},
 		"tracked_exiles": {},
+		"fight_results": _fight_results.duplicate(),
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
 	}
@@ -776,6 +827,8 @@ func duplicate_state() -> GameData:
 	copy.player_gold.value = player_gold.value
 	copy.commander_gold.value = commander_gold.value
 	copy.current_turn.value = current_turn.value
+	copy._fight_results = _fight_results.duplicate()
+	copy.fight_results_revision = fight_results_revision
 	copy.combatLocationDatas.clear()
 	for location: CombatLocationData in combatLocationDatas:
 		copy.combatLocationDatas.append(location.duplicate_state())

@@ -133,7 +133,7 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 			replaced = true
 			var replacement_data: Dictionary = matching.modifications.get("svar_data", {})
 			if replacement_data.is_empty():
-				event.result = OperationResult.new(OperationResult.Status.PREVENTED)
+				event.result = OperationResult.new(matching.replaced_event_status())
 			else:
 				var replaced_card: CardData = event.parameters.get("dying_card")
 				var targets: Array = event.parameters.get("Targets", [])
@@ -180,6 +180,8 @@ func resolve_replacement_chain(event: GameEventScript, data: Dictionary, replace
 	parameters["eventOwnerRole"] = event.parameters.get("eventOwnerRole", "")
 	if replaced_card:
 		parameters["ReplacedCard"] = replaced_card
+	if event.parameters.has("EventContext") and not parameters.has("EventContext"):
+		parameters["EventContext"] = event.parameters["EventContext"]
 	if not parameters.has("Cause"):
 		parameters["Cause"] = event.parameters.get("DrawCause", event.parameters.get("Cause", "Effect"))
 	var result: OperationResult = await effect._resolve(parameters, event.source, game_context)

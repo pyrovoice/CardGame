@@ -133,9 +133,11 @@ func _move_to_position(animation: Playback, target_pos: Vector3, duration: float
 	tween.tween_property(card.card_representation, "position", Vector3(0, 0, 0), duration)
 	return animation
 
-func move_to_position(target_pos: Vector3, duration: float = 0.2) -> Playback:
+func move_to_position(target_pos: Vector3, duration: float = 0.2, delay: float = 0.0) -> Playback:
 	var animation: Playback = _start_animation(Priority.GAMEPLAY, "move_to_position")
 	if animation.tween:
+		if delay > 0.0:
+			animation.tween.tween_interval(delay)
 		return _move_to_position(animation, target_pos, duration)
 	return animation
 
@@ -235,7 +237,7 @@ func lift_and_scale() -> Playback:
 			make_big()
 	return animation
 
-func draw_card(from_position: Vector3, draw_position: Vector3, final_position: Vector3, delay: float = 0.0, flip_card: bool = false) -> Playback:
+func draw_card(from_position: Vector3, draw_position: Vector3, final_position: Vector3, delay: float = 0.0, flip_card: bool = false, extra_duration: float = 0.0) -> Playback:
 	var animation: Playback = _start_animation(Priority.GAMEPLAY, "draw_card")
 	if not animation.tween:
 		return animation
@@ -247,14 +249,14 @@ func draw_card(from_position: Vector3, draw_position: Vector3, final_position: V
 	tween.set_ease(Tween.EASE_OUT)
 	tween.set_trans(Tween.TRANS_CUBIC)
 	if flip_card:
-		tween.tween_property(card.card_representation, "global_position", draw_position, 0.6)
+		tween.tween_property(card.card_representation, "global_position", draw_position, 0.6 + extra_duration)
 		_perform_flip_animation()
 		tween.tween_interval(0.3)
 		tween.tween_callback(func(): make_small())
 		tween.tween_property(card.card_representation, "global_position", final_position, 0.15)
 	else:
 		tween.tween_callback(func(): make_small())
-		tween.tween_property(card.card_representation, "global_position", final_position, 0.3)
+		tween.tween_property(card.card_representation, "global_position", final_position, 0.3 + extra_duration)
 	return animation
 
 func _perform_flip_animation():

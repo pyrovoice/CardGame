@@ -14,12 +14,21 @@ var is_resolving_triggers: bool = false:
 	set(value):
 		is_resolving_triggers = value
 		_game.schedule_player_commands()
+var _resolving_immediate: bool = false
 var effect_depth: int = 0:
 	set(value):
+		if effect_depth == 0 and value > 0:
+			trigger_queue.begin_batch()
+		elif effect_depth > 0 and value == 0:
+			trigger_queue.end_batch()
 		effect_depth = value
 		_game.schedule_player_commands()
 var event_batch_depth: int = 0:
 	set(value):
+		if event_batch_depth == 0 and value > 0:
+			trigger_queue.begin_batch()
+		elif event_batch_depth > 0 and value == 0:
+			trigger_queue.end_batch()
 		event_batch_depth = value
 		_game.schedule_player_commands()
 var state_checks_pending: bool = false
@@ -126,7 +135,15 @@ func resolve_queue() -> void:
 	if cancellation.is_cancelled():
 		_game.outcomes.cancel_pending_captures()
 		return
-	if effect_depth > 0 or event_batch_depth > 0 or is_checking_state or is_resolving_triggers:
+	if _resolving_immediate:
+		return
+	await resolve_immediate(cancellation)
+	if cancellation.is_cancelled():
+		_game.outcomes.cancel_pending_captures()
+		return
+	trigger_queue.publish_batches()
+	if trigger_queue.is_collecting() or effect_depth > 0 or event_batch_depth > 0 \
+			or is_checking_state or is_resolving_triggers:
 		return
 	# Acquire authority before the first presentation await, not after it.
 	is_resolving_triggers = true
@@ -134,11 +151,31 @@ func resolve_queue() -> void:
 	if cancellation.is_cancelled():
 		_game.outcomes.cancel_pending_captures()
 	is_resolving_triggers = false
+	if not cancellation.is_cancelled():
+		await _game.outcomes.flush_post_combat_captures()
+
+func resolve_immediate(cancellation: InteractionCoordinator.CancellationScope) -> void:
+	if _resolving_immediate:
+		return
+	_resolving_immediate = true
+	while not cancellation.is_cancelled():
+		var queued: ResolvableQueue.QueuedResolvable = trigger_queue.next_immediate()
+		if not queued:
+			break
+		await _game.abilities.executeAbilityEffect(
+			queued.source_card_data, queued.ability, _game, queued.event_context)
+	_resolving_immediate = false
 
 func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> void:
 	while not cancellation.is_cancelled():
 		await _game.presentation.flush_resolved_events()
 		if cancellation.is_cancelled():
+			return
+		# Do not interleave state checks or queued triggers with a capture wave.
+		if state_defer_depth == 0 and _game.outcomes.has_advanceable_captures():
+			await _game.outcomes.advance_capture()
+			continue
+		if _game.outcomes.capture_window_active and _game.outcomes.has_pending_captures():
 			return
 		await _settle_state_checks()
 		if cancellation.is_cancelled():
@@ -146,15 +183,22 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 		await _game.presentation.flush_resolved_events()
 		if cancellation.is_cancelled():
 			return
-		# State-based capture cleanup precedes queued triggers. Once the batch
-		# completes, its triggers have priority over capture rewards.
-		if state_defer_depth == 0 and _game.outcomes.needs_capture_cleanup():
+		# State checks can enqueue an explicit capture.
+		if state_defer_depth == 0 and _game.outcomes.has_advanceable_captures():
 			await _game.outcomes.advance_capture()
 			continue
+		await resolve_immediate(cancellation)
+		trigger_queue.publish_batches()
+		if trigger_queue.is_collecting() or cancellation.is_cancelled():
+			return
 		if trigger_queue.has_resolvables():
 			var queued: ResolvableQueue.QueuedResolvable = trigger_queue.get_next_resolvable()
 			if not queued:
-				continue
+				push_error("ResolvableQueue: pending batch cannot be drained (collecting=%s, effect_depth=%d, event_batch_depth=%d)" % [
+					trigger_queue.is_collecting(), effect_depth, event_batch_depth])
+				return
+			if not await _acknowledge_trigger(queued, cancellation) or cancellation.is_cancelled():
+				return
 			if queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
 				await EffectFactory.execute_effect(
 					queued.ability["effect_type"], queued.event_context,
@@ -172,10 +216,75 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 				var context: ResolutionContext = ResolutionContext.from_parameters(sacrifice.parameters)
 				await event_resolver.resolve(sacrifice, _game, context.lineage)
 			continue
-		if state_defer_depth == 0 and _game.outcomes.has_advanceable_captures():
-			await _game.outcomes.advance_capture()
-			continue
 		return
+
+func _acknowledge_trigger(queued: ResolvableQueue.QueuedResolvable,
+		cancellation: InteractionCoordinator.CancellationScope) -> bool:
+	var text: Variant = null
+	var ticket: TriggeredAbility.PresentationTicket
+	if queued.ability is TriggeredAbility:
+		var ability: TriggeredAbility = queued.ability
+		if not ability.is_player_facing():
+			return true
+		ticket = queued.event_context.get("TriggerPresentationTicket")
+		if ticket and ticket.acknowledged:
+			return true
+		if not ability.description.is_empty():
+			text = ability.description
+	elif queued.ability is Dictionary and queued.ability.get("type") == "LingeringEndOfTurn":
+		# A removed/captured lingering must neither prompt nor resolve.
+		var location: CombatLocationData = queued.event_context["Location"]
+		var index: int = queued.event_context["LocationIndex"]
+		if index < 0 or index >= _game.data.combatLocationDatas.size() \
+				or _game.data.get_combat_location(index) != location \
+				or queued.source_card_data not in location.lingering_effects:
+			return true
+		if not _lingering_is_player_facing(queued.source_card_data):
+			return true
+	elif queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
+		# WhenYouDo$ queues a new triggered instruction, unlike immediate
+		# SubAbility$/IfYouDo$ continuations. Its own description is not defined.
+		var context: ResolutionContext = queued.event_context.get("ResolutionContext")
+		if (context and context.is_cancelled()) or not queued.source_card_data \
+				or not TriggeredAbility.effect_is_player_facing(
+					queued.ability["effect_type"], queued.event_context):
+			return true
+	else:
+		return true
+	var acknowledged: bool = await acknowledge_trigger_card(queued.source_card_data, cancellation, text)
+	if acknowledged and ticket:
+		ticket.acknowledged = true
+	return acknowledged
+
+func _lingering_is_player_facing(source: CardData) -> bool:
+	for instruction: Dictionary in source.spell_effects:
+		if TriggeredAbility.effect_is_player_facing(
+				instruction["effect_type"], instruction.get("effect_parameters", {})):
+			return true
+	return false
+
+## Combat lingerings resolve at the damage boundary, before deferred capture
+## cleanup. They must use the same gate without changing their queue timing.
+func acknowledge_combat_lingering(source: CardData,
+		cancellation: InteractionCoordinator.CancellationScope) -> bool:
+	if not _lingering_is_player_facing(source):
+		return not cancellation.is_cancelled()
+	return await acknowledge_trigger_card(source, cancellation)
+
+func acknowledge_trigger_card(source: CardData, cancellation: InteractionCoordinator.CancellationScope,
+		text: Variant = null) -> bool:
+	if cancellation.is_cancelled():
+		return false
+	if not _game.presentation.requires_trigger_acknowledgement():
+		return true
+	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.TRIGGER,
+		_present_trigger.bind(source, text, cancellation), source, _game.interactions.current())
+	return result == true and not cancellation.is_cancelled()
+
+func _present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant,
+		cancellation: InteractionCoordinator.CancellationScope) -> bool:
+	session.cancellation_target = cancellation
+	return await _game.presentation.present_trigger(session, source, text)
 
 func defer_countdown_sacrifice(card: CardData, context: ResolutionContext) -> void:
 	for pending: GameEventScript in countdown_sacrifices:

@@ -35,8 +35,9 @@ When encountering contradictions between different parts of the codebase:
 - Include 3-5 lines of context before and after changes in `replace_string_in_file`
 - Do not announce which tool is being used
 
-## Controller Test Verification
+## Test Verification
 
-- After completing a feature or code modification, run the full controller suite from the project root: `python3 Test/run_tests.py --godot /path/to/godot`. Alternatively, set `GODOT_BIN` or have `godot` on `PATH`. See `README.txt` for setup, single-test selection and logging.
+- During development, run focused tests for the affected behavior using `--test` or `--match`; combine related selections where practical.
+- After final changes to a feature or code modification, run both full suites once from the project root: `python3 Test/run_tests.py --godot /path/to/godot --suite both --timeout 120`. Alternatively, set `GODOT_BIN` or have `godot` on `PATH`. Rerun the full suites if subsequent fixes invalidate the results. See `README.txt` for setup, selection and logging.
 - Examine assertion failures, timeouts and Godot errors; a passing assertion alone does not mean the run was clean. Report the results and any existing failures or blockers explicitly.
 - Assess whether each failing test reflects an unintended regression or a deliberate behavior change. Do not silently change tests to make them pass; follow the conflict-resolution guidance above and ask the user when requirements or conflicting expectations are unclear.

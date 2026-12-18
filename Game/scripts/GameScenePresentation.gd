@@ -1,10 +1,15 @@
 extends MatchPresentation
 class_name GameScenePresentation
 
+enum TriggerPolicy { REQUIRE_CONTINUE, AUTO_CONTINUE }
+var trigger_policy: TriggerPolicy = TriggerPolicy.REQUIRE_CONTINUE
+
 var _game_ref: WeakRef
 var _movement_batch_depth: int = 0
 var _pending_movements: Dictionary[CardData, CardAnimator.Playback] = {}
+var _movement_cancellations: Dictionary[CardData, InteractionCoordinator.CancellationScope] = {}
 var _movement_batch_scrolled: bool = false
+var _movement_batch_stagger: int = 0
 var _flushing_movement_batch: bool = false
 var _effect_scroll_stack: Array[bool] = []
 var _effect_scrolled_before_flush: bool = false
@@ -15,11 +20,26 @@ var _game: Game:
 func _init(game: Game) -> void:
 	_game_ref = weakref(game)
 
+func _cancel_interrupted_movements() -> void:
+	for card: CardData in _movement_cancellations.keys():
+		var scope: InteractionCoordinator.CancellationScope = _movement_cancellations.get(card)
+		if not scope or not scope.is_cancelled():
+			continue
+		var view: Card = _game.game_view.get_card_view(card)
+		if is_instance_valid(view):
+			view.getAnimator().cancel_animation()
+
 func choose_card(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int:
 	await _flush_movements()
 	if not session.is_open:
 		return -1
 	return await _game.prompts.present_choice(session, items, dismissible)
+
+func choose_x(session: InteractionCoordinator.Session, card: CardData, maximum: int) -> int:
+	await _flush_movements()
+	if not session.is_open:
+		return -1
+	return await _game.prompts.present_x_choice(session, card, maximum)
 
 func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
 	await _flush_movements()
@@ -76,14 +96,21 @@ func destroy_card(card: CardData) -> void:
 	if not _effect_scroll_stack.is_empty():
 		_maybe_scroll_to_movement(card)
 	if _pending_movements.has(card):
+		var revision: int = card.zone_revision
 		await _pending_movements[card].wait()
+		if card.zone_revision != revision:
+			return
 	_game.game_view.destroy_card_view(card)
 
 func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
-	if _movement_batch_depth > 0 and GameZone.is_in_play(origin) \
+	var graveyard_transfer: bool = origin in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT] \
+		and destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]
+	if _movement_batch_depth > 0 and (graveyard_transfer or (GameZone.is_in_play(origin) \
 			and (GameZone.is_in_play(destination) or destination in [
-				GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]):
+				GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]))):
+		if not _game.interactions.changed.is_connected(_cancel_interrupted_movements):
+			_game.interactions.changed.connect(_cancel_interrupted_movements)
 		# A second move of the same card must not replace its unfinished first move.
 		if _pending_movements.has(card):
 			await _pending_movements[card].wait()
@@ -91,7 +118,12 @@ func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, inde
 			return
 		var completion := CardAnimator.Playback.new()
 		_pending_movements[card] = completion
-		_play_batched_move(card, origin, destination, index, completion)
+		_movement_cancellations[card] = cancellation
+		var delay: float = 0.0
+		if graveyard_transfer and not _game.game_view.headless:
+			delay = _movement_batch_stagger * 0.1
+			_movement_batch_stagger += 1
+		_play_batched_move(card, origin, destination, index, completion, delay)
 	else:
 		await _flush_movements()
 		if not cancellation.is_cancelled():
@@ -112,6 +144,7 @@ func end_effect_presentation(completed: bool = true) -> void:
 func begin_movement_batch() -> void:
 	if _movement_batch_depth == 0:
 		_movement_batch_scrolled = false
+		_movement_batch_stagger = 0
 	_movement_batch_depth += 1
 
 func finish_movement_batch() -> void:
@@ -131,34 +164,38 @@ func _flush_movements() -> void:
 		await pending[card].wait()
 		if _pending_movements.get(card) == pending[card]:
 			_pending_movements.erase(card)
+			_movement_cancellations.erase(card)
 
-func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int, completion: CardAnimator.Playback) -> void:
-	await _animate_move(card, origin, destination, index)
+func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int, completion: CardAnimator.Playback, delay: float) -> void:
+	await _animate_move(card, origin, destination, index, delay)
 	completion.finish(CardAnimator.Playback.Status.COMPLETED)
 
-func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int) -> void:
+func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int, delay: float = 0.0) -> void:
 	if destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 		_maybe_scroll_to_movement(card)
 		_game.game_view.destroy_card_view(card)
 		return
-	if not _game.game_view.headless and origin in GameView.LIEUTENANT_HAND_ZONES:
+	if not _game.game_view.headless and _game.game_view._is_container_zone(origin) \
+			and origin not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT] \
+			and not _game.game_view.get_card_view(card):
 		_game.game_view._get_or_create_card_for_zone_move(card, origin)
 	var scrolled: Array[bool] = [_maybe_scroll_to_movement(card)]
 	var reveal_destination: Callable = func(data: CardData) -> void:
 		if not scrolled[0]:
 			scrolled[0] = _maybe_scroll_to_movement(data)
 	_game.game_view.set_movement_reveal_callback(card, reveal_destination)
+	var extra_duration: float = _game.game_view.container_movement_duration(origin, destination)
 	if (origin == GameZone.e.DECK_PLAYER and destination == GameZone.e.HAND_PLAYER) or \
 			(origin == GameZone.e.DECK_COMMANDER and destination == GameZone.e.HAND_COMMANDER):
-		await _game.game_view.animate_deck_to_hand(card, destination)
+		await _game.game_view.animate_deck_to_hand(card, destination, extra_duration)
 	elif GameZone.is_combat_zone(destination):
-		await _game.game_view.animate_card_to_combat(card, destination, index)
+		await _game.game_view.animate_card_to_combat(card, destination, index, extra_duration)
 	elif GameZone.is_battlefield_zone(destination):
-		await _game.game_view.animate_card_to_battlefield(card, destination)
+		await _game.game_view.animate_card_to_battlefield(card, destination, extra_duration)
 	elif destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
-		await _game.game_view.animate_card_to_graveyard(card, destination)
+		await _game.game_view.animate_card_to_graveyard(card, destination, extra_duration, delay)
 	else:
-		await _game.game_view.move_card_to_zone(card, destination)
+		await _game.game_view.move_card_to_zone(card, destination, 0.5 + extra_duration)
 	_game.game_view.clear_movement_reveal_callback(card, reveal_destination)
 	if not scrolled[0]:
 		_maybe_scroll_to_movement(card)
@@ -184,21 +221,39 @@ func channel_card(card: CardData) -> void:
 	_game.game_view.channel_card_view(card)
 
 func prepare_cast(session: InteractionCoordinator.Session, data: CardData, origin: GameZone.e) -> bool:
+	await _flush_movements()
+	if not session.is_open:
+		return false
 	var card: Card = _game.game_view.get_card_view(data)
 	if _game.game_view.headless:
 		return true
-	if not card and origin in GameView.LIEUTENANT_HAND_ZONES:
+	if not card and _game.game_view._is_container_zone(origin) \
+			and origin not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 		card = _game.game_view._get_or_create_card_for_zone_move(data, origin)
 	if not card:
-		push_error("Casting presentation requires a card view")
+		# Exile is a legal effect origin with no scene anchor.
+		if origin in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+			return true
+		push_error("GameScenePresentation.prepare_cast: missing card view for '%s' from %s" \
+			% [data.cardName, GameZone.get_as_string(origin)])
 		return false
-	var hand: Node = _game.game_view.get_zone_container(origin)
-	session.add_cleanup(_game.game_view.cleanup_cast_presentation.bind(card, hand, origin))
+	session.add_cleanup(_game.game_view.cleanup_cast_presentation.bind(card, card.get_parent(), origin, card.position))
 	if not await _game.game_view.animate_casting_preparation(card, data.is_facedown) or not session.is_open:
 		return false
 	if not data.playerControlled:
 		await _game.get_tree().create_timer(0.5).timeout
 	return session.is_open
+
+func requires_trigger_acknowledgement() -> bool:
+	return not _game.game_view.headless and trigger_policy == TriggerPolicy.REQUIRE_CONTINUE
+
+func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null) -> bool:
+	await _flush_movements()
+	if not session.is_open:
+		return false
+	if not requires_trigger_acknowledgement():
+		return true
+	return await _game.prompts.present_trigger(session, source, text)
 
 func refresh_highlights() -> void:
 	_game._refresh_interaction_highlights()
@@ -227,9 +282,15 @@ func exchange_positions(first: CardData, second: CardData, _first_index: int, _s
 			_game.game_view.refresh_overflow_grid(grid)
 
 func location_damage(index: int, damage: int, by_player: bool) -> void:
+	_present_location_damage(index, damage, by_player, null)
+
+func combat_location_damage(index: int, damage: int, by_player: bool, source: CardData) -> void:
+	_present_location_damage(index, damage, by_player, source)
+
+func _present_location_damage(index: int, damage: int, by_player: bool, source: CardData) -> void:
 	var view: CombatZone = _game.game_view.get_combat_zones()[index]
 	queue_resolved_event({
-		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
+		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true, "source": source,
 		"data": {"combat_damage": true, "presentation": {"position": view.global_position,
 			"text": "-" + str(damage) + " Location Life", "color": Color.BLUE if by_player else Color.RED}}
 	})

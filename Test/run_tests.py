@@ -18,6 +18,14 @@ PREFIX = "CARDGAME_TEST_RESULT:"
 TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
 EXPECTED_ERRORS = {
+    ("controller", "test_refresh_invalid_syntax_is_rejected"): Counter({
+        "ERROR: CardLoader: malformed Refresh on Invalid Refresh Fixture": 1,
+        "ERROR: CardLoader: missing Refresh mode on Invalid Refresh Fixture": 1,
+        "ERROR: CardLoader: unsupported Refresh ValidPlayer 'Opponent' on Invalid Refresh Fixture": 1,
+        "ERROR: CardLoader: unsupported Refresh mode 'Other' on Invalid Refresh Fixture": 1,
+        "ERROR: CardLoader: duplicate Refresh parameter 'Mode' on Invalid Refresh Fixture": 1,
+        "ERROR: CardLoader: unsupported Refresh parameter 'Unknown' on Invalid Refresh Fixture": 1,
+    }),
     ("controller", "test_general_timing_invalid_file_is_rejected"): Counter({
         "ERROR: CardLoader: invalid GeneralTiming 'DuringLieutenants' on Invalid Timing Fixture": 1,
     }),

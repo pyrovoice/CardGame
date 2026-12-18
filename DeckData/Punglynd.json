@@ -12,8 +12,9 @@
 		{ "card": "Punglynd Merchant",    "count": 1 },
 		{ "card": "Bolt",                 "count": 1 },
 		{ "card": "Punglynd Pointholder", "count": 1 },
-		{ "card": "Punglynd Drengr", "count": 1 }
-
-		
+		{ "card": "Punglynd Drengr", "count": 1 },
+		{ "card": "Late Hero", "count": 1 },
+		{ "card": "Live on to fight another day", "count": 1 },
+		{ "card": "For those who come after", "count": 1 }
 	]
 }

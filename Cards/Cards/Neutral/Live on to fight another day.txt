@@ -1,0 +1,10 @@
+Name:Live on to fight another day
+Color:Red
+Rarity:Common
+Types:Legendary Spell
+ManaCost:0
+Refresh:Mode$ LoseHeartOrArmor | ValidPlayer$ Player
+E:$ AddKeyword | ValidTgts$ Creature | KW$ Survivor | Duration$ Permanent
+
+CardText: Give target creature Survivor.
+Refresh when you lose a heart or armor.

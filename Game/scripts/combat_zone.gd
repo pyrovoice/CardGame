@@ -26,6 +26,11 @@ signal grid_transforms_changed
 const COMPACT_WIDTH_SCALE := 0.33
 const COMPACT_GRID_X := -1.105
 const _DEFAULT_RESIZE_DURATION := 0.35
+const _BACKGROUND_FADE_DURATION: float = 0.35
+const LINGERING_PICK_LAYER: int = 1 << 9
+const _LINGERING_CARD_WIDTH: float = 0.55
+const _LINGERING_CARD_SPACING: float = 0.06
+const _LINGERING_CARD_MAX_SCALE: float = 0.8
 # One third of the standard CardRepresentation plane's 0.55-unit width.
 const OVERFLOW_EDGE_MARGIN: float = 0.55 / 3.0
 
@@ -36,12 +41,15 @@ var _resize_tween: Tween = null
 var _floor_material: BaseMaterial3D
 var _highlight_floor_material: StandardMaterial3D
 var _background_floor_material: BaseMaterial3D
+var _background_fade: Tween
+var _background_layers: Array[MeshInstance3D] = []
 var _location_highlighted: bool = false
 var _background_model: GameData
 var _background_location_index: int = -1
 var _background_cards: Dictionary[CardData, bool] = {}
 var _background_card: CardData
 var _authored_grid_x: Dictionary[GridContainer3D, float] = {}
+var _lingering_cards: Array[Card] = []
 var location_data: CombatLocationData
 
 ## Observe committed model transitions, not animated Card node reparenting.
@@ -104,17 +112,72 @@ func _set_background_card(card: CardData) -> void:
 
 func _update_background_art() -> void:
 	if _background_card and _floor_material:
+		var art: Texture2D = _background_card.getArt()
+		if _background_floor_material and _background_floor_material.albedo_texture == art:
+			return
+		# Capture the old appearance before changing the target material. During
+		# an interrupted fade the existing layers already represent that image.
+		var can_animate: bool = is_inside_tree() and not is_queued_for_deletion()
+		if can_animate:
+			_stop_background_fade()
+			if _background_layers.is_empty():
+				var previous: BaseMaterial3D = _floor_material
+				if _background_floor_material and _background_floor_material.albedo_texture:
+					previous = _background_floor_material
+				_add_background_layer(previous)
 		if not _background_floor_material:
 			_background_floor_material = _floor_material.duplicate() as BaseMaterial3D
 			_background_floor_material.albedo_color = Color.WHITE
-		_background_floor_material.albedo_texture = _background_card.getArt()
-	elif _background_floor_material:
-		_background_floor_material.albedo_texture = null
+		_background_floor_material.albedo_texture = art
+		if can_animate:
+			var incoming: MeshInstance3D = _add_background_layer(_background_floor_material)
+			var material: BaseMaterial3D = incoming.material_override as BaseMaterial3D
+			material.albedo_color.a = 0.0
+			_background_fade = create_tween().set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
+			_background_fade.tween_property(material, "albedo_color:a", 1.0, _BACKGROUND_FADE_DURATION)
+			_background_fade.tween_callback(_clear_background_layers)
+	else:
+		_clear_background_layers()
+		if _background_floor_material:
+			_background_floor_material.albedo_texture = null
 	_apply_floor_material()
+
+func _add_background_layer(source: BaseMaterial3D) -> MeshInstance3D:
+	var material: BaseMaterial3D = source.duplicate() as BaseMaterial3D
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	material.next_pass = null
+	var layer: MeshInstance3D = MeshInstance3D.new()
+	layer.mesh = floor_mesh.mesh
+	layer.material_override = material
+	layer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Coplanar transparent layers draw oldest first, without lifting the floor
+	# into cards or relying on the bounded material render_priority range.
+	layer.sorting_use_aabb_center = false
+	layer.sorting_offset = 0.001 * float(_background_layers.size() + 1)
+	layer.visible = not _location_highlighted
+	floor_mesh.add_child(layer)
+	_background_layers.append(layer)
+	return layer
+
+func _stop_background_fade() -> void:
+	if _background_fade and _background_fade.is_valid():
+		_background_fade.kill()
+	_background_fade = null
+
+func _clear_background_layers() -> void:
+	_stop_background_fade()
+	for layer: MeshInstance3D in _background_layers:
+		if is_instance_valid(layer):
+			layer.hide()
+			layer.queue_free()
+	_background_layers.clear()
 
 func _apply_floor_material() -> void:
 	if not is_instance_valid(floor_mesh) or not _floor_material:
 		return
+	for layer: MeshInstance3D in _background_layers:
+		layer.visible = not _location_highlighted
 	if _location_highlighted:
 		floor_mesh.material_override = _highlight_floor_material
 	elif _background_card and _background_floor_material:
@@ -146,17 +209,45 @@ func _unbind_location() -> void:
 	location_data.accumulated_danger.value_changed.disconnect(_update_location_danger)
 	location_data.lingering_effects_changed.disconnect(_update_lingering)
 	location_data = null
+	_clear_lingering_cards()
+	if is_instance_valid(lingering_label):
+		lingering_label.text = ""
 
 func _update_location_danger(_new_value: int = 0, _old_value: int = 0) -> void:
 	if location_data and is_instance_valid(location_danger_label):
 		location_danger_label.text = str(location_data.get_total_danger())
 
 func _update_lingering() -> void:
+	_clear_lingering_cards()
 	if location_data and is_instance_valid(lingering_label):
 		var names: PackedStringArray = []
 		for effect: CardData in location_data.lingering_effects:
 			names.append(effect.cardName)
+			var card: Card = CardPresentation.create_view(self, effect, null, LINGERING_PICK_LAYER)
+			card.set_meta("lingering_display", true)
+			_lingering_cards.append(card)
 		lingering_label.text = "\n".join(names)
+		_layout_lingering_cards()
+
+func _clear_lingering_cards() -> void:
+	for card: Card in _lingering_cards:
+		CardPresentation.release_view(card)
+	_lingering_cards.clear()
+
+func _layout_lingering_cards() -> void:
+	if _lingering_cards.is_empty() or not is_instance_valid(floor_mesh):
+		return
+	var width: float = (floor_mesh.mesh as QuadMesh).size.x
+	var count: int = _lingering_cards.size()
+	var scale_factor: float = minf(_LINGERING_CARD_MAX_SCALE,
+			width / (float(count) * (_LINGERING_CARD_WIDTH + _LINGERING_CARD_SPACING)))
+	var spacing: float = (_LINGERING_CARD_WIDTH + _LINGERING_CARD_SPACING) * scale_factor
+	var top_edge: float = -(floor_mesh.mesh as QuadMesh).size.y / 2.0
+	for index: int in range(count):
+		var card: Card = _lingering_cards[index]
+		card.scale = Vector3.ONE * scale_factor
+		card.position = Vector3((float(index) - float(count - 1) / 2.0) * spacing,
+				0.08, top_edge - 0.445 * scale_factor)
 
 func _exit_tree() -> void:
 	_unbind_background_model()
@@ -240,6 +331,9 @@ func _set_floor_width(width: float) -> void:
 		_set_floor_uv(_highlight_floor_material, scale_x)
 	if _background_floor_material:
 		_set_floor_uv(_background_floor_material, scale_x)
+	for layer: MeshInstance3D in _background_layers:
+		_set_floor_uv(layer.material_override as BaseMaterial3D, scale_x)
+	_layout_lingering_cards()
 
 func _set_floor_uv(material: BaseMaterial3D, scale_x: float) -> void:
 	# Only the horizontal transform changes; retain authored vertical/depth UVs.
@@ -259,6 +353,8 @@ func get_compact_width() -> float:
 	return _base_mesh_size.x * COMPACT_WIDTH_SCALE
 
 func _ready() -> void:
+	# Keep the existing label API for observers while the cards replace its text visually.
+	lingering_label.modulate.a = 0.0
 	# Duplicate shared mesh/collision resources so resizing this zone doesn't affect its siblings
 	# (all three CombatZone instances come from the same PackedScene sub-resources).
 	if floor_mesh.mesh:

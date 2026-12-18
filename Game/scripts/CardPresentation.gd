@@ -1,0 +1,44 @@
+extends RefCounted
+class_name CardPresentation
+
+## Display-only snapshots: never register abilities, zones, or gameplay views.
+static func snapshot(source: CardData, text: Variant = null) -> CardData:
+	var data: CardData = CardData.new()
+	data.cardName = source.cardName
+	data.cardArt = source.cardArt
+	data.goldCost = source.goldCost
+	data.x_cost_count = source.x_cost_count
+	data.colors = source.colors.duplicate()
+	data.rarity = source.rarity
+	data._types = source._types.duplicate()
+	data._subtypes = source._subtypes.duplicate()
+	data._power = source.power
+	data._toughness = source.toughness
+	data.durability = source.durability
+	data.countdown = source.countdown
+	data.text_box = source.text_box if text == null else str(text)
+	data.text_box_small = source.text_box_small if text == null else str(text)
+	if text == null:
+		data._keywords.assign(source.keywords)
+	data.playerControlled = source.playerControlled
+	data.playerOwned = source.playerOwned
+	data.is_facedown = false
+	return data
+
+static func create_view(parent: Node, source: CardData, text: Variant = null, pick_layer: int = 0) -> Card:
+	var scene: PackedScene = preload("res://Game/scenes/Card.tscn")
+	var card: Card = scene.instantiate() as Card
+	card.set_meta("presentation_only", true)
+	card.collision_layer = pick_layer
+	card.collision_mask = 0
+	card.input_ray_pickable = pick_layer != 0
+	card.setData(snapshot(source, text))
+	parent.add_child(card)
+	return card
+
+static func release_view(card: Card) -> void:
+	if is_instance_valid(card):
+		card.collision_layer = 0
+		card.hide()
+		card.getAnimator().cancel_animation()
+		card.queue_free()

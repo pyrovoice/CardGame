@@ -6,6 +6,7 @@ class QueuedResolvable:
 	var source_card_data: CardData  # The card whose ability is resolving
 	var ability  # The ability that is resolving (CardAbility or Dictionary for backward compatibility)
 	var event_context: Dictionary  # Context about the triggering event (e.g., which card triggered it)
+	var batch_id: int = -1
 	
 	func _init(p_source: CardData, p_ability, p_context: Dictionary = {}):
 		source_card_data = p_source
@@ -20,14 +21,77 @@ class QueuedResolvable:
 		if p_context.get("ResolutionContext") is ResolutionContext:
 			event_context["ResolutionContext"] = p_context["ResolutionContext"].snapshot()
 
+class TriggerBatch:
+	var id: int
+	var pending: Array[QueuedResolvable] = []
+	var immediate: Array[QueuedResolvable] = []
+
+	func _init(batch_id: int) -> void:
+		id = batch_id
+
 var queue: Array[QueuedResolvable] = []
+var _batches: Array[TriggerBatch] = []
+var _current_batch: TriggerBatch
+var _batch_depth: int = 0
+var _next_batch_id: int = 0
+
+func begin_batch() -> void:
+	if _batch_depth == 0:
+		_current_batch = TriggerBatch.new(_next_batch_id)
+		_next_batch_id += 1
+		_batches.append(_current_batch)
+	_batch_depth += 1
+
+func end_batch() -> void:
+	if _batch_depth <= 0:
+		push_error("ResolvableQueue: unbalanced trigger batch")
+		return
+	_batch_depth -= 1
+	if _batch_depth == 0:
+		_current_batch = null
+
+func is_collecting() -> bool:
+	return _batch_depth > 0
+
+func add_immediate(source: CardData, ability: TriggeredAbility, context: Dictionary) -> void:
+	if not _current_batch:
+		push_error("ResolvableQueue: immediate trigger requires an active batch")
+		return
+	var resolvable := QueuedResolvable.new(source, ability, context)
+	resolvable.batch_id = _current_batch.id
+	_current_batch.immediate.append(resolvable)
+
+func next_immediate() -> QueuedResolvable:
+	for batch: TriggerBatch in _batches:
+		if not batch.immediate.is_empty():
+			return batch.immediate.pop_front()
+	return null
+
+func publish_batches() -> void:
+	while not _batches.is_empty():
+		var batch: TriggerBatch = _batches.front()
+		if batch == _current_batch or not batch.immediate.is_empty():
+			return
+		queue.append_array(batch.pending)
+		_batches.pop_front()
 
 func add_resolvable(source_card_data: CardData, ability, event_context: Dictionary = {}):
 	var resolvable = QueuedResolvable.new(source_card_data, ability, event_context)
-	queue.append(resolvable)
+	if _current_batch:
+		resolvable.batch_id = _current_batch.id
+		_current_batch.pending.append(resolvable)
+	else:
+		resolvable.batch_id = _next_batch_id
+		_next_batch_id += 1
+		queue.append(resolvable)
 
 func has_resolvables() -> bool:
-	return queue.size() > 0
+	if not queue.is_empty():
+		return true
+	for batch: TriggerBatch in _batches:
+		if not batch.pending.is_empty() or not batch.immediate.is_empty():
+			return true
+	return false
 
 func get_next_resolvable() -> QueuedResolvable:
 	"""Get the most recently queued resolvable."""
@@ -38,11 +102,20 @@ func get_next_resolvable() -> QueuedResolvable:
 func clear():
 	"""Clear all resolvables from the queue"""
 	queue.clear()
+	_batches.clear()
+	_current_batch = null
+	_batch_depth = 0
 
 func size() -> int:
 	"""Get the number of resolvables in the queue"""
-	return queue.size()
+	var count: int = queue.size()
+	for batch: TriggerBatch in _batches:
+		count += batch.pending.size()
+	return count
 
 func get_all_resolvables() -> Array[QueuedResolvable]:
 	"""Get all resolvables in the queue (for inspection/debugging)"""
-	return queue.duplicate()
+	var result: Array[QueuedResolvable] = queue.duplicate()
+	for batch: TriggerBatch in _batches:
+		result.append_array(batch.pending)
+	return result

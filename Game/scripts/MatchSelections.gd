@@ -20,7 +20,9 @@ class CardPlaySelections:
 	var sacrifice_targets: Array[CardData] = []  # Cards to sacrifice for SacrificePermanent costs
 	var spell_targets: Array[CardData] = []  # Targeting-effect slots; null skips an optional effect.
 	var ability_targets: Array[CardData] = []
+	var x_value: int = -1
 	var cancelled: bool = false
+	var failure_status: OperationResult.Status = OperationResult.Status.DECLINED
 
 	func _init():
 		pass

@@ -35,6 +35,8 @@ var _hand_group_ray_pickable: bool = true
 var _hand_group_was_visible: bool = true
 var _hand_group_label: Label3D
 var _hand_group_background: MeshInstance3D
+var _refresh_badge: MeshInstance3D
+var _refresh_label: Label3D
 
 var cardData: CardData
 var objectID
@@ -59,6 +61,7 @@ func _ready():
 	sub_viewport.size_changed.connect(_update_badge_positions)
 	card_2d.card_art.resized.connect(_update_badge_positions)
 	card_2d.display_changed.connect(_request_texture_redraw)
+	card_2d.cost_display_changed.connect(_on_card_2d_cost_display_changed)
 	_hand_group_background = MeshInstance3D.new()
 	var background_mesh := CylinderMesh.new()
 	background_mesh.height = 0.002
@@ -78,6 +81,24 @@ func _ready():
 	_hand_group_label.outline_size = 0
 	_hand_group_label.visible = false
 	_hand_group_background.add_child(_hand_group_label)
+	_refresh_badge = MeshInstance3D.new()
+	var refresh_mesh := PlaneMesh.new()
+	refresh_mesh.size = Vector2(0.45, 0.10)
+	_refresh_badge.mesh = refresh_mesh
+	_refresh_badge.position = Vector3(0, 0.025, 0)
+	var refresh_material := StandardMaterial3D.new()
+	refresh_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	refresh_material.albedo_color = Color(0.12, 0.08, 0.04)
+	_refresh_badge.material_override = refresh_material
+	_refresh_badge.visible = false
+	card_representation.add_child(_refresh_badge)
+	_refresh_label = Label3D.new()
+	_refresh_label.rotation.x = -PI / 2.0
+	_refresh_label.position.y = 0.003
+	_refresh_label.pixel_size = 0.001
+	_refresh_label.font_size = 48
+	_refresh_label.outline_size = 0
+	_refresh_badge.add_child(_refresh_label)
 	_prepare_stats_badge_surface()
 	_update_badge_positions()
 
@@ -170,7 +191,8 @@ func updateDisplay():
 		card_2d.custom_minimum_size = Vector2(sub_viewport.size_2d_override)
 		card_2d.size = Vector2(sub_viewport.size_2d_override)
 		card_2d.hide_cost = true
-		card_2d.hide_power = is_small or cardData.hasType(CardData.CardType.CREATURE) or cardData.hasSubtype("Artifact")
+		var compact_hand: bool = is_small and GameZone.is_hand_zone(cardData.current_zone)
+		card_2d.hide_power = not compact_hand and (is_small or cardData.hasType(CardData.CardType.CREATURE) or cardData.hasSubtype("Artifact"))
 		card_2d.compact_art = is_small
 		card_2d.text_display_context = Card2D.TextDisplayContext.FULL
 		if is_small:
@@ -193,6 +215,10 @@ func _request_texture_redraw() -> void:
 	_texture_redraw_pending = true
 	_render_texture_once.call_deferred()
 
+func _on_card_2d_cost_display_changed() -> void:
+	if cardData and card_2d.cardData == cardData and is_node_ready():
+		_update_cost_badge()
+
 func _render_texture_once() -> void:
 	_texture_redraw_pending = false
 	if not is_inside_tree() or is_queued_for_deletion():
@@ -203,18 +229,21 @@ func _update_badges() -> void:
 	var face_up: bool = not cardData.is_facedown
 	var in_hand: bool = GameZone.is_hand_zone(cardData.current_zone)
 	var in_play: bool = GameZone.is_in_play(cardData.current_zone)
+	_refresh_badge.visible = face_up and cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER \
+			and cardData.is_extra_deck_slot and cardData.refresh_remaining > 0
+	if _refresh_badge.visible:
+		_refresh_label.text = "Used" if cardData.refresh_condition.is_empty() else "Refresh: %d" % cardData.refresh_remaining
 	cost_badge.visible = face_up and in_hand
-	cost_value.text = str(cardData.goldCost)
-	cost_value.modulate = Card2D.stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color(0.12, 0.08, 0.02))
+	_update_cost_badge()
 	var is_artifact: bool = cardData.hasSubtype("Artifact")
 	var is_creature: bool = cardData.hasType(CardData.CardType.CREATURE)
 	var artifact_only: bool = is_artifact and not is_creature
 	stats_badge.visible = face_up and (is_artifact or is_creature) and (in_play or (in_hand and not is_small))
-	power_value.text = str(cardData.durability if artifact_only else cardData.power)
+	power_value.text = str(cardData.durability) if artifact_only else cardData.get_printed_stat_text("power")
 	power_value.modulate = Card2D.stat_color(cardData.durability, cardData.get_original_stat("durability"), Color.WHITE) if artifact_only \
 		else Card2D.stat_color(cardData.power, cardData.get_stat_display_reference("power"), Color.WHITE)
 	var displayed_life: int = cardData.get_remaining_life(pending_combat_damage) if in_play else int(cardData.toughness)
-	life_value.text = str(displayed_life) + (" D" + str(cardData.durability) if is_artifact and is_creature else "")
+	life_value.text = (str(displayed_life) if in_play else cardData.get_printed_stat_text("toughness")) + (" D" + str(cardData.durability) if is_artifact and is_creature else "")
 	life_value.modulate = Card2D.stat_color(displayed_life, cardData.toughness if in_play else cardData.get_original_stat("toughness"), Color.WHITE)
 	stats_separator.visible = not artifact_only
 	life_value.visible = not artifact_only
@@ -237,6 +266,10 @@ func _update_badges() -> void:
 	badge_mesh.size.x = maxf(0.32 if in_play else 0.16, text_width + 0.04)
 	_update_badge_positions()
 	_stats_badge_surface.sync()
+
+func _update_cost_badge() -> void:
+	cost_value.text = card_2d.get_display_cost_text()
+	cost_value.modulate = Card2D.stat_color(cardData.get_original_stat("goldCost"), card_2d.get_display_cost(), Color(0.12, 0.08, 0.02))
 
 func _update_badge_positions() -> void:
 	if not is_node_ready():

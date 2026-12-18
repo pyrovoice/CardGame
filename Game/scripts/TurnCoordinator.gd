@@ -50,7 +50,10 @@ func _run_turn(skip_first_turn: bool) -> void:
 	await _game.opponent_ai.execute_main_phase()
 	if _game.is_gameplay_cancelled():
 		return
+	_game.trigger_queue.begin_batch()
 	_game.opponent_turn_ended.emit()
+	await _game.resolution.resolve_immediate(_game.interactions.cancellation_scope())
+	_game.trigger_queue.end_batch()
 	if _game.is_gameplay_cancelled():
 		return
 	await _game.resolve_queue()
@@ -60,7 +63,10 @@ func trigger_phase(phase_name: String) -> void:
 		return
 	match phase_name:
 		"BetweenTurns":
+			_game.trigger_queue.begin_batch()
 			_game.between_turns.emit()
+			await _game.resolution.resolve_immediate(_game.interactions.cancellation_scope())
+			_game.trigger_queue.end_batch()
 			await _game.resolve_queue()
 		"BeginningOfTurn":
 			await _game.emit_game_event(TriggeredAbility.GameEventType.BEGINNING_OF_TURN, null)

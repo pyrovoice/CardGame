@@ -5,7 +5,7 @@ signal changed
 
 ## Owns input restrictions and synchronous cleanup for asynchronous interactions.
 ## Operations register cleanup before side effects and check is_open after awaits.
-enum Kind { CAST, ABILITY, SELECTION, CHOICE, PLACEMENT }
+enum Kind { CAST, ABILITY, SELECTION, CHOICE, PLACEMENT, TRIGGER }
 
 class CancellationScope extends RefCounted:
 	var cancelled: bool = false
@@ -24,6 +24,11 @@ class Session extends RefCounted:
 	var cancelled: bool = false
 	var cancellation := CancellationScope.new()
 	var cancellation_target: CancellationScope
+	## One-shot gate for a real prompt opened by an immediate child session.
+	## Return false to abort presentation. Automatic choices never consume it.
+	var before_prompt: Callable
+	## Gate failure is distinct from a child's normal decline/cancellation.
+	var before_prompt_failed: bool = false
 	var _cleanups: Array[Callable] = []
 
 	func add_cleanup(cleanup: Callable) -> void:
@@ -52,7 +57,8 @@ func current() -> Session:
 	return _sessions.back() if not _sessions.is_empty() else null
 
 func casting_card_data() -> CardData:
-	for session: Session in _sessions:
+	for index: int in range(_sessions.size() - 1, -1, -1):
+		var session: Session = _sessions[index]
 		if session.kind == Kind.CAST and is_instance_valid(session.source):
 			return session.source
 	return null
@@ -97,6 +103,8 @@ func _close(session: Session, cancelled: bool, result: Variant = null) -> void:
 	if not session.is_open:
 		return
 	session.is_open = false
+	# A bound hook can reference its own session; release it even if never used.
+	session.before_prompt = Callable()
 	session.cancelled = cancelled
 	session.cancellation.cancelled = cancelled
 	if cancelled and session.cancellation_target:

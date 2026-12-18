@@ -8,10 +8,34 @@ var game: MatchRuntime:
 var _general_turn: int = -1
 var _general_used_names: Dictionary = {}
 var _general_cast_count: int = 0
+var _recycle_failure_turn: int = -1
+var _recycle_failures: Dictionary = {}
+var _recycle_general_failures: Dictionary = {}
 
 func _init(game_instance: MatchRuntime):
 	_game_ref = weakref(game_instance)
 	game_instance.game_data.game_reset.connect(_reset_general_usage)
+	game_instance.game_data.game_reset.connect(_reset_recycle_failures)
+
+func _reset_recycle_failures() -> void:
+	_recycle_failure_turn = -1
+	_recycle_failures.clear()
+	_recycle_general_failures.clear()
+
+func _refresh_recycle_failures() -> void:
+	if _recycle_failure_turn != game.game_data.current_turn.value:
+		_reset_recycle_failures()
+		_recycle_failure_turn = game.game_data.current_turn.value
+
+func _exclude_failed_recycle_cast(card: CardData, general: bool = false) -> void:
+	# Reuse the turn-scoped failure cache for MinX casts as well: a failed
+	# additional cost must not leave the same otherwise-affordable card retrying.
+	_refresh_recycle_failures()
+	if general:
+		_recycle_general_failures[card.cardName] = true
+	else:
+		_recycle_failures[card] = true
+	push_warning("OpponentAI: excluding failed Recycle/MinX-cost cast for this turn: " + card.cardName)
 
 func _reset_general_usage() -> void:
 	_general_turn = -1
@@ -23,12 +47,12 @@ func _refresh_general_usage() -> void:
 		_reset_general_usage()
 		_general_turn = game.game_data.current_turn.value
 
-func pay_for_general_card(card: CardData) -> bool:
+func pay_for_general_card(card: CardData, chosen_x: int = -1) -> bool:
 	_refresh_general_usage()
 	var is_free: bool = card.has_keyword("Free")
 	if (not is_free and _general_cast_count >= 2) or _general_used_names.has(card.cardName):
 		return false
-	var allocation: Array[int] = _get_general_card_allocation(card)
+	var allocation: Array[int] = _get_general_card_allocation(card, card.x_value if chosen_x < 0 else chosen_x)
 	if allocation.is_empty():
 		return false
 	for index: int in range(allocation.size()):
@@ -65,6 +89,7 @@ func _execute_general_responses(timing: String = "BeforeLieutenants") -> void:
 		return
 	var deck: DeckList = encounter.general_deck
 	_refresh_general_usage()
+	_refresh_recycle_failures()
 	for template: CardData in deck.deck_cards:
 		if game.is_gameplay_cancelled():
 			return
@@ -79,6 +104,8 @@ func _execute_general_responses(timing: String = "BeforeLieutenants") -> void:
 		if not is_free and _general_cast_count >= 2:
 			continue
 		if _general_used_names.has(template.cardName):
+			continue
+		if _recycle_general_failures.has(template.cardName):
 			continue
 		var target_zone: GameZone.e = GameZone.e.UNKNOWN
 		var candidates: Array[GameZone.e] = []
@@ -100,6 +127,12 @@ func _execute_general_responses(timing: String = "BeforeLieutenants") -> void:
 						target_zone = candidate_zone
 		if target_zone == GameZone.e.UNKNOWN:
 			continue
+		if template.min_x > 0:
+			var budget: int = 0
+			for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
+				budget += maxi(0, lieutenant.gold.getValue())
+			if game.payment.maximum_affordable_x(template, budget, [], target_zone, true) < 0:
+				continue
 		var allocation: Array[int] = _get_general_card_allocation(template)
 		if allocation.is_empty():
 			continue
@@ -110,6 +143,9 @@ func _execute_general_responses(timing: String = "BeforeLieutenants") -> void:
 		if not response:
 			continue
 		var cast_success: bool = await game.casting.play_general(response, target_zone)
+		if not cast_success and not game.is_gameplay_cancelled() \
+				and (game.payment.has_recycle_cost(response) or response.min_x > 0):
+			_exclude_failed_recycle_cast(response, true)
 		if not cast_success and response.current_zone == GameZone.e.HAND_COMMANDER:
 			game.unregister_card_abilities(response)
 			if game.game_data.destroy_card(response):
@@ -117,13 +153,17 @@ func _execute_general_responses(timing: String = "BeforeLieutenants") -> void:
 		if game.is_gameplay_cancelled():
 			return
 
-func _get_general_card_allocation(card: CardData) -> Array[int]:
-	if card.goldCost == 0:
+func _get_general_card_allocation(card: CardData, x_value: int = -1) -> Array[int]:
+	var paid_x: int = card.min_x if x_value == -1 else x_value
+	if not game.payment.is_valid_paid_x(card, paid_x):
+		return []
+	var cost: int = game.payment.calculate_general_cost(card, paid_x)
+	if cost == 0:
 		var allocation: Array[int] = []
 		for _lieutenant: LieutenantData in game.game_data.lieutenant_datas:
 			allocation.append(0)
 		return allocation
-	return _get_general_budget_allocation(card.goldCost)
+	return _get_general_budget_allocation(cost)
 
 func _get_general_budget_allocation(response_cost: int) -> Array[int]:
 	var lieutenants: Array[LieutenantData] = game.game_data.lieutenant_datas
@@ -167,12 +207,14 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 	var cards_cast = 0
 	var loopCount = 20
 	var hand_cards = _get_lieutenant_hand_cards(lieutenant)
-	while lieutenant.gold.getValue() > 0 and hand_cards.size() > 0 and loopCount > 0:
+	while hand_cards.size() > 0 and loopCount > 0:
 		if game.is_gameplay_cancelled():
 			return
 		loopCount -= 1
 		# Find castable cards within budget
 		var castable_cards = _get_castable_cards(hand_cards, _get_lieutenant_combat_zone(lieutenant))
+		if lieutenant.gold.getValue() <= 0:
+			castable_cards = castable_cards.filter(_can_cast_without_budget)
 		
 		if castable_cards.is_empty():
 			print("🚫 ", lieutenant.role, ": no more castable cards within budget (", lieutenant.gold.getValue(), ")")
@@ -187,9 +229,11 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 			hand_cards.erase(card_to_cast)
 			continue
 		
-		await game.tryPlayCard(card_to_cast, dest_zone)
+		var cast_success: bool = await game.tryPlayCard(card_to_cast, dest_zone)
 		if game.is_gameplay_cancelled():
 			return
+		if not cast_success and (game.payment.has_recycle_cost(card_to_cast) or card_to_cast.min_x > 0):
+			_exclude_failed_recycle_cast(card_to_cast)
 		
 		# Update the hand cards list
 		hand_cards = _get_lieutenant_hand_cards(lieutenant)
@@ -201,12 +245,29 @@ func _get_lieutenant_hand_cards(lieutenant: LieutenantData) -> Array[CardData]:
 	"""Get all cards in this Lieutenant's own hand"""
 	return game.game_data.get_cards_in_zone(lieutenant.hand_zone).duplicate()
 
+func _can_cast_without_budget(card: CardData) -> bool:
+	if card.x_cost_count > 0:
+		return true
+	if game.game_data.fights_won_this_turn(card.playerControlled) > 0:
+		for cost: Dictionary in card.additionalCosts:
+			if cost.get("cost_type", "") == "CostReduction" and cost.get("amount_formula", "") == "FightsWonThisTurn":
+				return true
+	return false
+
 func _get_castable_cards(hand_cards: Array[CardData], destination: GameZone.e) -> Array[CardData]:
 	"""Get all cards from a Lieutenant's hand that can be cast within its remaining gold pool"""
 	var castable: Array[CardData] = []
+	_refresh_recycle_failures()
 	
 	for card: CardData in hand_cards:
-		if game.game_data.has_gold(card.goldCost, card) and game.payment.canMeetCastingConditions(card, destination):
+		if _recycle_failures.has(card):
+			continue
+		if card.x_cost_count > 0:
+			var budget: int = game.game_data.get_gold_pool(card).getValue()
+			if game.payment.maximum_affordable_x(card, budget, [], destination) < 0:
+				continue
+		var cost: int = game.payment.calculateActualCost(card, [], destination)
+		if game.game_data.has_gold(cost, card) and game.payment.canMeetCastingConditions(card, destination):
 			# TODO: Add more complex castability checks (additional costs, etc.)
 			castable.append(card)
 	

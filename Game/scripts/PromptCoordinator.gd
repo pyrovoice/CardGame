@@ -3,6 +3,8 @@ class_name PromptCoordinator
 
 var _game_ref: WeakRef
 signal combat_placement_settled
+signal x_choice_settled(value: int)
+signal trigger_settled
 var combat_slot_indicators: Array[CombatSlotIndicator] = []
 var _game: Game:
 	get:
@@ -45,8 +47,76 @@ func _skip_choice(session: InteractionCoordinator.Session) -> void:
 	if _game.interactions.owns(session):
 		_game.game_view.card_choice_picker.skip()
 
+func present_x_choice(session: InteractionCoordinator.Session, card: CardData, maximum: int) -> int:
+	var minimum: int = card.min_x
+	if maximum < minimum:
+		return -1
+	var view: GameView = _game.game_view
+	var current: Array[int] = [minimum]
+	var original_position: Vector2 = view.main_action_button.position
+	view.main_action_button.position.x = 1032.0
+	var confirm: Callable = func() -> void:
+		if _game.interactions.owns(session):
+			x_choice_settled.emit(current[0])
+	var cancel_choice: Callable = func() -> void:
+		if _game.interactions.owns(session):
+			x_choice_settled.emit(-1)
+	var connections: Array[Callable] = []
+	var deltas: Array[int] = [-5, -1, 1, 5]
+	for index: int in range(view.x_adjust_buttons.size()):
+		var button: Button = view.x_adjust_buttons[index]
+		var delta: int = deltas[index]
+		var adjust: Callable = func() -> void:
+			if _game.interactions.owns(session):
+				current[0] = clampi(current[0] + delta, minimum, maximum)
+				view.set_session_action_buttons(session,
+					{"text": str(current[0]), "callback": confirm},
+					{"text": "Cancel", "callback": cancel_choice})
+		connections.append(adjust)
+		button.pressed.connect(adjust)
+		button.show()
+	view.set_session_action_buttons(session,
+		{"text": str(current[0]), "callback": confirm},
+		{"text": "Cancel", "callback": cancel_choice})
+	session.add_cleanup(func() -> void:
+		for index: int in range(view.x_adjust_buttons.size()):
+			var button: Button = view.x_adjust_buttons[index]
+			button.pressed.disconnect(connections[index])
+			button.hide()
+		view.main_action_button.position = original_position
+		x_choice_settled.emit(-1))
+	return await x_choice_settled
+
 func select_cards(request: SelectionRequest) -> Variant:
 	return await _game.runtime.select_cards(request)
+
+func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null) -> bool:
+	var accepted: Array[bool] = []
+	# Install the wakeup first: cancellation/shutdown must settle the waiter,
+	# after releasing action buttons and the display card (LIFO cleanup).
+	session.add_cleanup(func() -> void: trigger_settled.emit())
+	var parent_session: InteractionCoordinator.Session = session.parent
+	while parent_session:
+		if parent_session.kind == InteractionCoordinator.Kind.CAST:
+			var casting: Card = _game.game_view.get_card_view(parent_session.source)
+			if is_instance_valid(casting) and casting.visible and casting.get_parent() == _game:
+				casting.hide()
+				session.add_cleanup(func() -> void:
+					if is_instance_valid(casting):
+						casting.show())
+		parent_session = parent_session.parent
+	var card: Card = CardPresentation.create_view(_game, source, text)
+	session.add_cleanup(CardPresentation.release_view.bind(card))
+	card.position = GameView.CASTING_POSITION
+	var confirm: Callable = func() -> void:
+		if _game.interactions.owns(session) and accepted.is_empty():
+			accepted.append(true)
+			trigger_settled.emit()
+	_game.game_view.set_session_action_buttons(session,
+		{"text": "Continue", "callback": confirm}, null)
+	if accepted.is_empty() and session.is_open:
+		await trigger_settled
+	return session.is_open and not accepted.is_empty()
 
 func present_combat_placement(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:
 	_game.player_control.cancel_player_drag()

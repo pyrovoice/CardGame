@@ -248,6 +248,7 @@ func _ready() -> void:
 		print("⚠️ No deck configuration found - decks will be empty")
 	
 	highlightManager = HighlightManager.new(self)
+	game_data.fight_wins_changed.connect(_on_fight_wins_changed)
 	
 	for index: int in range(game_view.get_combat_zones().size()):
 		game_view.get_combat_zones()[index].bind_location(game_data.get_combat_location(index))
@@ -520,6 +521,8 @@ func _change_scene_after_combat(destination: String) -> void:
 		push_error("Game: could not leave combat: %s" % error_string(result))
 
 func _exit_tree() -> void:
+	if game_data.fight_wins_changed.is_connected(_on_fight_wins_changed):
+		game_data.fight_wins_changed.disconnect(_on_fight_wins_changed)
 	cancel_player_commands()
 	runtime.shutdown()
 	outcomes.disconnect_presentation()
@@ -601,7 +604,7 @@ func _updateExtraDeckOutline():
 	var has_castable_cards = false
 	
 	for card_data: CardData in game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
-		if runtime.payment.isCardDataCastable(card_data):
+		if card_data.is_extra_deck_slot and runtime.payment.isCardDataCastable(card_data):
 			has_castable_cards = true
 			break
 	
@@ -612,13 +615,11 @@ func _toggleExtraDeckView():
 	var extra_hand_shown = game_view.toggle_extra_deck_view()
 	if extra_hand_shown:
 		setActiveHand(game_view.extra_hand)
-		# Get castable cards for display
-		var castable_cards: Array[CardData] = []
+		var slots: Array[CardData] = []
 		for card_data: CardData in game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
-			if runtime.payment.isCardDataCastable(card_data):
-				castable_cards.append(card_data)
-		# View handles arrangement and headless check
-		await game_view.arrange_extra_deck_hand(castable_cards)
+			if card_data.is_extra_deck_slot:
+				slots.append(card_data)
+		await game_view.arrange_extra_deck_hand(slots)
 	else:
 		setActiveHand(game_view.player_hand)
 
@@ -628,6 +629,10 @@ func cancelSelection():
 func _refresh_interaction_highlights() -> void:
 	if is_inside_tree() and not is_queued_for_deletion():
 		highlightCastableCards()
+
+func _on_fight_wins_changed() -> void:
+	if highlightManager and not selection_manager.is_selecting():
+		highlightManager.refresh_cost_dependencies()
 
 func _on_focus_battlefield(index: int):
 	if playerControlLock.isLocked():

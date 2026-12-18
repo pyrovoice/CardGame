@@ -1,6 +1,12 @@
 extends RefCounted
 class_name CardCastCoordinator
 
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
+## EFFECT is free from any registered zone; FREE retains normal playable zones.
+## Only admin modes bypass casting conditions and always choose random targets.
+enum Mode { PAID, FREE, GENERAL, EFFECT, ADMIN, ADMIN_GENERAL }
+
 var _game_ref: WeakRef
 var _game: MatchRuntime:
 	get:
@@ -10,78 +16,76 @@ func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
 
 func play(card: CardData, destination: GameZone.e = GameZone.e.UNKNOWN, selections: MatchSelections.CardPlaySelections = null, pay_cost: bool = true) -> bool:
-	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.CAST,
-		_run_play.bind(card, destination, selections, pay_cost, false), card)
-	return result == true
+	var result: OperationResult = await cast(card, destination, selections, Mode.PAID if pay_cost else Mode.FREE)
+	return result.success
 
 func play_general(card: CardData, destination: GameZone.e) -> bool:
-	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.CAST,
-		_run_play.bind(card, destination, null, false, true), card)
-	return result == true
+	var result: OperationResult = await cast(card, destination, null, Mode.GENERAL)
+	return result.success
 
 func play_admin(card: CardData, destination: GameZone.e, as_general: bool) -> bool:
+	var result: OperationResult = await cast(card, destination, null,
+		Mode.ADMIN_GENERAL if as_general else Mode.ADMIN)
+	return result.success
+
+## Result-returning entry for all casts. Nesting requires an explicitly approved
+## current parent; an inherited context may belong to that parent or its ancestors.
+## Random targeting applies only when selections are not supplied.
+func cast(card: CardData, destination: GameZone.e = GameZone.e.UNKNOWN, selections: MatchSelections.CardPlaySelections = null,
+		mode: Mode = Mode.PAID, context: ResolutionContext = null, parent: InteractionCoordinator.Session = null,
+		random_targets: bool = false) -> OperationResult:
+	if _game.interactions.is_stopped() or (context and context.is_cancelled()) or (parent and not parent.is_open):
+		return OperationResult.new(OperationResult.Status.CANCELLED)
+	if (parent and not _game.interactions.owns(parent)) or (not parent and _game.interactions.is_busy()):
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if parent and parent.kind in [InteractionCoordinator.Kind.SELECTION, InteractionCoordinator.Kind.CHOICE, InteractionCoordinator.Kind.PLACEMENT]:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if context and context.cancellation:
+		var scope: InteractionCoordinator.CancellationScope = context.cancellation
+		var approved: bool = false
+		while scope:
+			# Completed child scopes remain valid for queued work in this match.
+			# The match lifetime alone never authorizes joining an active parent.
+			if not parent:
+				approved = approved or scope == _game.interactions.cancellation_scope()
+			var owner: InteractionCoordinator.Session = parent
+			while owner:
+				approved = approved or scope == owner.cancellation
+				owner = owner.parent
+			scope = scope.parent
+		if not approved:
+			return OperationResult.new(OperationResult.Status.FAILED)
 	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.CAST,
-		_run_admin_play.bind(card, destination, as_general), card)
-	return result == true
+		_run_play.bind(card, destination, selections, mode, context, random_targets), card, parent)
+	if result is OperationResult:
+		return result
+	return OperationResult.new(OperationResult.Status.CANCELLED)
 
-func _run_admin_play(session: InteractionCoordinator.Session, card: CardData, destination: GameZone.e, as_general: bool) -> bool:
-	session.add_cleanup(_game.presentation.refresh_highlights)
-	if not card or not _game._canPlayCard(_game.game_data.get_card_zone(card)) \
-			or not GameZone.is_in_play(destination):
-		push_error("Admin cast requires a card in hand and a valid location")
-		return false
-	var previous_general: bool = card.played_by_general
-	var previous_location: int = card.casting_location
-	card.played_by_general = as_general
-	card.casting_location = GameZone.location_index_of(destination)
-	var played: bool = await _execute_admin_play(session, card, destination)
-	card.casting_location = previous_location
-	if not played:
-		card.played_by_general = previous_general
-	return played
-
-func _execute_admin_play(session: InteractionCoordinator.Session, card: CardData, destination: GameZone.e) -> bool:
-	var targets: Array[CardData] = []
-	if card.hasType(CardData.CardType.SPELL):
-		for effect: Dictionary in card.spell_effects:
-			var parameters: Dictionary = effect.get("effect_parameters", {})
-			if not Effect.requires_target(parameters):
-				continue
-			var pool: Array[CardData] = resolve_spell_target_pool(parameters["ValidTargets"], card)
-			if pool.is_empty():
-				if not parameters.get("Optional", false):
-					push_warning("Admin: no valid target for " + card.cardName)
-					return false
-				targets.append(null)
-			else:
-				targets.append(pool.pick_random())
-		if not validate_spell_targets(card, targets).success:
-			return false
-	var origin: GameZone.e = _game.game_data.get_card_zone(card)
-	if not await _game.presentation.prepare_cast(session, card, origin) or not session.is_open:
-		return false
-	if _game.game_data.get_card_zone(card) != origin:
-		push_warning("Admin: card moved while preparing to cast")
-		return false
-	if card.hasType(CardData.CardType.SPELL) and not validate_spell_targets(card, targets).success:
-		return false
-	var result: OperationResult = await _game._executeCardPlay(card, targets, destination)
-	return session.is_open and result.success
-
-func _run_play(session: InteractionCoordinator.Session, card_data: CardData, destination: GameZone.e, selections: MatchSelections.CardPlaySelections, pay_cost: bool, general_payment: bool) -> bool:
+func _run_play(session: InteractionCoordinator.Session, card_data: CardData, destination: GameZone.e, selections: MatchSelections.CardPlaySelections,
+		mode: Mode, context: ResolutionContext, random_targets: bool) -> OperationResult:
 	session.add_cleanup(_game.presentation.refresh_highlights)
 	if not card_data:
 		print("CardCastCoordinator: CardData is null")
-		return false
+		return OperationResult.new(OperationResult.Status.FAILED)
 	var previous_general: bool = card_data.played_by_general
 	var previous_location: int = card_data.casting_location
-	card_data.played_by_general = general_payment
+	card_data.played_by_general = mode in [Mode.GENERAL, Mode.ADMIN_GENERAL]
 	card_data.casting_location = _cast_location(card_data, destination)
-	var played: bool = await _run_play_with_caster(session, card_data, destination, selections, pay_cost, general_payment)
+	var execution: ResolutionContext = context.snapshot() if context else null
+	if mode == Mode.EFFECT and execution == null:
+		execution = ResolutionContext.new()
+	if execution:
+		# Keep lineage and remembered results, but bind nested work to this cast.
+		execution.cancellation = session.cancellation
+	var result: OperationResult = await _run_play_with_caster(session, card_data, destination, selections, mode, execution, random_targets)
+	if not session.is_open or session.cancellation.is_cancelled():
+		result.status = OperationResult.Status.CANCELLED
+	elif session.before_prompt_failed:
+		result.status = OperationResult.Status.FAILED
 	card_data.casting_location = previous_location
-	if not played:
+	if not result.success:
 		card_data.played_by_general = previous_general
-	return played
+	return result
 
 func _cast_location(card: CardData, destination: GameZone.e) -> int:
 	if GameZone.is_in_play(destination):
@@ -90,27 +94,68 @@ func _cast_location(card: CardData, destination: GameZone.e) -> int:
 		return 0
 	return GameZone.location_index_of(_game._default_combat_zone_for_opponent_card(card))
 
-func _run_play_with_caster(session: InteractionCoordinator.Session, card_data: CardData, destination: GameZone.e, selections: MatchSelections.CardPlaySelections, pay_cost: bool, general_payment: bool) -> bool:
+func _run_play_with_caster(session: InteractionCoordinator.Session, card_data: CardData, destination: GameZone.e, selections: MatchSelections.CardPlaySelections,
+		mode: Mode, context: ResolutionContext, random_targets: bool) -> OperationResult:
+	var pay_cost: bool = mode == Mode.PAID
+	var general_payment: bool = mode == Mode.GENERAL
+	var admin: bool = mode in [Mode.ADMIN, Mode.ADMIN_GENERAL]
 	var source_zone: GameZone.e = _game.game_data.get_card_zone(card_data)
-	if not _game._canPlayCard(source_zone):
+	if source_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card_data.is_extra_deck_slot or card_data.refresh_remaining > 0):
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var source_revision: int = card_data.zone_revision
+	var source_controller: bool = card_data.playerControlled
+	if source_zone == GameZone.e.UNKNOWN or (mode != Mode.EFFECT and not _game._canPlayCard(source_zone)):
 		print("CardCastCoordinator: cannot play from this zone")
-		return false
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if admin and not GameZone.is_in_play(destination):
+		return OperationResult.new(OperationResult.Status.FAILED)
 	if destination == GameZone.e.UNKNOWN:
 		destination = GameZone.e.LOCATION_1_PLAYER_CAMP if card_data.playerControlled else _game._default_combat_zone_for_opponent_card(card_data)
-	if not await _game.presentation.prepare_cast(session, card_data, source_zone):
-		return false
+	session.before_prompt = _game.presentation.prepare_cast.bind(session, card_data, source_zone)
 	if selections == null:
-		selections = await collect_selections(card_data)
-	if not session.is_open or selections.cancelled:
-		return false
-	var result: OperationResult = await pay_and_play(card_data, selections, pay_cost, destination, null, general_payment)
-	return session.is_open and result.success
+		selections = await collect_selections(card_data, null, pay_cost or general_payment, random_targets or admin)
+	if not session.is_open or (context and context.is_cancelled()):
+		return OperationResult.new(OperationResult.Status.CANCELLED)
+	if selections.cancelled:
+		return OperationResult.new(selections.failure_status)
+	if card_data.x_cost_count > 0 and (pay_cost or general_payment) and selections.x_value == -1:
+		var budget: int = 0
+		if general_payment:
+			for lieutenant: LieutenantData in _game.game_data.lieutenant_datas:
+				budget += maxi(0, lieutenant.gold.getValue())
+		else:
+			budget = _game.game_data.get_gold_pool(card_data).getValue()
+		var selected: Array[CardData] = selections.sacrifice_targets.duplicate()
+		if selections.replace_target:
+			selected.append(selections.replace_target)
+		var maximum: int = _game.payment.maximum_affordable_x(card_data, budget, selected, destination, general_payment)
+		if maximum < 0:
+			return OperationResult.new(OperationResult.Status.FAILED)
+		if card_data.playerControlled:
+			var choice: Variant = await _game.choose_x(card_data, maximum)
+			if not session.is_open or choice == null:
+				return OperationResult.new(OperationResult.Status.CANCELLED)
+			if int(choice) < 0:
+				return OperationResult.new(OperationResult.Status.DECLINED)
+			selections.x_value = int(choice)
+		else:
+			selections.x_value = maximum
+	# Payment and resolution prompts are not casting choices.
+	session.before_prompt = Callable()
+	if (mode == Mode.EFFECT or admin or ((pay_cost or general_payment) and _game.payment.has_recycle_cost(card_data))) \
+			and (card_data.zone_revision != source_revision or card_data.current_zone != source_zone \
+				or card_data.playerControlled != source_controller):
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var result: OperationResult = await pay_and_play(card_data, selections, pay_cost, destination, context, general_payment, admin)
+	if not session.is_open:
+		result.status = OperationResult.Status.CANCELLED
+	return result
 
-func collect_selections(card: CardData, preselected: MatchSelections.CardPlaySelections = null) -> MatchSelections.CardPlaySelections:
+func collect_selections(card: CardData, preselected: MatchSelections.CardPlaySelections = null, pay_cost: bool = true, random_targets: bool = false) -> MatchSelections.CardPlaySelections:
 	if preselected != null:
 		return preselected
 	var selections := MatchSelections.CardPlaySelections.new()
-	if _game.payment.hasReplaceOption(card):
+	if pay_cost and _game.payment.hasReplaceOption(card):
 		var replace_cost: Dictionary = {}
 		for cost: Dictionary in card.additionalCosts:
 			if cost.get("cost_type", "") == "Replace":
@@ -127,7 +172,7 @@ func collect_selections(card: CardData, preselected: MatchSelections.CardPlaySel
 					return selections
 				if not selected.is_empty():
 					selections.set_replace_target(selected[0])
-	if card.hasAdditionalCosts():
+	if pay_cost and card.hasAdditionalCosts():
 		var costs: Array[Dictionary] = card.getAdditionalCosts()
 		if GameUtility._requiresPlayerSelection(costs):
 			var sacrifices: Array[CardData] = await select_additional_costs(card, costs)
@@ -137,22 +182,23 @@ func collect_selections(card: CardData, preselected: MatchSelections.CardPlaySel
 			for sacrifice: CardData in sacrifices:
 				selections.add_sacrifice_target(sacrifice)
 	if card.hasType(CardData.CardType.SPELL):
-		var targets: MatchSelections.SpellTargetSelection = await select_spell_targets(card)
+		var targets: MatchSelections.SpellTargetSelection = await select_spell_targets(card, [], random_targets)
 		if not targets.success:
 			selections.cancelled = true
+			selections.failure_status = targets.status
 			return selections
 		for target: CardData in targets.targets:
 			selections.add_spell_target(target)
 	return selections
 
-func select_spell_targets(card: CardData, preselected: Array[CardData] = []) -> MatchSelections.SpellTargetSelection:
+func select_spell_targets(card: CardData, preselected: Array[CardData] = [], random_targets: bool = false) -> MatchSelections.SpellTargetSelection:
 	if not preselected.is_empty():
 		return validate_spell_targets(card, preselected)
 	var targets: Array[CardData] = []
 	for effect: Dictionary in card.spell_effects:
 		var parameters: Dictionary = effect.get("effect_parameters", {})
 		var filter: String = parameters.get("ValidTargets", "")
-		if filter.is_empty():
+		if not Effect.requires_target(parameters):
 			continue
 		var optional: bool = parameters.get("Optional", false)
 		var pool: Array[CardData] = resolve_spell_target_pool(filter, card)
@@ -161,6 +207,9 @@ func select_spell_targets(card: CardData, preselected: Array[CardData] = []) -> 
 				print("No valid targets for mandatory effect")
 				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
 			targets.append(null)
+			continue
+		if random_targets:
+			targets.append(pool.pick_random())
 			continue
 		var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(1) \
 			.with_min_count(0 if optional else 1).with_description(filter) \
@@ -217,21 +266,61 @@ func resolve_spell_target_pool(filter: String, source: CardData = null) -> Array
 			result.append(card)
 	return result
 
-func pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelections, pay_cost: bool = true, destination: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null, general_payment: bool = false) -> OperationResult:
+func pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelections, pay_cost: bool = true, destination: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null, general_payment: bool = false, admin: bool = false) -> OperationResult:
 	if not card:
 		print("CardCastCoordinator: CardData is invalid")
 		return OperationResult.new(OperationResult.Status.FAILED)
+	if card.current_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card.is_extra_deck_slot or card.refresh_remaining > 0):
+		return OperationResult.new(OperationResult.Status.FAILED)
 	var previous_general: bool = card.played_by_general
 	var previous_location: int = card.casting_location
-	card.played_by_general = general_payment
+	var previous_x: int = card.x_value
+	var paying: bool = pay_cost or general_payment
+	var chosen_x: int = maxi(0, selections.x_value) if paying else 0
+	if paying and (selections.x_value < -1 or not _game.payment.is_valid_paid_x(card, chosen_x)):
+		push_warning("Invalid X value for " + card.cardName)
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var defer_x: bool = (pay_cost or general_payment) and _game.payment.has_recycle_cost(card)
+	# Preflight before publishing even the chosen X.
+	if defer_x \
+			and not _validate_recycle_payment(card, selections, chosen_x, destination, general_payment):
+		push_warning("Cannot pay Recycle casting costs for " + card.cardName)
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if not defer_x:
+		card.x_value = chosen_x
+	card.played_by_general = previous_general if admin else general_payment
 	card.casting_location = _cast_location(card, destination)
-	var result: OperationResult = await _pay_and_play(card, selections, pay_cost, destination, context, general_payment)
+	var result: OperationResult = await _pay_and_play(card, selections, pay_cost, destination, context, general_payment, chosen_x, admin)
 	card.casting_location = previous_location
 	if not result.success:
 		card.played_by_general = previous_general
+		card.x_value = previous_x
 	return result
 
-func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelections, pay_cost: bool, destination: GameZone.e, context: ResolutionContext, general_payment: bool) -> OperationResult:
+func _validate_recycle_payment(card: CardData, selections: MatchSelections.CardPlaySelections,
+		x: int, destination: GameZone.e, general: bool) -> bool:
+	if not selections or selections.cancelled or not _game._canPlayCard(_game.game_data.get_card_zone(card)):
+		return false
+	if destination == GameZone.e.UNKNOWN:
+		destination = GameZone.e.LOCATION_1_PLAYER_CAMP if card.playerControlled else _game._default_combat_zone_for_opponent_card(card)
+	if not _game.payment.canMeetCastingConditions(card, destination) \
+			or not _game.payment.validate_recycle_cast_selections(card, selections):
+		return false
+	if card.hasType(CardData.CardType.SPELL) and not validate_spell_targets(card, selections.spell_targets).success:
+		return false
+	var budget: int = 0
+	if general:
+		for lieutenant: LieutenantData in _game.game_data.lieutenant_datas:
+			budget += maxi(0, lieutenant.gold.getValue())
+	else:
+		budget = _game.game_data.get_gold_pool(card).getValue()
+	var selected: Array[CardData] = selections.sacrifice_targets.duplicate()
+	if selections.replace_target:
+		selected.append(selections.replace_target)
+	return _game.payment.is_valid_paid_x(card, x) \
+		and x <= _game.payment.maximum_affordable_x(card, budget, selected, destination, general)
+
+func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelections, pay_cost: bool, destination: GameZone.e, context: ResolutionContext, general_payment: bool, chosen_x: int, admin: bool = false) -> OperationResult:
 	var cancellation: ResolutionContext = context if context else ResolutionContext.new()
 	cancellation.bind_interaction(_game.interactions)
 	if cancellation.is_cancelled():
@@ -240,21 +329,52 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 		print("CardCastCoordinator: CardData is invalid")
 		return OperationResult.new(OperationResult.Status.FAILED)
 	if selections.cancelled:
-		return OperationResult.new(OperationResult.Status.DECLINED)
+		return OperationResult.new(selections.failure_status)
 	if destination == GameZone.e.UNKNOWN:
 		destination = GameZone.e.LOCATION_1_PLAYER_CAMP if card.playerControlled else _game._default_combat_zone_for_opponent_card(card)
-	if not _game.payment.canMeetCastingConditions(card, destination):
+	if not admin and not _game.payment.canMeetCastingConditions(card, destination):
 		print("Cannot cast ", card.cardName, ": casting conditions are not met")
 		return OperationResult.new(OperationResult.Status.FAILED)
 	if card.hasType(CardData.CardType.SPELL):
 		var targets: MatchSelections.SpellTargetSelection = validate_spell_targets(card, selections.spell_targets)
 		if not targets.success:
 			return OperationResult.new(targets.status)
-	if general_payment:
-		if not _game.opponent_ai.pay_for_general_card(card):
+	if card.x_cost_count > 0 and (pay_cost or general_payment):
+		var budget: int = 0
+		if general_payment:
+			for lieutenant: LieutenantData in _game.game_data.lieutenant_datas:
+				budget += maxi(0, lieutenant.gold.getValue())
+		else:
+			budget = _game.game_data.get_gold_pool(card).getValue()
+		var selected: Array[CardData] = selections.sacrifice_targets.duplicate()
+		if selections.replace_target:
+			selected.append(selections.replace_target)
+		if chosen_x > _game.payment.maximum_affordable_x(card, budget, selected, destination, general_payment):
+			push_warning("Cannot afford X value for " + card.cardName)
 			return OperationResult.new(OperationResult.Status.FAILED)
-		return await _game._executeCardPlay(card, selections.spell_targets, destination, context)
 	if not pay_cost:
+		if not general_payment:
+			return await _game._executeCardPlay(card, selections.spell_targets, destination, context)
+	var recycle_events: Array[GameEventScript] = []
+	var has_recycle: bool = _game.payment.has_recycle_cost(card)
+	if has_recycle:
+		if not _validate_recycle_payment(card, selections, chosen_x, destination, general_payment):
+			return OperationResult.new(OperationResult.Status.FAILED)
+		var candidates: Array[CardData] = _game.payment.recycle_candidates(card, destination, general_payment)
+		candidates.shuffle()
+		var count: int = _game.payment.recycle_x_multiplier(card) * chosen_x
+		var graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if card.playerControlled else GameZone.e.GRAVEYARD_OPPONENT
+		var owner: Effect.GameEventScript.Owner = Effect.GameEventScript.Owner.PLAYER if card.playerControlled else Effect.GameEventScript.Owner.OPPONENT
+		var payment_context: ResolutionContext = cancellation.snapshot()
+		payment_context.event_owner = owner
+		payment_context.owner_role = card.lieutenant_role
+		for candidate: CardData in candidates.slice(0, count):
+			recycle_events.append(RecycleEffect.make_recycle_event(candidate, graveyard, {
+				"eventOwner": owner, "eventOwnerRole": card.lieutenant_role, "ResolutionContext": payment_context
+			}, card, _game))
+	if general_payment and not has_recycle:
+		if not _game.opponent_ai.pay_for_general_card(card, chosen_x):
+			return OperationResult.new(OperationResult.Status.FAILED)
 		return await _game._executeCardPlay(card, selections.spell_targets, destination, context)
 	if selections.replace_target != null:
 		if not _game.payment.hasReplaceOption(card):
@@ -263,21 +383,44 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 		if not _game.payment.isValidReplaceTarget(card, selections.replace_target):
 			print("Replace target is not valid for this card")
 			return OperationResult.new(OperationResult.Status.FAILED)
-		var cost: int = _game.payment.calculateActualCost(card, [selections.replace_target], destination)
-		if not _game.game_data.has_gold(cost, card):
+		var cost: int = _game.payment.calculateActualCost(card, [selections.replace_target], destination, chosen_x)
+		if not general_payment and not _game.game_data.has_gold(cost, card):
 			print("Cannot afford Replace cost: ", cost)
 			return OperationResult.new(OperationResult.Status.FAILED)
 	var selected: Array[CardData] = selections.sacrifice_targets.duplicate()
 	if selections.replace_target != null:
 		selected.append(selections.replace_target)
-	var payment: Dictionary = _game.payment.tryPayCard(card, selected, destination)
-	if not payment.success:
-		print("Failed to calculate payment for card")
-		return OperationResult.new(OperationResult.Status.FAILED)
-	if not _game.game_data.spend_gold(payment.gold_cost, card):
-		print("Failed to spend gold")
-		return OperationResult.new(OperationResult.Status.FAILED)
-	for sacrifice: CardData in payment.cards_to_sacrifice:
+	var sacrifices: Array[CardData] = selected
+	if general_payment:
+		if not _game.opponent_ai.pay_for_general_card(card, chosen_x):
+			return OperationResult.new(OperationResult.Status.FAILED)
+	else:
+		var payment: Dictionary = _game.payment.tryPayCard(card, selected, destination, chosen_x)
+		if not payment.success:
+			print("Failed to calculate payment for card")
+			return OperationResult.new(OperationResult.Status.FAILED)
+		if not _game.game_data.spend_gold(payment.gold_cost, card):
+			print("Failed to spend gold")
+			return OperationResult.new(OperationResult.Status.FAILED)
+		sacrifices.assign(payment.cards_to_sacrifice)
+	if has_recycle:
+		# No game-state changes occurred before the complete payment preflight.
+		card.x_value = chosen_x
+	if not recycle_events.is_empty():
+		# The whole payment was validated before spending. Each initiated event
+		# pays its cost even when a replacement prevents or redirects it.
+		_game.event_batch_depth += 1
+		for event: GameEventScript in recycle_events:
+			await _game.event_resolver.resolve(event, _game, cancellation.lineage)
+			if cancellation.is_cancelled():
+				break
+		_game.event_batch_depth -= 1
+		if cancellation.is_cancelled():
+			return OperationResult.new(OperationResult.Status.CANCELLED)
+		await _game.resolve_queue()
+		if cancellation.is_cancelled():
+			return OperationResult.new(OperationResult.Status.CANCELLED)
+	for sacrifice: CardData in sacrifices:
 		var graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if sacrifice.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		# Starting the payment event pays the cost even if a replacement prevents the move.
 		await _game.execute_move_card(sacrifice, graveyard, GameZone.e.UNKNOWN, -1, "Sacrifice", card)

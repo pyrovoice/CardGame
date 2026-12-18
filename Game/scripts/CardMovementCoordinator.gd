@@ -12,7 +12,7 @@ var _game: MatchRuntime:
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
 
-func resolve_move(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> OperationResult:
+func resolve_move(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null, capture_sacrifice: bool = false) -> OperationResult:
 	if not card:
 		push_error("execute_move_card: cardData is required")
 		return OperationResult.new(OperationResult.Status.FAILED)
@@ -26,6 +26,8 @@ func resolve_move(card: CardData, destination: GameZone.e, origin: GameZone.e = 
 		"Targets": [card], "OriginZone": actual_origin, "DestinationZone": destination,
 		"Index": index, "Cause": cause, "dying_card": card, "from_zone": actual_origin
 	}
+	if capture_sacrifice:
+		parameters["CaptureSacrifice"] = true
 	if context:
 		parameters["ResolutionContext"] = context
 		parameters["eventOwner"] = context.event_owner
@@ -70,7 +72,7 @@ func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, ind
 		_game.game_data.clear_tracked_exiles(card)
 	if defer_draw_view:
 		synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
-		_publish_zone_change(card, origin, destination, committed_revision)
+		await _publish_zone_change(card, origin, destination, committed_revision)
 		return true
 	await _present_and_publish_move(card, destination, origin, index, committed_revision)
 	await release_compartment_cards(card, released_cards, context)
@@ -224,14 +226,17 @@ func _publish_zone_change(card: CardData, origin: GameZone.e, destination: GameZ
 	if origin == destination or _is_same_location_retreat(origin, destination):
 		return
 	_synchronize_transition_abilities(card, origin, destination)
+	_game.trigger_queue.begin_batch()
 	var previous_revision: int = _game.zone_event_revision
 	_game.zone_event_revision = revision
 	_game.card_changed_zones.emit(card, origin, destination)
 	_game.zone_event_revision = previous_revision
 	synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
+	await _game.resolution.resolve_immediate(_game.interactions.cancellation_scope())
+	_game.trigger_queue.end_batch()
 
 func publish_created_card(card: CardData) -> void:
-	_publish_zone_change(card, GameZone.e.UNKNOWN, _game.game_data.get_card_zone(card), card.zone_revision)
+	await _publish_zone_change(card, GameZone.e.UNKNOWN, _game.game_data.get_card_zone(card), card.zone_revision)
 
 func _is_same_location_retreat(origin: GameZone.e, destination: GameZone.e) -> bool:
 	return GameZone.is_combat_zone(origin) and GameZone.is_camp_zone(destination) \
@@ -243,7 +248,7 @@ func _enter_camp(card: CardData, destination: GameZone.e, origin: GameZone.e, re
 	if _game.is_gameplay_cancelled():
 		return
 	synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
-	_publish_zone_change(card, origin, destination, revision)
+	await _publish_zone_change(card, origin, destination, revision)
 	if not entering_play:
 		return
 	await _game.emit_game_event(TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, card)
@@ -257,11 +262,11 @@ func _enter_graveyard(card: CardData, destination: GameZone.e, origin: GameZone.
 		return
 	if GameZone.is_in_play(origin):
 		synchronize_zone_abilities(card, origin)
-		_game.emit_game_event(TriggeredAbility.GameEventType.CARD_DIED, card)
+		await _game.emit_game_event(TriggeredAbility.GameEventType.CARD_DIED, card)
 	if GameZone.is_in_play(origin):
 		_remove_continuous_abilities(card, false)
 	synchronize_zone_abilities(card, destination)
-	_publish_zone_change(card, origin, destination, revision)
+	await _publish_zone_change(card, origin, destination, revision)
 	_game.presentation.destroy_card(card)
 
 func _enter_combat(card: CardData, destination: GameZone.e, index: int, origin: GameZone.e, revision: int) -> void:
@@ -270,7 +275,7 @@ func _enter_combat(card: CardData, destination: GameZone.e, index: int, origin: 
 	if _game.is_gameplay_cancelled():
 		return
 	synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
-	_publish_zone_change(card, origin, destination, revision)
+	await _publish_zone_change(card, origin, destination, revision)
 	if entering_play:
 		await _game.emit_game_event(TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, card)
 		if _game.is_gameplay_cancelled():
@@ -284,4 +289,4 @@ func _move_generic(card: CardData, destination: GameZone.e, origin: GameZone.e, 
 	if GameZone.is_in_play(origin):
 		_remove_continuous_abilities(card, false)
 	synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
-	_publish_zone_change(card, origin, destination, revision)
+	await _publish_zone_change(card, origin, destination, revision)

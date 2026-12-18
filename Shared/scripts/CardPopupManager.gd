@@ -145,7 +145,7 @@ func create_keyword_panels(card_data: CardData):
 		return
 	
 	# Parse keywords from the card text
-	var keywords = KeywordManager.parse_keywords_from_text(card_data.text_box)
+	var keywords = KeywordManager.keywords_for_card(card_data)
 	
 	if keywords.size() == 0:
 		return

@@ -19,6 +19,7 @@ static func _register_all() -> void:
 	_add(RecycleKeyword.new())
 	_add(DefenderKeyword.new())
 	_add(ExhaustKeyword.new())
+	_add(SurvivorKeyword.new())
 
 static func _add(kw: Keyword) -> void:
 	_registry[kw.get_keyword_name()] = kw

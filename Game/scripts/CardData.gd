@@ -14,10 +14,28 @@ enum Rarity { COMMON, UNCOMMON, RARE, MYTHIC }
 
 var cardName: String
 var goldCost: int
+var x_cost_count: int = 0
+var min_x: int = 0
+var max_x: int = -1
+var x_value: int = 0:
+	set(value):
+		if x_value != value:
+			x_value = value
+			dirty_data.emit()
 var colors: Array[CardColor] = []  # Colors this card belongs to (empty = colorless)
 var rarity: Rarity = Rarity.COMMON
 var durability: int = 3  # Artifact durability; decremented each turn while in play as an Artifact
 var countdown: int = 0  # Countdown charge counters; 0 = not a Countdown card
+var refresh_base: int = 1
+var refresh_condition: String = ""  # Printed Refresh definition; empty means one-use.
+var refresh_event: String = ""
+var refresh_player_filter: String = ""
+var refresh_remaining: int = 0:
+	set(value):
+		if refresh_remaining != value:
+			refresh_remaining = value
+			dirty_data.emit()
+var is_extra_deck_slot: bool = false
 
 # Core properties with _ prefix are modified through _get() interception
 var _types: Array[CardType] = []
@@ -25,14 +43,18 @@ var _types: Array[CardType] = []
 var _subtypes: Array[String] = []
 var _power: int
 var _toughness: int
+var power_is_x: bool = false
+var toughness_is_x: bool = false
+var power_x_coefficient: int = 1
+var toughness_x_coefficient: int = 1
 var power: int:
 	get:
-		return _apply_modification_layers("power", _power)
+		return _apply_modification_layers("power", x_value * power_x_coefficient if power_is_x else _power)
 	set(value):
 		_power = value
 var toughness: int:
 	get:
-		return _apply_modification_layers("toughness", _toughness)
+		return _apply_modification_layers("toughness", x_value * toughness_x_coefficient if toughness_is_x else _toughness)
 	set(value):
 		_toughness = value
 var text_box: String
@@ -46,6 +68,7 @@ var replacement_abilities: Array[ReplacementAbility] = []  # R: effects - replac
 # Format: [{effect_type: EffectType.Type, effect_parameters: Dictionary}]
 var spell_effects: Array[Dictionary] = []
 var lingering_trigger: String = ""
+var lingering_remove_on_capture: bool = false
 var location_choice: String = ""
 var general_timing: String = "BeforeLieutenants"
 # Keyword abilities (separate from complex abilities)
@@ -107,6 +130,11 @@ func _init() -> void:
 func getArt() -> Texture2D:
 	return cardArt if cardArt != null else preload("res://icon.svg")
 
+func get_cost_text() -> String:
+	if x_cost_count == 0:
+		return str(goldCost)
+	return (str(goldCost) if goldCost != 0 else "") + "X".repeat(x_cost_count)
+
 func capture_original_stats() -> void:
 	if _original_stats.is_empty():
 		_original_stats = {"power": _power, "toughness": _toughness, "goldCost": goldCost, "durability": durability}
@@ -117,7 +145,21 @@ func get_original_stat(stat: String) -> int:
 ## Preserve the original-stat comparison for cards without a computed base.
 func get_stat_display_reference(stat: String) -> int:
 	var override: Variant = _static_base_override(stat)
-	return int(override) if override != null else get_original_stat(stat)
+	if override != null:
+		return int(override)
+	if stat == "power" and power_is_x:
+		return x_value * power_x_coefficient
+	if stat == "toughness" and toughness_is_x:
+		return x_value * toughness_x_coefficient
+	return get_original_stat(stat)
+
+func get_printed_stat_text(stat: String) -> String:
+	if not GameZone.is_in_play(current_zone):
+		if stat == "power" and power_is_x:
+			return (str(power_x_coefficient) if power_x_coefficient != 1 else "") + "X"
+		if stat == "toughness" and toughness_is_x:
+			return (str(toughness_x_coefficient) if toughness_x_coefficient != 1 else "") + "X"
+	return str(power if stat == "power" else toughness)
 
 func _static_base_override(stat: String) -> Variant:
 	if stat in ["power", "toughness"]:
@@ -475,6 +517,7 @@ func _on_end_of_turn(event_card_data: CardData = null):
 func _on_zone_changed(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
 	if GameZone.is_in_play(from_zone) and not GameZone.is_in_play(to_zone):
 		clear_non_permanent_temporary_effects()
+		x_value = 0
 
 func has_temporary_effects() -> bool:
 	"""Check if this card has any temporary effects"""
@@ -546,10 +589,15 @@ func add_keyword(keyword: String):
 		_keywords.append(keyword)
 		dirty_data.emit()
 
-func remove_keyword(keyword: String):
-	"""Remove a keyword ability from this card"""
-	if keyword in _keywords:
-		_keywords.erase(keyword)
+func remove_keyword(keyword: String) -> void:
+	"""Remove the base keyword and any keyword grants currently on this card."""
+	var changed: bool = _keywords.has(keyword)
+	_keywords.erase(keyword)
+	for effect: TemporaryEffect in temporary_effects.duplicate():
+		if effect.property_name == "keywords" and effect.matches_keyword(keyword):
+			clear_temporary_effect(effect)
+			changed = true
+	if changed:
 		dirty_data.emit()
 
 func has_keyword(keyword: String) -> bool:

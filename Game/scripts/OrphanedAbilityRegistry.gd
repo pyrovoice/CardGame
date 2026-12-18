@@ -23,6 +23,10 @@ func unregister(ability: TriggeredAbility) -> void:
 		ability.unregister_from_game(_game)
 		abilities.erase(ability)
 		var owner: CardData = ability.get_owner()
+		if owner and ability.owns_lingering_display and owner.last_battlefield_location >= 0:
+			var location: CombatLocationData = _game.data.get_combat_location(owner.last_battlefield_location)
+			if location:
+				location.remove_lingering(owner)
 		var owner_name: String = owner.cardName if owner else "Unknown"
 		print("🗑️ [ORPHANED ABILITY] Unregistered: ", ability.get_description(), " (from ", owner_name, ")")
 

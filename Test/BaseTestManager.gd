@@ -1,6 +1,8 @@
 extends Control
 class_name BaseTestManager
 
+const TestCardFixtures = preload("res://Test/TestCardFixtures.gd")
+
 var game: Game
 var test_results: Array[Dictionary] = []
 var session_test_results: Dictionary = {}  # Track results by test name for the session
@@ -13,6 +15,10 @@ var run_all_button: Button
 var run_failed_button: Button
 var test_grid_container: GridContainer
 var failed_tests_2: Button
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and is_instance_valid(test_runner):
+		test_runner.test_manager_deleting(get_instance_id())
 
 # === CUSTOM ASSERT SYSTEM ===
 
@@ -165,17 +171,22 @@ func _run_single_test(test_method: String, headless: bool = false) -> Dictionary
 	current_test_failed = false
 	current_test_error = ""
 	
-	# Create fresh game instance for this test
+	# Install the isolated catalog before the game scene resolves any deck cards.
 	if test_runner:
-		# Destroy any existing game instance
 		await test_runner.cleanup_game()
 		game = null
+		if not test_runner.begin_test_card_scope(self):
+			result.error = "Unable to install isolated test card catalog"
+			result["end_time"] = Time.get_ticks_msec()
+			result["duration_ms"] = result.end_time - result.start_time
+			return result
 		if requires_game(test_method):
 			game = await test_runner.ensure_game_loaded()
 			game.game_view.headless = headless
 			await test_runner.get_tree().process_frame
-	
-	var card_loader_state := _install_test_card_fixtures()
+	else:
+		result.error = "Test runner is required for card catalog isolation"
+		return result
 
 	# Execute the test method
 	if has_method(test_method):
@@ -193,89 +204,14 @@ func _run_single_test(test_method: String, headless: bool = false) -> Dictionary
 	else:
 		result.error = "Test method not found"
 	
-	_restore_test_card_fixtures(card_loader_state)
+	# Keep the fixture pools installed until the game has shut down.
+	await test_runner.cleanup_game()
+	game = null
+	test_runner.end_test_card_scope(self)
 	result["end_time"] = Time.get_ticks_msec()
 	result["duration_ms"] = result.end_time - result.start_time
 	
 	return result
-
-const TEST_CARD_FIXTURE_NAMES: Array[String] = [
-	"Goblin Kid",
-	"Goblin pair",
-	"Goblin Boss",
-	"Growth",
-	"Eyepatch the Pirate",
-	"Goblin Emblem",
-]
-
-func _install_test_card_fixtures() -> Dictionary:
-	"""Temporarily register synthetic cards needed by tests after source cards are removed."""
-	var loader_state := {
-		"card_data": CardLoaderAL.cardData.duplicate(),
-		"extra_deck_card_data": CardLoaderAL.extraDeckCardData.duplicate(),
-		"tokens_data": CardLoaderAL.tokensData.duplicate(),
-		"opponent_cards": CardLoaderAL.opponentCards.duplicate(),
-		"archetype_pools": {},
-		"card_pools": {},
-	}
-	for archetype in CardLoaderAL.archetype_pools:
-		loader_state["archetype_pools"][archetype] = CardLoaderAL.archetype_pools[archetype].duplicate()
-	for pool_name in CardLoaderAL.card_pools:
-		loader_state["card_pools"][pool_name] = CardLoaderAL.card_pools[pool_name].duplicate()
-
-	# Hide any file-backed copies during tests, so these assertions exercise the
-	# explicit fixtures regardless of whether a developer still has old files locally.
-	var fixture_names_lower: Array[String] = []
-	for fixture_name in TEST_CARD_FIXTURE_NAMES:
-		fixture_names_lower.append(fixture_name.to_lower())
-	_remove_test_fixture_cards(CardLoaderAL.cardData, fixture_names_lower)
-	_remove_test_fixture_cards(CardLoaderAL.extraDeckCardData, fixture_names_lower)
-	_remove_test_fixture_cards(CardLoaderAL.tokensData, fixture_names_lower)
-	_remove_test_fixture_cards(CardLoaderAL.opponentCards, fixture_names_lower)
-
-	var fixture_texts: Array[String] = [
-		"Name:Goblin Kid\nManaCost:0\nTypes:Creature Goblin\nPower:1\nToughness:1",
-		"Name:Goblin pair\nManaCost:1\nTypes:Creature Goblin\nPower:1\nToughness:1\n" +
-		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ When CARDNAME enters, create a 1/1 Goblin creature token at the same location.\n" +
-		"SVar:TrigToken$ CreateToken | TokenScript$ goblin\n" +
-		"CardText:When CARDNAME enters, create a 1/1 Goblin creature token at the same location.",
-		"Name:Goblin Boss\nTypes:Legendary Creature Goblin\nPower:5\nToughness:5\n" +
-		"CC:$ ControlPermanent | ValidCard$ Card.YouCtrl+Goblin | MinCount 4\n" +
-		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Goblin | Count 2\n" +
-		"CardText:Cast CARDNAME only if you control 4 or more Goblin permanents. As an additional cost to cast CARDNAME, sacrifice 2 Goblin permanents you control.",
-		"Name:Growth\nManaCost:1\nTypes:Spell\n" +
-		"E:$ Pump | ValidTgts$ Creature | PowerBonus$ 3 | ToughnessBonus$ 3 | Duration$ EndOfTurn | SpellDescription$ Target creature gets +3/+3 this turn.",
-		"Name:Eyepatch the Pirate\nTypes:Creature Goblin\nPower:1\nToughness:1\n" +
-		"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Other+Goblin | ValidActivatingPlayer$ You | Execute$ PlayMe | TriggerZones$ Deck | TriggerDescription$ When a goblin enters play, if Eyepatch the Pirate is in your deck, play it for free.\n" +
-		"SVar:PlayMe$ Cast | Target$ Self\n" +
-		"CardText:When a goblin enters play, if Eyepatch the Pirate is in your deck, play it for free.",
-		"Name:Goblin Emblem\nManaCost:4\nTypes:Relic Goblin\n" +
-		"R:Event$ CreateToken | ActiveZones$ Battlefield | ValidToken$ Card.YouCtrl+Creature.Goblin | ReplaceWith$ CreateOneMoreToken | Description$ If one or more Goblin token would be created, create that many plus one instead\n" +
-		"SVar:CreateOneMoreToken$ ReplaceToken | Type$ AddToken | Amount$ 1\n" +
-		"CardText:If one or more Goblin token would be created, create that many plus one instead",
-	]
-	for fixture_text in fixture_texts:
-		var fixture: CardData = CardLoaderAL.parse_card_data(fixture_text)
-		if fixture.hasType(CardData.CardType.LEGENDARY):
-			CardLoaderAL.extraDeckCardData.append(fixture)
-		else:
-			CardLoaderAL.cardData.append(fixture)
-
-	return loader_state
-
-func _remove_test_fixture_cards(cards: Array[CardData], fixture_names_lower: Array[String]) -> void:
-	for index in range(cards.size() - 1, -1, -1):
-		if cards[index].cardName.to_lower() in fixture_names_lower:
-			cards.remove_at(index)
-
-func _restore_test_card_fixtures(loader_state: Dictionary) -> void:
-	"""Restore all card-loader pools so test fixtures cannot leak into gameplay or later tests."""
-	CardLoaderAL.cardData.assign(loader_state["card_data"])
-	CardLoaderAL.extraDeckCardData.assign(loader_state["extra_deck_card_data"])
-	CardLoaderAL.tokensData.assign(loader_state["tokens_data"])
-	CardLoaderAL.opponentCards.assign(loader_state["opponent_cards"])
-	CardLoaderAL.archetype_pools = loader_state["archetype_pools"]
-	CardLoaderAL.card_pools = loader_state["card_pools"]
 
 func is_headless_mode() -> bool:
 	"""Override in subclass to specify headless mode preference"""
@@ -283,9 +219,160 @@ func is_headless_mode() -> bool:
 
 # === TEST HELPER METHODS ===
 
+func get_test_card_template(card_name: String) -> CardData:
+	"""Return a fresh test-owned template, or null for an unknown fixture name."""
+	return TestCardFixtures.get_template(card_name)
+
+func test_card_fixture_catalog_returns_independent_templates() -> bool:
+	for fixture_name: String in TestCardFixtures.DEFINITIONS:
+		if not assert_test_not_null(get_test_card_template(fixture_name),
+				"Catalog fixture must parse: " + fixture_name):
+			return false
+	var first: CardData = get_test_card_template("Punglynd Elder")
+	var second: CardData = get_test_card_template("punglynd elder")
+	if not assert_test_not_null(first, "Catalog must provide Elder"):
+		return false
+	if not assert_test_not_null(second, "Catalog lookup must be case insensitive"):
+		return false
+	if not assert_test_equal([first.triggered_abilities.size(), second.triggered_abilities.size()],
+			[1, 1], "Each Elder template must have its entry trigger"):
+		return false
+	if not assert_test_true(first != second and first.triggered_abilities[0] != second.triggered_abilities[0],
+			"Catalog calls must create independent cards and abilities"):
+		return false
+	first.cardName = "Changed fixture"
+	first.triggered_abilities.clear()
+	if not assert_test_equal([second.cardName, second.triggered_abilities.size()], ["Punglynd Elder", 1],
+			"Mutating one template must not alter another"):
+		return false
+	if not assert_test_not_null(get_test_card_template("Bone"), "Bone must have a test-owned token template"):
+		return false
+	return assert_test_null(get_test_card_template("Unknown test-only fixture"),
+			"Unknown fixture names must return null")
+
+func test_card_fixture_loader_pools_are_isolated() -> bool:
+	for pool: Array in [CardLoaderAL.cardData, CardLoaderAL.extraDeckCardData,
+			CardLoaderAL.tokensData, CardLoaderAL.opponentCards]:
+		for card: CardData in pool:
+			if not assert_test_true(card.cardName.to_lower() in TestCardFixtures.DEFINITIONS,
+					"Loader pools must contain only test-owned templates: " + card.cardName):
+				return false
+	for name: String in TestCardFixtures.TOKEN_NAMES:
+		var token: CardData = CardLoaderAL.getCardByName(name)
+		if not assert_test_not_null(token, "Token lookup must use a test fixture: " + name):
+			return false
+	if not assert_test_true(CardLoaderAL.get_archetype_pool(CardLoader.Archetype.PUNGLYND).size() >= 3,
+			"Draft must have a synthetic Punglynd pool"):
+		return false
+	if not assert_test_equal(CardLoaderAL.get_card_pool("Punglynd_Corrupted").size(), 1,
+			"Corrupted rewards must come from the test-owned named pool"):
+		return false
+	if not assert_test_null(CardLoaderAL.getCardByName("Unknown test-only fixture"),
+			"Loader lookup must not fall back to production cards"):
+		return false
+	var other_pools: Dictionary = TestCardFixtures.make_loader_pools()
+	if not assert_test_false(other_pools.is_empty(), "A second fixture catalog must build"):
+		return false
+	var other_tokens: Array = other_pools["tokens_data"]
+	if not assert_test_true(not other_tokens.is_empty() and not CardLoaderAL.tokensData.is_empty(),
+			"Both catalogs must contain tokens"):
+		return false
+	var current_token: CardData = CardLoaderAL.tokensData[0]
+	other_tokens[0].cardName = "Changed second catalog"
+	if not assert_test_false(current_token.cardName == "Changed second catalog",
+			"Separate test catalogs must not share mutable templates"):
+		return false
+	return true
+
+func test_card_fixture_loader_category_invariants() -> bool:
+	var categories: Dictionary = {
+		"regular": CardLoaderAL.cardData,
+		"legendary": CardLoaderAL.extraDeckCardData,
+		"token": CardLoaderAL.tokensData,
+		"opponent": CardLoaderAL.opponentCards,
+	}
+	var seen: Dictionary = {}
+	for category: String in categories:
+		for card: CardData in categories[category]:
+			var name: String = card.cardName.to_lower()
+			if not assert_test_false(seen.has(name), "Fixture must occur in only one loader category: " + name):
+				return false
+			seen[name] = category
+			if category == "opponent":
+				if not assert_test_true(name in TestCardFixtures.OPPONENT_NAMES and not card.playerOwned,
+						"Opponent fixtures must be opponent-owned: " + name):
+					return false
+				if not assert_test_true(card in CardLoaderAL.get_archetype_pool(CardLoader.Archetype.NECROMANCER),
+						"Opponent fixture must be in its archetype pool: " + name):
+					return false
+			elif category == "token":
+				if not assert_test_true(name in TestCardFixtures.TOKEN_NAMES,
+						"Token category must contain only token fixtures: " + name):
+					return false
+			else:
+				if not assert_test_true(name not in TestCardFixtures.OPPONENT_NAMES
+						and name not in TestCardFixtures.TOKEN_NAMES
+						and card.hasType(CardData.CardType.LEGENDARY) == (category == "legendary"),
+						"Player fixtures must be separated by legendary type: " + name):
+					return false
+	for name: String in TestCardFixtures.OPPONENT_NAMES:
+		if not assert_test_equal(seen.get(name), "opponent", "Opponent fixture must be registered: " + name):
+			return false
+		var lookup: CardData = CardLoaderAL.getCardByName(name)
+		if not assert_test_not_null(lookup, "Opponent fixture must remain discoverable: " + name):
+			return false
+		if not assert_test_false(lookup.playerOwned, "Opponent lookup must preserve ownership: " + name):
+			return false
+	for name: String in TestCardFixtures.TOKEN_NAMES:
+		if not assert_test_equal(seen.get(name), "token", "Token fixture must be registered: " + name):
+			return false
+	return true
+
+func test_card_fixture_catalog_script_templates() -> bool:
+	var ritualist: CardData = get_test_card_template("Grave powered Ritualist")
+	var graveyard: CardData = get_test_card_template("Graveyard")
+	var hand: CardData = get_test_card_template("Necromancer's Hand")
+	var wrath: CardData = get_test_card_template("Wrath of Above")
+	var skeleton: CardData = get_test_card_template("Crumbling Skeleton")
+	var doom: CardData = get_test_card_template("Inevitable Doom")
+	var death: CardData = get_test_card_template("Death from the Grave")
+	var for_those: CardData = get_test_card_template("For those who come after")
+	for template: CardData in [ritualist, graveyard, hand, wrath, skeleton, doom, death, for_those]:
+		if not assert_test_not_null(template, "Requested script fixture must parse"):
+			return false
+	if not assert_test_equal([ritualist.x_cost_count, ritualist.min_x, ritualist.max_x,
+			ritualist.power_x_coefficient, ritualist.toughness_x_coefficient,
+			ritualist.additionalCosts.size()], [1, 1, 3, 2, 2, 1],
+			"Ritualist fixture must retain the X-cost scenario"):
+		return false
+	if not assert_test_equal([graveyard.location_background, graveyard.triggered_abilities.size(),
+			graveyard.zone_query_modifiers.size(), graveyard.display_values.size()],
+			[true, 2, 1, 1], "Graveyard fixture must retain tracked-exile metadata"):
+		return false
+	if not assert_test_equal([hand.location_choice, hand.general_timing, hand.lingering_trigger,
+			hand.spell_effects.size()], ["Strongest", "AfterLieutenants", "OpponentWinsCombat", 1],
+			"Hand fixture must retain its General response"):
+		return false
+	if not assert_test_equal([wrath.castingConditions.size(), wrath.lingering_trigger,
+			wrath.spell_effects.size(), wrath.lingering_remove_on_capture],
+			[2, "EndOfTurn", 1, true],
+			"Wrath fixture must retain its conditions, effect, and capture-removal opt-in"):
+		return false
+	if not assert_test_equal([for_those.spell_effects.size(),
+			for_those.spell_effects[0].get("effect_type"),
+			for_those.spell_effects[1].get("effect_type")],
+			[2, EffectType.Type.CREATE_DELAYED_EFFECT, EffectType.Type.CREATE_DELAYED_EFFECT],
+			"The test-owned spell fixture must expose both delayed effects"):
+		return false
+	if not assert_test_equal([skeleton.triggered_abilities.size(), doom.countdown,
+			doom.triggered_abilities.size(), doom.activated_abilities.size(), death.spell_effects.size()],
+			[1, 1, 1, 1, 2], "Skeleton, Doom, and Death fixtures must retain their effects"):
+		return false
+	return true
+
 func createCardFromName(card_name: String, target_zone: GameZone.e, player_controlled: bool = true) -> CardData:
-	"""Universal helper to create a card from either token or card name"""
-	var card_data = CardLoaderAL.getCardByName(card_name)
+	"""Create a card from the test-owned fixture catalog."""
+	var card_data: CardData = get_test_card_template(card_name)
 	if not assert_test_not_null(card_data, "Failed to create card:" + card_name):
 		return null
 	
@@ -335,6 +422,7 @@ func addCardToBattlefield(card: Card):
 func addCardToExtraDeck(card: CardData):
 	card.playerOwned = true
 	card.playerControlled = true
+	card.is_extra_deck_slot = true
 	game.game_data.add_card_to_zone(card, GameZone.e.EXTRA_DECK_PLAYER)
 
 func addCardToDeck(card_data: CardData, player_deck: bool = true):

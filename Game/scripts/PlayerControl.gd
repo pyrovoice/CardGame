@@ -75,7 +75,8 @@ func _physics_process(delta: float) -> void:
 	# Unlike getCardUnderMouse(), do not raycast through other objects.
 	var ray_origin: Vector3 = camera.project_ray_origin(pointer)
 	var ray_end: Vector3 = ray_origin + camera.project_ray_normal(pointer) * 1000.0
-	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ray_origin, ray_end, 1)
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+			ray_origin, ray_end, 1 | CombatZone.LINGERING_PICK_LAYER)
 	query.collide_with_areas = true
 	var hit: Dictionary = camera.get_world_3d().direct_space_state.intersect_ray(query)
 	var node: Node = hit.get("collider") as Node
@@ -103,7 +104,7 @@ func _can_preview_card(card: Card) -> bool:
 	if not is_instance_valid(card) or card.is_queued_for_deletion() \
 			or not card.is_inside_tree() or not card.is_visible_in_tree() \
 			or card.cardData == null or card.cardData.is_facedown \
-			or not GameZone.is_in_play(card.cardData.current_zone):
+			or (not card.has_meta("lingering_display") and not GameZone.is_in_play(card.cardData.current_zone)):
 		return false
 	var animator: CardAnimator = card.getAnimator()
 	return is_instance_valid(animator) and animator.current_state == CardAnimator.AnimationState.IDLE \
@@ -335,7 +336,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton && event.button_index == MOUSE_BUTTON_LEFT:
 		""" CLICK """
 		if event.pressed:
-			var target: Node3D = cardInHandUnderMouse if isMousePointerInHandZone() and is_instance_valid(cardInHandUnderMouse) else getObjectUnderMouse()
+			var target: Node3D = null
+			if not _lingering_card_at_screen_position(event.position):
+				target = cardInHandUnderMouse if isMousePointerInHandZone() and is_instance_valid(cardInHandUnderMouse) else getObjectUnderMouse()
 			_begin_press(target, event.position)
 		else: 
 			# Mouse released
@@ -395,19 +398,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	""" RIGHT MOUSE BUTTON"""
 	if event is InputEventMouseButton && event.button_index == MOUSE_BUTTON_RIGHT:
 		if event.pressed:
-			var target: Node3D = null
+			var target: Node3D = _lingering_card_at_screen_position(event.position)
 			
-			# First check if there's a card under mouse in hand
-			if cardInHandUnderMouse:
-				target = cardInHandUnderMouse
-			else:
-				# Check for CardContainer first (graveyard, deck, etc.)
-				var container = getObjectUnderMouse(CardContainer)
-				if container:
-					target = container
+			if not target:
+				# First check if there's a card under mouse in hand
+				if cardInHandUnderMouse:
+					target = cardInHandUnderMouse
 				else:
-					# Then check for cards in play (combat zones)
-					target = getCardUnderMouse()
+					# Check for CardContainer first (graveyard, deck, etc.)
+					var container = getObjectUnderMouse(CardContainer)
+					if container:
+						target = container
+					else:
+						# Then check for cards in play (combat zones)
+						target = getCardUnderMouse()
 			
 			rightClick.emit(target)
 	if event is InputEventMouseMotion:
@@ -473,6 +477,18 @@ func getCardUnderMouse() -> Card:
 	"""Get any card under mouse cursor, whether in hand or in play"""
 	# Use the existing getObjectUnderMouse function to find a Card
 	return getObjectUnderMouse(Card) as Card
+
+func _lingering_card_at_screen_position(screen_position: Vector2) -> Card:
+	var origin: Vector3 = camera.project_ray_origin(screen_position)
+	var direction: Vector3 = camera.project_ray_normal(screen_position)
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+			origin, origin + direction * 1000.0, 1 | CombatZone.LINGERING_PICK_LAYER)
+	query.collide_with_areas = true
+	var hit: Dictionary = camera.get_world_3d().direct_space_state.intersect_ray(query)
+	var card: Card = hit.get("collider") as Card
+	if is_instance_valid(card) and card.has_meta("lingering_display") and card.is_visible_in_tree():
+		return card
+	return null
 
 func _scroll_overflow_at(screen_position: Vector2, columns: int) -> bool:
 	if not is_instance_valid(camera):

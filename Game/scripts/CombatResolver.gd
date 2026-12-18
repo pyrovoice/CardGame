@@ -110,7 +110,9 @@ func _resolve_zone(
 	if _game.is_gameplay_cancelled():
 		return
 	if on_damage_resolved.is_valid():
-		await on_damage_resolved.call()
+		var completed: Variant = await on_damage_resolved.call()
+		if completed == false:
+			return
 	if _game.is_gameplay_cancelled():
 		return
 	await _rest_camped_creatures(GameZone.location_index_of(player_zone))
@@ -192,8 +194,9 @@ func _resolve_strike(attacker: CardData, targets: Array[CardData], player_side: 
 	if targets.is_empty():
 		var defender: CardData = _find_defender(attacker, location_index)
 		if defender:
-			await resolve_defender_block(attacker, defender)
+			await resolve_defender_block(attacker, defender, location_index, player_side)
 		else:
+			_game.presentation.record_combat_hit(attacker, null)
 			await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
 				"LocationIndex": location_index, "NumDamage": attacker.power,
 				"PlayerDamage": player_side, "Cause": "Combat"
@@ -218,9 +221,34 @@ func _resolve_strike(attacker: CardData, targets: Array[CardData], player_side: 
 			var damaged: CardData = data.get("target")
 			if damaged and data.get("amount", 0) > 0 and "Corrupted" in damaged.keywords:
 				CorruptedKeyword.on_combat_received(damaged, attacker, _game)
+		await _resolve_trample(event, target, player_side, location_index)
 	_game.event_batch_depth -= 1
 	if not _game.is_gameplay_cancelled():
 		await _game.resolve_queue()
+
+func _resolve_trample(event: GameEventScript, blocker: CardData, player_side: bool, location_index: int) -> void:
+	if _game.is_gameplay_cancelled() or event.result.status != OperationResult.Status.COMPLETED:
+		return
+	if not event.source or "Trample" not in event.source.keywords:
+		return
+	for record: Dictionary in event.result.events:
+		if record.get("event_type") != EffectType.Type.DEAL_DAMAGE or not record.get("success", false):
+			continue
+		var data: Dictionary = record.get("data", {})
+		# Results can contain other damage events. Only this strike's own hit
+		# on its intended blocker can overflow, never a redirect or follow-up.
+		if data.get("damage_event_id") != event.get_instance_id() \
+				or data.get("target") != blocker or not data.get("combat_damage", false):
+			continue
+		var amount: int = data.get("amount", 0)
+		var remaining_life: int = data["remaining_life_before_damage"]
+		var excess: int = amount - remaining_life
+		if amount > 0 and excess > 0 and location_index >= 0:
+			await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+				"LocationIndex": location_index, "NumDamage": excess,
+				"PlayerDamage": player_side, "Cause": "Combat"
+			}, event.source), _game)
+		return
 
 func _find_defender(attacker: CardData, location_index: int) -> CardData:
 	var context: Dictionary = {"attacking_card": attacker, "location_index": location_index}
@@ -232,7 +260,13 @@ func _find_defender(attacker: CardData, location_index: int) -> CardData:
 				return modified.get("blocking_card")
 	return null
 
-func resolve_defender_block(attacker: CardData, defender: CardData) -> void:
+func resolve_defender_block(attacker: CardData, defender: CardData, location_index: int = -1, player_side: bool = true) -> void:
+	# Legacy callers supply only the fighters. Snapshot the attacking row
+	# before STRIKE triggers can move either card or change its controller.
+	if location_index < 0:
+		var attacker_zone: GameZone.e = _game.game_data.get_card_zone(attacker)
+		location_index = GameZone.location_index_of(attacker_zone)
+		player_side = attacker_zone in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3]
 	await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, defender)
 	if _game.is_gameplay_cancelled():
 		return
@@ -241,13 +275,17 @@ func resolve_defender_block(attacker: CardData, defender: CardData) -> void:
 	var attacker_damage: int = attacker.power
 	var defender_damage: int = defender.power
 	_game.event_batch_depth += 1
-	await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+	var counterstrike: GameEventScript = GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
 		"Targets": [attacker], "NumDamage": defender_damage, "Cause": "Combat"
-	}, defender), _game)
+	}, defender)
+	await _game.event_resolver.resolve(counterstrike, _game)
+	await _resolve_trample(counterstrike, attacker, not player_side, location_index)
 	if not _game.is_gameplay_cancelled():
-		await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+		var strike: GameEventScript = GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
 			"Targets": [defender], "NumDamage": attacker_damage, "Cause": "Combat"
-		}, attacker), _game)
+		}, attacker)
+		await _game.event_resolver.resolve(strike, _game)
+		await _resolve_trample(strike, defender, player_side, location_index)
 	_game.event_batch_depth -= 1
 	if not _game.is_gameplay_cancelled():
 		await _game.resolve_queue()

@@ -125,14 +125,16 @@ func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_
 	var player_perspective: bool = event_owner != GameEventScript.Owner.OPPONENT
 	var destination_str: String = parameters.get("Destination", "Battlefield")
 	dest_zone = parse_destination(destination_str, player_perspective)
-	print("🔍 [PARSE] Destination '", destination_str, "' for ", "player" if player_perspective else "opponent", "-controlled card → zone ", dest_zone, " (", GameZone.e.keys()[dest_zone] if dest_zone < GameZone.e.size() else "INVALID", ")")
 	
 	var origin_str: String = parameters.get("Origin", "Graveyard.Player")
 	origin_zone = parse_destination(origin_str, player_perspective)
-	print("🔍 [PARSE] Origin '", origin_str, "' for ", "player" if player_perspective else "opponent", "-controlled card → zone ", origin_zone, " (", GameZone.e.keys()[origin_zone] if origin_zone < GameZone.e.size() else "INVALID", ")")
 	
 	# Quantity parameters (handle various names)
-	num_cards = resolve_numeric(parameters.get("NumCard", parameters.get("Num", parameters.get("tokens_to_create", 1))), ResolutionContext.from_parameters(parameters))
+	var count: Variant = parameters.get("NumCard", parameters.get("Num", parameters.get("tokens_to_create", 1)))
+	if count is String and count == "FightsWonThisTurn":
+		num_cards = game_context.data.fights_won_this_turn(player_perspective)
+	else:
+		num_cards = resolve_numeric(count, ResolutionContext.from_parameters(parameters))
 	amount = resolve_numeric(parameters.get("Amount", parameters.get("NumCards", 1)), ResolutionContext.from_parameters(parameters))
 	num_damage = resolve_numeric(parameters.get("NumDamage", 0), ResolutionContext.from_parameters(parameters))
 	

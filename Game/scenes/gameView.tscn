@@ -133,6 +133,42 @@ offset_right = 1188.0
 offset_bottom = 575.0
 text = "Draw"
 
+[node name="XMinusFive" type="Button" parent="UI"]
+visible = false
+layout_mode = 0
+offset_left = 932.0
+offset_top = 540.0
+offset_right = 980.0
+offset_bottom = 575.0
+text = "-5"
+
+[node name="XMinusOne" type="Button" parent="UI"]
+visible = false
+layout_mode = 0
+offset_left = 982.0
+offset_top = 540.0
+offset_right = 1030.0
+offset_bottom = 575.0
+text = "-1"
+
+[node name="XPlusOne" type="Button" parent="UI"]
+visible = false
+layout_mode = 0
+offset_left = 1150.0
+offset_top = 540.0
+offset_right = 1198.0
+offset_bottom = 575.0
+text = "+1"
+
+[node name="XPlusFive" type="Button" parent="UI"]
+visible = false
+layout_mode = 0
+offset_left = 1200.0
+offset_top = 540.0
+offset_right = 1248.0
+offset_bottom = 575.0
+text = "+5"
+
 [node name="secondaryActionButton" type="Button" parent="UI" unique_id=78383275]
 layout_mode = 0
 offset_left = 1073.0

@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://4ao2spi5cqr2"
-path="res://.godot/imported/Punglynd Elder.png-d9082c6aa4f408e528441b90c1e5ec52.ctex"
+uid="uid://ckcnh7887o6xa"
+path="res://.godot/imported/Punglynd Elder.jpeg-2bb832515bf05d8ca70c844dd0f6c7e7.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://Assets/CardArts/Punglynd Elder.png"
-dest_files=["res://.godot/imported/Punglynd Elder.png-d9082c6aa4f408e528441b90c1e5ec52.ctex"]
+source_file="res://Assets/CardArts/Punglynd Elder.jpeg"
+dest_files=["res://.godot/imported/Punglynd Elder.jpeg-2bb832515bf05d8ca70c844dd0f6c7e7.ctex"]
 
 [params]
 

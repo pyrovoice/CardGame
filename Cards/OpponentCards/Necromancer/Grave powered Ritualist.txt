@@ -1,8 +1,11 @@
 Name:Grave powered Ritualist
 Color:Black
-ManaCost:5
-Power:0
-Toughness:0
+ManaCost:X
+MinX:1
+MaxX:3
+Power:2X
+Toughness:2X
 Types:Creature Human Ritualist
-S:AB$ SetBaseStats | Zone$ Graveyard.Controller | CountValid$ Creature
-CardText:My power and toughness are equal to the number of creatures in my graveyard.
+AC:$ Recycle | Amount$ 5X
+
+CardText:As an additional cost to cast me, recycle 5X. When paying my mana cost, X must be between 1 and 3.

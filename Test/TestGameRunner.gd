@@ -2,9 +2,13 @@ extends Node
 class_name TestGameRunner
 
 const GRAPHICAL_TEST_MANAGER := preload("res://Test/GraphicalTestManager.gd")
+const TEST_CARD_FIXTURES := preload("res://Test/TestCardFixtures.gd")
 var current_test_manager: BaseTestManager  # The active test manager
 var game_instance: Game = null
 const GAME_VIEW: PackedScene = preload("uid://diasc2vlc4hu1")
+var _card_scope_owner_id: int = 0
+var _saved_card_pools: Dictionary = {}
+var _navigation_generation: int = 0
 
 # UI References (from scene)
 @onready var suite_selector: Panel = $SuiteSelector
@@ -122,8 +126,11 @@ func _on_view_selected():
 
 func _on_both_selected():
 	"""Run both test suites sequentially"""
+	var generation: int = _navigation_generation
 	suite_selector.visible = false
 	await _run_both_test_suites()
+	if generation != _navigation_generation:
+		return
 	_show_suite_selector()
 
 func _on_graphical_selected():
@@ -134,7 +141,12 @@ func _on_graphical_selected():
 
 func _on_run_all():
 	"""Run all tests in current manager"""
-	await current_test_manager.runTests()
+	if _card_scope_owner_id != 0:
+		return
+	var manager: BaseTestManager = current_test_manager
+	await manager.runTests()
+	if not is_instance_valid(manager) or manager != current_test_manager:
+		return
 	_update_all_buttons()
 	_restore_animation_speed()
 	cleanup_game()
@@ -142,7 +154,12 @@ func _on_run_all():
 
 func _on_run_failed():
 	"""Run only failed tests"""
-	await current_test_manager.runFailedTests()
+	if _card_scope_owner_id != 0:
+		return
+	var manager: BaseTestManager = current_test_manager
+	await manager.runFailedTests()
+	if not is_instance_valid(manager) or manager != current_test_manager:
+		return
 	_update_all_buttons()
 	_restore_animation_speed()
 	cleanup_game()
@@ -150,7 +167,12 @@ func _on_run_failed():
 
 func _on_run_until_fail():
 	"""Run tests until first failure"""
-	await current_test_manager.runTestsUntilFailure()
+	if _card_scope_owner_id != 0:
+		return
+	var manager: BaseTestManager = current_test_manager
+	await manager.runTestsUntilFailure()
+	if not is_instance_valid(manager) or manager != current_test_manager:
+		return
 	_update_all_buttons()
 	_restore_animation_speed()
 	cleanup_game()
@@ -158,14 +180,19 @@ func _on_run_until_fail():
 
 func _on_individual_test(test_method: String):
 	"""Run a single test"""
-	var is_headless = current_test_manager.is_headless_mode()
+	if _card_scope_owner_id != 0:
+		return
+	var manager: BaseTestManager = current_test_manager
+	var is_headless = manager.is_headless_mode()
 	var mode_str = "headless" if is_headless else "with animations"
 	print("=== Running Individual Test: ", test_method, " (", mode_str, ") ===")
 	
-	var result = await current_test_manager._run_single_test(test_method, is_headless)
+	var result = await manager._run_single_test(test_method, is_headless)
+	if not is_instance_valid(manager) or manager != current_test_manager:
+		return
 	
 	# Update session results
-	current_test_manager.session_test_results[test_method] = result
+	manager.session_test_results[test_method] = result
 	
 	# Update button appearance
 	var button = test_grid.get_node(test_method)
@@ -182,6 +209,8 @@ func _on_individual_test(test_method: String):
 
 func _on_back():
 	"""Return to suite selector"""
+	_navigation_generation += 1
+	_cancel_active_test()
 	_restore_animation_speed()
 	_show_suite_selector()
 
@@ -194,6 +223,7 @@ func _restore_animation_speed():
 
 func _run_both_test_suites():
 	"""Run both test suites and display aggregated results"""
+	var generation: int = _navigation_generation
 	print("\n" + "=".repeat(60))
 	print("=== Running Both Test Suites ===")
 	print("=".repeat(60) + "\n")
@@ -208,12 +238,16 @@ func _run_both_test_suites():
 	controller_manager.test_runner = self
 	
 	var controller_results = await controller_manager.runTests()
+	if not is_instance_valid(controller_manager):
+		return
 	total_passed += controller_results.passed
 	total_failed += controller_results.failed
 	
 	controller_manager.queue_free()
 	cleanup_game()
 	await get_tree().process_frame
+	if generation != _navigation_generation:
+		return
 	
 	# Run view tests
 	print("\n--- Starting View Test Suite (With Animations) ---")
@@ -221,6 +255,8 @@ func _run_both_test_suites():
 	view_manager.test_runner = self
 	
 	var view_results = await view_manager.runTests()
+	if not is_instance_valid(view_manager):
+		return
 	total_passed += view_results.passed
 	total_failed += view_results.failed
 	
@@ -245,6 +281,8 @@ func ensure_game_loaded():
 		print("Loading game for test execution...")
 		var game = GAME_VIEW.instantiate()
 		game.doStartGame = false
+		var presentation: GameScenePresentation = game.runtime.presentation
+		presentation.trigger_policy = GameScenePresentation.TriggerPolicy.AUTO_CONTINUE
 		game_instance = game
 		add_child(game_instance)
 		
@@ -260,6 +298,91 @@ func ensure_game_loaded():
 func show_test_manager():
 	"""Called by test managers when they complete - no longer needed with new architecture"""
 	pass  # Kept for compatibility
+
+func begin_test_card_scope(manager: BaseTestManager) -> bool:
+	"""Install fresh test-only loader pools before any game initialization."""
+	if _card_scope_owner_id != 0 or not _saved_card_pools.is_empty():
+		push_error("TestGameRunner: a test card scope is already active")
+		return false
+	var fixture_pools: Dictionary = TEST_CARD_FIXTURES.make_loader_pools()
+	if fixture_pools.is_empty():
+		return false
+	# Save the original containers themselves, not shallow copies. Replacing
+	# them keeps external references and their contents intact during the test.
+	_saved_card_pools = {
+		"card_data": CardLoaderAL.cardData,
+		"extra_deck_card_data": CardLoaderAL.extraDeckCardData,
+		"tokens_data": CardLoaderAL.tokensData,
+		"opponent_cards": CardLoaderAL.opponentCards,
+		"archetype_pools": CardLoaderAL.archetype_pools,
+		"card_pools": CardLoaderAL.card_pools,
+		"deck_building_data": DeckConfigAL.player_deck_building_data,
+		"deck_archetype": DeckConfigAL.current_archetype_id,
+	}
+	_card_scope_owner_id = manager.get_instance_id()
+	CardLoaderAL.cardData = fixture_pools["card_data"]
+	CardLoaderAL.extraDeckCardData = fixture_pools["extra_deck_card_data"]
+	CardLoaderAL.tokensData = fixture_pools["tokens_data"]
+	CardLoaderAL.opponentCards = fixture_pools["opponent_cards"]
+	CardLoaderAL.archetype_pools = fixture_pools["archetype_pools"]
+	CardLoaderAL.card_pools = fixture_pools["card_pools"]
+	# An editor session may carry a deck with production CardData consumables.
+	# Tests opt into deck configuration explicitly rather than inheriting it.
+	DeckConfigAL.player_deck_building_data = null
+	DeckConfigAL.current_archetype_id = ""
+	return true
+
+func end_test_card_scope(manager: BaseTestManager) -> void:
+	if _card_scope_owner_id == manager.get_instance_id():
+		_restore_card_pools()
+
+func _restore_card_pools() -> void:
+	"""Restore once, including when a manager or runner is interrupted."""
+	if _saved_card_pools.is_empty():
+		return
+	CardLoaderAL.cardData = _saved_card_pools["card_data"]
+	CardLoaderAL.extraDeckCardData = _saved_card_pools["extra_deck_card_data"]
+	CardLoaderAL.tokensData = _saved_card_pools["tokens_data"]
+	CardLoaderAL.opponentCards = _saved_card_pools["opponent_cards"]
+	CardLoaderAL.archetype_pools = _saved_card_pools["archetype_pools"]
+	CardLoaderAL.card_pools = _saved_card_pools["card_pools"]
+	DeckConfigAL.player_deck_building_data = _saved_card_pools["deck_building_data"]
+	DeckConfigAL.current_archetype_id = _saved_card_pools["deck_archetype"]
+	_saved_card_pools = {}
+	_card_scope_owner_id = 0
+
+func _cancel_active_test() -> void:
+	if _card_scope_owner_id == 0:
+		return
+	# Managers are not scene children. Free the suspended manager first so it
+	# cannot resume its suite after shutdown releases pending interactions.
+	var owner: Object = instance_from_id(_card_scope_owner_id)
+	_card_scope_owner_id = 0
+	if is_instance_valid(owner):
+		if owner == current_test_manager:
+			current_test_manager = null
+		owner.free()
+	if game_instance:
+		game_instance.runtime.shutdown()
+		game_instance.free()
+		game_instance = null
+	_restore_card_pools()
+
+func test_manager_deleting(owner_id: int) -> void:
+	"""Recover the scope if an external caller frees its suspended manager."""
+	if _card_scope_owner_id != owner_id:
+		return
+	_card_scope_owner_id = 0
+	if game_instance:
+		game_instance.runtime.shutdown()
+		game_instance.free()
+		game_instance = null
+	_restore_card_pools()
+
+func _exit_tree() -> void:
+	_cancel_active_test()
+	# Covers a scope whose owner was already destroyed by an external caller.
+	_restore_card_pools()
 
 func cleanup_game():
 	"""Destroy the game instance to reset state"""

@@ -16,6 +16,7 @@ Your job is to create, run, and maintain test scenarios in:
 
 ## Constraints
 - **Cards are Source of Truth**: When test expectations contradict card text files in `Cards/`, the card is considered correct. Fix the test to reflect the card definition. If in doubt, ask the user before altering test expectations.
+- **Test-owned Cards**: Create card fixtures for tests instead of relying on editable definitions in `Cards/`, so tests remain valid when real cards change.
 - **Assertion Standards**: Always use `assert_test_*` helpers (`assert_test_equal`, `assert_test_true`, `assert_test_not_null`) instead of native GDScript `assert()`, allowing the test suite to log errors gracefully without hard crashing.
 - **Isolation**: Ensure tests set up and tear down board states cleanly without leaking side effects to subsequent tests.
 - **Test Validation**: Running the test suite is always permitted; validate relevant changes without asking for additional permission.
@@ -23,7 +24,7 @@ Your job is to create, run, and maintain test scenarios in:
 - **Opponent Design**: For opponent danger, General responses, capture incentives, or Necromancer Graveyard tests, use the repository `opponent-design` skill. Its design is planned, not current behavior; ask about unresolved rules before asserting them.
 
 ## Work Process
-1. Inspect the current card text in `Cards/` and the production resolution path to determine the expected outcome.
+1. Inspect the production resolution path and define test-owned card fixtures for the behavior under test.
 2. Trace the harness setup/cleanup behavior and neighboring tests in the target manager.
 3. Add focused `test_*` methods using the existing helpers; avoid unnecessary full-file copies when workspace paths and nearby code are sufficient.
 4. Run relevant tests and report assertion failures, timeouts, and Godot diagnostics.

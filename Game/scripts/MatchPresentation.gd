@@ -9,6 +9,10 @@ class_name MatchPresentation
 @abstract func queue_resolved_event(record: Dictionary) -> void
 @abstract func flush_resolved_events() -> void
 
+func choose_x(_session: InteractionCoordinator.Session, _card: CardData, _maximum: int) -> int:
+	push_error("MatchPresentation: choosing X requires a presentation policy")
+	return -1
+
 ## Scene-free clients default to the rightmost legal column.
 func choose_combat_column(_session: InteractionCoordinator.Session, _card: CardData, _zone: GameZone.e, columns: Array[int]) -> int:
 	return columns.back()
@@ -45,6 +49,15 @@ func channel_card(_card: CardData) -> void:
 func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _origin: GameZone.e) -> bool:
 	return true
 
+## Scene-free clients acknowledge without pausing. The queue retains authority
+## over when this gate is reached, including for delayed/lingering effects.
+func requires_trigger_acknowledgement() -> bool:
+	return false
+
+## null text means the complete source display, including its keyword text.
+func present_trigger(_session: InteractionCoordinator.Session, _source: CardData, _text: Variant = null) -> bool:
+	return true
+
 func refresh_highlights() -> void:
 	pass
 
@@ -68,6 +81,9 @@ func exchange_positions(_first: CardData, _second: CardData, _first_index: int, 
 
 func location_damage(_index: int, _damage: int, _by_player: bool) -> void:
 	pass
+
+func combat_location_damage(index: int, damage: int, by_player: bool, _source: CardData) -> void:
+	location_damage(index, damage, by_player)
 
 func reveal_card(_card: CardData) -> void:
 	pass

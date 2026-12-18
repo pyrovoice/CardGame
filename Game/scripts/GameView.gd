@@ -40,6 +40,7 @@ var combat_zones: Array[CombatZone] = []
 @onready var container_visualizer: CardContainerVizualizer = $UI/CardContainerVizualizer
 @onready var main_action_button: Button = $UI/mainActionButton
 @onready var secondary_action_button: Button = $UI/secondaryActionButton
+@onready var x_adjust_buttons: Array[Button] = [$UI/XMinusFive, $UI/XMinusOne, $UI/XPlusOne, $UI/XPlusFive]
 
 # Action button stack — each entry is {main: {text, callback} or null, secondary: {text, callback} or null}.
 # null config = hidden. Bottom entry = defaults (set by setup_ui_connections).
@@ -58,6 +59,10 @@ var _blocking_playbacks: Dictionary[CardAnimator.Playback, bool] = {}
 var _pending_commands: Dictionary[CardData, PlayerCommand] = {}
 var _pending_labels: Dictionary[CardData, Label3D] = {}
 var _playing_combat: bool = false
+var _combat_cancellation: InteractionCoordinator.CancellationScope
+var _combat_interactions: InteractionCoordinator
+var _combat_playbacks: Array[CardAnimator.Playback] = []
+var _combat_presentation_exiting: bool = false
 var _card_views: Dictionary[int, WeakRef] = {}
 var _movement_reveal_callbacks: Dictionary[CardData, Callable] = {}
 var _opponent_formation_snapshot: Array = []
@@ -158,6 +163,9 @@ func _unregister_card_view(card_data: CardData, card_view: Card) -> void:
 		_card_views.erase(card_data.get_instance_id())
 
 func _exit_tree() -> void:
+	_combat_presentation_exiting = true
+	_disconnect_combat_cancellation()
+	_cancel_combat_playbacks()
 	_cancel_all_lieutenant_draws()
 	_card_views.clear()
 	_movement_reveal_callbacks.clear()
@@ -262,6 +270,7 @@ func _init():
 ## Initialize view by finding all child nodes from itself
 func setup(is_headless: bool = false) -> void:
 	headless = is_headless
+	_combat_presentation_exiting = false
 	# Combat zones
 	combat_zones = [
 		get_node("combatZone"),
@@ -775,6 +784,13 @@ func _is_container_zone(zone: GameZone.e) -> bool:
 		zone == GameZone.e.EXILE_OPPONENT or \
 		zone == GameZone.e.EXTRA_DECK_PLAYER
 
+func container_movement_duration(origin: GameZone.e, destination: GameZone.e) -> float:
+	var extra: float = 0.0
+	for zone: GameZone.e in [origin, destination]:
+		if _is_container_zone(zone):
+			extra += 0.2
+	return extra
+
 func get_target_node_for_zone(zone: GameZone.e) -> Node3D:
 	var zone_container = get_zone_container(zone)
 	if zone_container and zone_container is Node3D:
@@ -801,16 +817,16 @@ func _get_or_create_card_for_zone_move(card_data: CardData, origin: GameZone.e =
 		card.name = card_data.cardName + "_temp_" + str(Game.getObjectCountAndIncrement())
 		card.ready.connect(func() -> void: card.getAnimator().gameplay_started.connect(_track_gameplay), CONNECT_ONE_SHOT)
 		add_child(card)
-		if origin in LIEUTENANT_HAND_ZONES:
+		if _is_container_zone(origin) and origin not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 			var anchor: Node3D = get_target_node_for_zone(origin)
 			if not anchor:
-				push_error("GameView: missing lieutenant hand anchor")
+				push_error("GameView: missing source zone anchor")
 				card.queue_free()
 				return null
 			card.global_position = anchor.global_position
 	return card
 
-func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: float = 0.5, local_target_offset: Vector3 = Vector3.INF, turn_face_up: bool = true, make_small_before_move: bool = false) -> void:
+func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: float = 0.5, local_target_offset: Vector3 = Vector3.INF, turn_face_up: bool = true, make_small_before_move: bool = false, delay: float = 0.0) -> void:
 	if headless:
 		return
 
@@ -866,7 +882,7 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 			final_local_target.y = 0.0
 			final_local_target.z = 0.0
 	card.card_representation.global_position = visual_start
-	var tween = card.getAnimator().move_to_position(final_local_target, duration)
+	var tween = card.getAnimator().move_to_position(final_local_target, duration, delay)
 	if target_node is CardHand:
 		_refresh_hand_layout(target_node)
 	if not await tween.wait():
@@ -927,7 +943,7 @@ func _deck_zone_for_hand(hand_zone: GameZone.e) -> GameZone.e:
 		_: return GameZone.e.DECK_OPPONENT
 
 ## Animate card from deck to hand (complete flow)
-func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
+func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e, extra_duration: float = 0.0) -> void:
 	"""Complete deck-to-hand animation: creates card view, animates draw, arranges hand"""
 	if headless:
 		return
@@ -959,7 +975,8 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 		draw_position,
 		dest_hand.global_position,
 		0.0,
-		card_data.playerControlled and card_data.is_facedown
+		card_data.playerControlled and card_data.is_facedown,
+		extra_duration
 	)
 	
 	# Reparent to destination hand
@@ -974,15 +991,15 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 	arrange_hand(dest_hand, [card])
 
 ## Animate card entering battlefield
-func animate_card_to_battlefield(card_data: CardData, dest_zone: GameZone.e) -> void:
-	await move_card_to_zone(card_data, dest_zone, 0.4, Vector3.INF, true, true)
+func animate_card_to_battlefield(card_data: CardData, dest_zone: GameZone.e, extra_duration: float = 0.0) -> void:
+	await move_card_to_zone(card_data, dest_zone, 0.4 + extra_duration, Vector3.INF, true, true)
 
 ## Animate card to graveyard
-func animate_card_to_graveyard(card_data: CardData, graveyard_zone: GameZone.e) -> void:
-	await move_card_to_zone(card_data, graveyard_zone, 0.5)
+func animate_card_to_graveyard(card_data: CardData, graveyard_zone: GameZone.e, extra_duration: float = 0.0, delay: float = 0.0) -> void:
+	await move_card_to_zone(card_data, graveyard_zone, 0.5 + extra_duration, Vector3.INF, true, false, delay)
 
 ## Animate card to combat zone
-func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, targetPosition: int = -1) -> void:
+func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, targetPosition: int = -1, extra_duration: float = 0.0) -> void:
 	if headless:
 		return
 	
@@ -1010,7 +1027,7 @@ func animate_card_to_combat(card_data: CardData, combat_spot: GameZone.e, target
 	card.card_representation.global_position = visual_start
 	
 	# Animate representation to slot with a visible duration
-	var tween = card.getAnimator().settle_to_slot()
+	var tween = card.getAnimator().settle_to_slot(0.15 + extra_duration)
 	await tween.wait()
 
 ## Animate card back to base from combat
@@ -1166,13 +1183,11 @@ func toggle_extra_deck_view() -> bool:
 	if extra_hand.visible:
 		hide_extra_hand()
 		return false
-	elif extra_deck.outline.visible:
-		show_extra_hand()
-		return true
-	return false
+	show_extra_hand()
+	return true
 
 ## Arrange extra deck cards in hand (for display only)
-func arrange_extra_deck_hand(castable_cards: Array[CardData]) -> void:
+func arrange_extra_deck_hand(slots: Array[CardData]) -> void:
 	if headless:
 		return
 	
@@ -1181,12 +1196,11 @@ func arrange_extra_deck_hand(castable_cards: Array[CardData]) -> void:
 	
 	# Clear existing cards
 	for c in extra_hand.get_children():
+		extra_hand.remove_child(c)
 		c.queue_free()
 	
-	await extra_hand.get_tree().process_frame
-	
-	# Create card views for castable cards
-	for card_data in castable_cards:
+	# Create a view for each slot, including those on cooldown.
+	for card_data in slots:
 		var card = create_card_view(card_data, GameZone.e.UNKNOWN)
 		extra_hand.add_child(card)
 		card.setFlip(true)
@@ -1304,16 +1318,31 @@ func _restore_selection_presentation(card_ref: WeakRef, original_parent: Node, o
 	elif original_parent is CardHand:
 		_refresh_hand_layout(original_parent)
 
-func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone: GameZone.e) -> void:
+func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone: GameZone.e, original_position: Vector3 = Vector3.ZERO) -> void:
 	if not is_instance_valid(card) or not is_instance_valid(original_parent) \
 			or not card.is_inside_tree() or not original_parent.is_inside_tree() \
 			or card.get_parent() != get_parent() or card.cardData.current_zone != original_zone:
 		return
 	card.getAnimator().cancel_animation()
-	if original_zone in LIEUTENANT_HAND_ZONES:
+	if original_zone == GameZone.e.EXTRA_DECK_PLAYER and card.cardData.is_extra_deck_slot \
+			and (original_parent == extra_hand or extra_hand.visible):
+		var current_view: Card = get_card_view(card.cardData)
+		if current_view and current_view != card:
+			card.queue_free()
+		else:
+			restore_cancelled_card(card, extra_hand)
+	elif _is_container_zone(original_zone):
 		destroy_card_view(card.cardData)
-	else:
+	elif original_parent is CardHand:
 		restore_cancelled_card(card, original_parent)
+	else:
+		# Effect casts can start in play, not only in a hand/container.
+		card.getAnimator().make_small()
+		GameUtility.reparentCardWithoutMovingRepresentation(card, original_parent, original_position)
+		card.card_representation.position = Vector3.ZERO
+		var grid: GridContainer3D = GridContainer3D.grid_for_card(card)
+		if grid:
+			_refresh_grid_layout(grid)
 
 ## Animate card to casting position
 func animate_casting_preparation(card: Card, is_facedown: bool) -> bool:
@@ -1415,10 +1444,12 @@ func _clear_deferred_combat_damage() -> void:
 func _compile_combat_clashes(hits: Array[Dictionary]) -> Array[Array]:
 	var clashes: Array[Array] = []
 	for hit: Dictionary in hits:
-		var participants: Array[CardData] = [hit["source"], hit["target"]]
+		var participants: Array[CardData] = [hit["source"]]
+		if hit["target"]:
+			participants.append(hit["target"])
 		for index: int in range(clashes.size() - 1, -1, -1):
 			var clash: Array = clashes[index]
-			if hit["source"] in clash or hit["target"] in clash:
+			if hit["source"] in clash or (hit["target"] and hit["target"] in clash):
 				for participant: CardData in clash:
 					if participant not in participants:
 						participants.append(participant)
@@ -1435,21 +1466,24 @@ func on_combat_finished() -> void:
 	_combat_presentations = []
 	_collecting_combat = false
 	var cancellation: InteractionCoordinator.CancellationScope = (get_parent() as Game).interactions.cancellation_scope()
+	_combat_cancellation = cancellation
+	var interactions: InteractionCoordinator = (get_parent() as Game).interactions
+	_combat_interactions = interactions
+	if not interactions.changed.is_connected(_cancel_interrupted_combat):
+		interactions.changed.connect(_cancel_interrupted_combat)
 	for clash: Array in clashes:
-		if cancellation.is_cancelled():
+		if cancellation.is_cancelled() or _combat_presentation_exiting:
 			_clear_deferred_combat_damage()
-			_playing_combat = false
-			blocking_presentation_changed.emit()
+			_finish_combat_presentation()
 			return
 		if not headless:
 			for participant: CardData in clash:
 				if reveal_effect_card(participant):
 					break
 		await _present_combat_clash(clash, hits)
-		if cancellation.is_cancelled():
+		if cancellation.is_cancelled() or _combat_presentation_exiting:
 			_clear_deferred_combat_damage()
-			_playing_combat = false
-			blocking_presentation_changed.emit()
+			_finish_combat_presentation()
 			return
 		var outcomes: Array[Dictionary] = []
 		for record: Dictionary in records.duplicate():
@@ -1458,12 +1492,36 @@ func on_combat_finished() -> void:
 				records.erase(record)
 		_reveal_combat_damage(outcomes)
 		await present_resolved_events(outcomes, false)
-	if not cancellation.is_cancelled():
+	if not cancellation.is_cancelled() and not _combat_presentation_exiting:
 		_reveal_combat_damage(records)
 		await present_resolved_events(records)
 	_clear_deferred_combat_damage()
+	_finish_combat_presentation()
+
+func _finish_combat_presentation() -> void:
+	_disconnect_combat_cancellation()
+	_combat_cancellation = null
+	_combat_playbacks.clear()
 	_playing_combat = false
 	blocking_presentation_changed.emit()
+
+func _disconnect_combat_cancellation() -> void:
+	if _combat_interactions and _combat_interactions.changed.is_connected(_cancel_interrupted_combat):
+		_combat_interactions.changed.disconnect(_cancel_interrupted_combat)
+	_combat_interactions = null
+
+func _cancel_interrupted_combat() -> void:
+	if not _combat_cancellation or not _combat_cancellation.is_cancelled():
+		return
+	_cancel_combat_playbacks()
+
+func _cancel_combat_playbacks() -> void:
+	# Cancelling a playback can synchronously resume and clear the active list.
+	var playbacks: Array[CardAnimator.Playback] = _combat_playbacks.duplicate()
+	for card_ref: WeakRef in _card_views.values().duplicate():
+		var card: Card = card_ref.get_ref() as Card
+		if is_instance_valid(card) and card.getAnimator().current_animation in playbacks:
+			card.getAnimator().cancel_animation()
 
 func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void:
 	if headless:
@@ -1475,6 +1533,29 @@ func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void
 		if is_instance_valid(card_view):
 			cards.append(card_view)
 			center += card_view.global_position
+	if cards.size() == 1:
+		var card_view: Card = cards[0]
+		var direct: bool = false
+		for hit: Dictionary in hits:
+			if hit["source"] == card_view.cardData and hit["target"] == null:
+				direct = true
+				break
+		var zone: GameZone.e = card_view.cardData.current_zone
+		var index: int = GameZone.location_index_of(zone)
+		if direct and GameZone.is_combat_zone(zone) and index >= 0 and index < combat_zones.size():
+			var combat_zone: CombatZone = combat_zones[index]
+			var own_grid: GridContainer3D = combat_zone.ally_side if zone == GameZone.combat_zone_for(index, true) else combat_zone.opponent_side
+			var opposing_grid: GridContainer3D = combat_zone.opponent_side if own_grid == combat_zone.ally_side else combat_zone.ally_side
+			var strike_position: Vector3 = card_view.global_position + (opposing_grid.global_position - own_grid.global_position) * 0.5
+			var animation: CardAnimator.Playback = card_view.getAnimator().animate_combat_strike_to(strike_position)
+			_combat_playbacks.append(animation)
+			if _combat_presentation_exiting or (_combat_cancellation and _combat_cancellation.is_cancelled()):
+				if is_instance_valid(card_view) and card_view.getAnimator().current_animation == animation:
+					card_view.getAnimator().cancel_animation()
+				_cancel_combat_playbacks()
+			await animation.wait()
+			_combat_playbacks.erase(animation)
+		return
 	if cards.size() < 2:
 		return
 	center /= cards.size()
@@ -1482,10 +1563,19 @@ func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void
 	for card_view: Card in cards:
 		for hit: Dictionary in hits:
 			if hit["source"] == card_view.cardData:
-				animations.append(card_view.getAnimator().animate_combat_strike_to(center))
+				var animation: CardAnimator.Playback = card_view.getAnimator().animate_combat_strike_to(center)
+				animations.append(animation)
+				_combat_playbacks.append(animation)
+				if _combat_presentation_exiting or (_combat_cancellation and _combat_cancellation.is_cancelled()):
+					if is_instance_valid(card_view) and card_view.getAnimator().current_animation == animation:
+						card_view.getAnimator().cancel_animation()
 				break
+		if _combat_presentation_exiting or (_combat_cancellation and _combat_cancellation.is_cancelled()):
+			_cancel_combat_playbacks()
+			break
 	for animation: CardAnimator.Playback in animations:
 		await animation.wait()
+		_combat_playbacks.erase(animation)
 
 func queue_resolved_event(record: Dictionary) -> void:
 	var data: Dictionary = record.get("data", {})
@@ -1684,8 +1774,9 @@ func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: 
 		tween.set_speed_scale(CardAnimator.ANIMATION_SPEED)
 		playback.tween = tween
 		var delay: float = minf(i * 0.1, 0.8)
-		tween.tween_property(icon, "transform", anchor.transform, 0.4).set_delay(delay)
-		tween.tween_property(fade_material, "albedo_color:a", 0.0, 0.4).set_delay(delay)
+		var duration: float = 0.4 + container_movement_duration(data["origin_zone"], destination)
+		tween.tween_property(icon, "transform", anchor.transform, duration).set_delay(delay)
+		tween.tween_property(fade_material, "albedo_color:a", 0.0, duration).set_delay(delay)
 		var pending: Dictionary = _pending_lieutenant_draws[card]
 		pending["icon"] = icon
 		pending["playback"] = playback
@@ -1708,6 +1799,7 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 
 	var card_views: Array[Card] = []
 	var deck_positions: Array[Vector3] = []
+	var extra_durations: Array[float] = []
 	var source_decks: Array[Deck] = []
 
 	for data: Dictionary in entries:
@@ -1725,6 +1817,7 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 		card_view.global_position = source_deck.global_position
 		card_views.append(card_view)
 		deck_positions.append(source_deck.global_position)
+		extra_durations.append(container_movement_duration(data["origin_zone"], data["destination_zone"]))
 		if source_deck not in source_decks:
 			source_decks.append(source_deck)
 	
@@ -1748,7 +1841,8 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 			draw_position,
 			final_positions[i],
 			i * 0.1,
-			is_player and card_view.cardData.is_facedown
+			is_player and card_view.cardData.is_facedown,
+			extra_durations[i]
 		)
 		animations.append(tween)
 	

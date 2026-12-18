@@ -22,6 +22,7 @@ var _highlight_states: Dictionary = {}  # Card -> CardHighlightState
 
 ## Combat zones currently highlighted as valid location-discount drop targets.
 var _highlighted_zones: Array[CombatZone] = []
+var _turn_highlights_active: bool = false
 
 func _init(_game: Game) -> void:
 	game = _game
@@ -54,6 +55,7 @@ func clear_card_highlight(card: Card) -> void:
 
 func clear_all() -> void:
 	"""Remove all tracked highlights and reset every card to NONE visuals."""
+	_turn_highlights_active = false
 	var cards: Array = _highlight_states.keys().duplicate()
 	_highlight_states.clear()
 	for card in cards:
@@ -65,10 +67,16 @@ func clear_all() -> void:
 func onHighlight() -> void:
 	"""Highlight castable cards in hand/extra deck; dim the rest."""
 	var hand_cards = game.game_view.player_hand.get_children() if game and game.game_view.player_hand else []
-	print("💡 [HIGHLIGHT] onHighlight called. Hand has ", hand_cards.size(), " cards: ", hand_cards.map(func(c): return c.name if c else 'null'))
 	clear_all()
+	_turn_highlights_active = true
 	_highlightHandCards()
 	_highlightExtraDeckDisplayCards()
+
+func refresh_cost_dependencies() -> void:
+	if currently_dragged_card:
+		_update_drag_highlights()
+	elif _turn_highlights_active:
+		game.highlightCastableCards()
 
 func _highlightHandCards() -> void:
 	if not game or not game.game_view.player_hand:

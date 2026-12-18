@@ -80,6 +80,7 @@ const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent
 func _init(presentation_port: MatchPresentation, initial_data: GameData = null) -> void:
 	presentation = presentation_port
 	data = initial_data if initial_data != null else GameData.new()
+	data.player_resources_lost.connect(_on_player_resources_lost)
 	outcomes = MatchOutcomeRules.new(self)
 	resolution = ResolutionCoordinator.new(self)
 	combat = CombatController.new(self)
@@ -93,6 +94,25 @@ func _init(presentation_port: MatchPresentation, initial_data: GameData = null) 
 	payment = MatchPayment.new()
 	payment.set_game_context(self)
 
+func _on_player_resources_lost(amount: int) -> void:
+	for slot: CardData in data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
+		if slot.is_extra_deck_slot and slot.refresh_remaining > 0 \
+				and _matches_refresh_event(slot, "LoseHeartOrArmor", "Player"):
+			slot.refresh_remaining = maxi(0, slot.refresh_remaining - amount)
+	presentation.refresh_highlights()
+
+func _matches_refresh_event(slot: CardData, event_type: String, event_player: String) -> bool:
+	if slot.refresh_event != event_type:
+		return false
+	match slot.refresh_player_filter:
+		"":
+			return true
+		"Player":
+			return event_player == "Player"
+		_:
+			push_error("MatchRuntime: unsupported Refresh ValidPlayer '" + slot.refresh_player_filter + "'")
+			return false
+
 func choose_card(items: Array[CardData], dismissible: bool, source: CardData) -> Variant:
 	return await interactions.run(InteractionCoordinator.Kind.CHOICE,
 		_present_choice.bind(items, dismissible), source, interactions.current())
@@ -102,7 +122,17 @@ func _present_choice(session: InteractionCoordinator.Session, items: Array[CardD
 		return -1
 	if items.size() == 1 and not dismissible:
 		return 0
-	return await presentation.choose_card(session, items, dismissible)
+	return await _show_prompt(session, presentation.choose_card.bind(items, dismissible), -1)
+
+func choose_x(card: CardData, maximum: int) -> Variant:
+	return await interactions.run(InteractionCoordinator.Kind.CHOICE,
+		_present_x.bind(card, maximum), card, interactions.current())
+
+func _present_x(session: InteractionCoordinator.Session, card: CardData, maximum: int) -> int:
+	await presentation.flush_resolved_events()
+	if not session.is_open:
+		return -1
+	return await _show_prompt(session, presentation.choose_x.bind(card, maximum), -1)
 
 ## Legacy selection result: null means no selection. Retain the interaction's
 ## cancellation scope (or ResolutionContext) to distinguish shutdown from decline.
@@ -130,7 +160,24 @@ func _present_selection(session: InteractionCoordinator.Session, request: Select
 			return []
 		if minimum == maximum and request.pool.size() == minimum:
 			return request.pool.duplicate()
-	return await presentation.select_cards(session, request)
+	return await _show_prompt(session, presentation.select_cards.bind(request))
+
+## All automatic-choice shortcuts must finish before entering this gateway.
+func _show_prompt(session: InteractionCoordinator.Session, show: Callable, cancelled_result: Variant = null) -> Variant:
+	if not interactions.owns(session):
+		return cancelled_result
+	var owner: InteractionCoordinator.Session = session.parent
+	if owner and owner.before_prompt.is_valid():
+		var before_prompt: Callable = owner.before_prompt
+		# Consume before awaiting: nested/repeated prompts cannot run it twice.
+		owner.before_prompt = Callable()
+		var prepared: bool = await before_prompt.call()
+		if not interactions.owns(session) or not owner.is_open:
+			return cancelled_result
+		if not prepared:
+			owner.before_prompt_failed = true
+			return cancelled_result
+	return await show.call(session)
 
 func shutdown() -> void:
 	if _shutdown_started:
@@ -154,8 +201,8 @@ func is_gameplay_cancelled() -> bool:
 func _canPlayCard(zone: GameZone.e) -> bool:
 	return GameZone.is_hand_zone(zone) or zone == GameZone.e.EXTRA_DECK_PLAYER
 
-func execute_move_card(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> bool:
-	var result: OperationResult = await movement.resolve_move(card, destination, origin, index, cause, source, context)
+func execute_move_card(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null, capture_sacrifice: bool = false) -> bool:
+	var result: OperationResult = await movement.resolve_move(card, destination, origin, index, cause, source, context, capture_sacrifice)
 	return card in result.affected_cards
 
 func _resolve_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> OperationResult:
@@ -178,7 +225,7 @@ func _present_combat_placement(session: InteractionCoordinator.Session, card: Ca
 	await presentation.flush_resolved_events()
 	if not session.is_open:
 		return -1
-	return await presentation.choose_combat_column(session, card, zone, columns)
+	return await _show_prompt(session, presentation.choose_combat_column.bind(card, zone, columns), -1)
 
 func unregister_card_abilities(card: CardData) -> void:
 	movement.unregister_abilities(card)
@@ -211,7 +258,10 @@ func resolveStateBasedAction() -> void:
 func emit_game_event(type: TriggeredAbility.GameEventType, card, context: Dictionary = {}) -> void:
 	if is_gameplay_cancelled():
 		return
+	trigger_queue.begin_batch()
 	_dispatch_game_event(type, card, context)
+	await resolution.resolve_immediate(interactions.cancellation_scope())
+	trigger_queue.end_batch()
 	await resolve_queue()
 
 func get_creatures_in_front(card: CardData) -> Array[CardData]:
@@ -239,7 +289,7 @@ func _refill_decks_at_end_of_turn() -> void:
 	decks.refill_at_end_of_turn()
 
 func _check_battle_end() -> bool:
-	if outcomes.has_pending_captures():
+	if outcomes.has_pending_captures() or outcomes.capture_window_active:
 		return false
 	var result: MatchOutcomeRules.Result = outcomes.result()
 	if result == MatchOutcomeRules.Result.ONGOING:
@@ -249,12 +299,15 @@ func _check_battle_end() -> bool:
 		battle_finished.emit(result == MatchOutcomeRules.Result.VICTORY)
 	return true
 
-func apply_location_damage(index: int, damage: int, by_player: bool) -> void:
+func apply_location_damage(index: int, damage: int, by_player: bool, source: CardData = null, combat_damage: bool = false) -> void:
 	if is_gameplay_cancelled() or not data.get_combat_location(index):
 		return
 	outcomes.apply_location_damage(index, damage, by_player)
 	if damage > 0:
-		presentation.location_damage(index, damage, by_player)
+		if combat_damage:
+			presentation.combat_location_damage(index, damage, by_player, source)
+		else:
+			presentation.location_damage(index, damage, by_player)
 
 func createCardDatas(card_data_templates: Array[CardData], destination_zone: GameZone.e, player_owned: bool) -> Array[CardData]:
 	var new_cards: Array[CardData] = []
@@ -266,14 +319,17 @@ func createCardDatas(card_data_templates: Array[CardData], destination_zone: Gam
 
 
 func createCardData(card_data_template: CardData, destination_zone: GameZone.e, player_owned: bool,
-		compartment_source: CardData = null) -> CardData:
+		compartment_source: CardData = null, owner_role: String = "", played_copy: bool = false) -> CardData:
 	"""Create a new CardData by duplicating a template and registering its abilities to game signals"""
 	if destination_zone == GameZone.e.UNKNOWN:
 		push_error("createCardData: destination_zone cannot be UNKNOWN")
 		return null
 	var new_card_data = CardLoaderAL.duplicateCardScript(card_data_template)
+	new_card_data.is_extra_deck_slot = destination_zone == GameZone.e.EXTRA_DECK_PLAYER and not played_copy
 	new_card_data.playerOwned = player_owned
 	new_card_data.playerControlled = player_owned
+	if not player_owned and not owner_role.is_empty():
+		new_card_data.lieutenant_role = owner_role
 
 	if not game_data.validate_card_destination(new_card_data, destination_zone):
 		return null
@@ -350,6 +406,31 @@ func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 
 
 func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
+	var slot: CardData = null
+	if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER and cardData.is_extra_deck_slot:
+		if cardData.refresh_remaining > 0:
+			return OperationResult.new(OperationResult.Status.FAILED)
+		slot = cardData
+		cardData = createCardData(slot, GameZone.e.EXTRA_DECK_PLAYER, slot.playerOwned, null, slot.lieutenant_role, true)
+		if not cardData:
+			return OperationResult.new(OperationResult.Status.FAILED)
+		cardData.playerControlled = slot.playerControlled
+		cardData.played_by_general = slot.played_by_general
+		cardData.casting_location = slot.casting_location
+		cardData.x_value = slot.x_value
+		slot.refresh_remaining = slot.refresh_base
+	var result: OperationResult = await _execute_card_play_instance(cardData, spell_targets, destination_zone, context)
+	if slot and not result.success:
+		slot.refresh_remaining = 0
+		if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER:
+			unregister_card_abilities(cardData)
+			if not data.destroy_card(cardData):
+				push_error("Failed to remove unsuccessful extra-deck cast copy")
+			else:
+				presentation.destroy_card(cardData)
+	return result
+
+func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e, context: ResolutionContext) -> OperationResult:
 	var movement_source: CardData = cardData if context else null
 	if cardData.hasType(CardData.CardType.LINGERING):
 		var index: int = GameZone.location_index_of(destination_zone)
@@ -521,7 +602,6 @@ func _get_all_player_card_data() -> Array[CardData]:
 
 
 func _apply_state_based_actions() -> void:
-	outcomes.collect_captures()
 	# Query GameData for all cards in play (MVC pattern)
 	var cards_in_play_data = game_data.get_cards_in_play()
 	print("🔍 [SBA] Checking ", cards_in_play_data.size(), " cards in play for state-based actions")

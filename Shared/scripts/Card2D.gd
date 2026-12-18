@@ -14,6 +14,7 @@ enum TextDisplayContext { FULL, COMPACT_HAND, COMPACT_PLAY }
 @onready var cost_background: TextureRect = $Background/costBackground
 @onready var cost_label: Label = $Background/costBackground/CostLabel
 @onready var power_background: Control = $Background/PowerBackground
+@onready var _power_default_position: Vector2 = power_background.position
 @onready var power_label: Label = $Background/PowerBackground/PowerLabel
 @onready var toughness_label: Label = $Background/PowerBackground/ToughnessLabel
 @onready var stat_separator: Label = $Background/PowerBackground/Separator
@@ -25,6 +26,7 @@ var _display_value_panel: PanelContainer
 var _display_value_label: Label
 var _display_game_data: GameData
 var _display_update_pending: bool = false
+var _cost_game_data: GameData
 
 var cardData: CardData
 var scroll_tween: Tween  # For animated text scrolling
@@ -50,6 +52,7 @@ var is_selected: bool = false
 signal card_clicked(card: Card2D)
 signal card_right_clicked(card_data: CardData)
 signal display_changed
+signal cost_display_changed
 
 static func stat_color(value: int, original: int, neutral: Color) -> Color:
 	if value < original:
@@ -68,9 +71,33 @@ func _ready():
 
 func _enter_tree() -> void:
 	_bind_display_value_updates()
+	_bind_cost_updates()
+	if is_node_ready():
+		_on_cost_dependency_changed()
 
 func _exit_tree() -> void:
 	_unbind_display_value_updates()
+	_unbind_cost_updates()
+
+func _bind_cost_updates() -> void:
+	var data: GameData = _find_game_data() if cardData else null
+	if data == _cost_game_data:
+		return
+	_unbind_cost_updates()
+	if data:
+		_cost_game_data = data
+		data.fight_wins_changed.connect(_on_cost_dependency_changed)
+
+func _unbind_cost_updates() -> void:
+	if _cost_game_data:
+		_cost_game_data.fight_wins_changed.disconnect(_on_cost_dependency_changed)
+		_cost_game_data = null
+
+func _on_cost_dependency_changed() -> void:
+	if cardData and is_node_ready():
+		_update_cost_display()
+		cost_display_changed.emit()
+		display_changed.emit()
 
 func _bind_display_value_updates() -> void:
 	var data: GameData = _find_game_data() if cardData and not cardData.display_values.is_empty() else null
@@ -155,10 +182,14 @@ func _update_display_values() -> void:
 		display_changed.emit()
 
 func _find_game_data() -> GameData:
+	var game: Game = _find_game()
+	return game.game_data if game else null
+
+func _find_game() -> Game:
 	var current: Node = self
 	while current:
 		if current is Game:
-			return (current as Game).game_data
+			return current as Game
 		current = current.get_parent()
 	return null
 
@@ -169,6 +200,7 @@ func set_card(data: CardData):
 	cardData = data
 	if is_inside_tree():
 		_bind_display_value_updates()
+		_bind_cost_updates()
 	# If we're already ready, update immediately; otherwise wait for _ready
 	if name_label: # If onready vars are available, we can update now
 		update_display()
@@ -188,8 +220,7 @@ func update_display():
 	name_background.visible = not compact_art
 	compact_name_background.visible = compact_art
 	cost_background.visible = not hide_cost
-	cost_label.text = str(cardData.goldCost)
-	cost_label.add_theme_color_override("font_color", stat_color(cardData.get_original_stat("goldCost"), cardData.goldCost, Color.BLACK))
+	_update_cost_display()
 	type_label.text = cardData.getFullTypeString()
 	type_label.visible = not compact_art
 	card_border.visible = not compact_art
@@ -213,8 +244,8 @@ func update_display():
 		power_background.visible = true
 		toughness_label.show()
 		stat_separator.show()
-		power_label.text = str(cardData.power)
-		toughness_label.text = str(cardData.toughness) + (" D" + str(cardData.durability) if cardData.hasSubtype("Artifact") else "")
+		power_label.text = cardData.get_printed_stat_text("power")
+		toughness_label.text = cardData.get_printed_stat_text("toughness") + (" D" + str(cardData.durability) if cardData.hasSubtype("Artifact") else "")
 		power_label.add_theme_color_override("font_color", stat_color(cardData.power, cardData.get_stat_display_reference("power"), Color.WHITE))
 		toughness_label.add_theme_color_override("font_color", stat_color(cardData.toughness, cardData.get_stat_display_reference("toughness"), Color.WHITE))
 	else:
@@ -229,6 +260,23 @@ func update_display():
 	small_text_label.text = format_text_with_keywords(cardData, true)
 	display_changed.emit()
 
+## No destination, replacement target or paid X is selected in a card view.
+func get_display_cost() -> int:
+	var game: Game = _find_game()
+	if game:
+		return game.runtime.payment.calculateActualCost(cardData)
+	return cardData.goldCost
+
+func get_display_cost_text() -> String:
+	var cost: int = get_display_cost()
+	if cardData.x_cost_count == 0:
+		return str(cost)
+	return (str(cost) if cost != 0 else "") + "X".repeat(cardData.x_cost_count)
+
+func _update_cost_display() -> void:
+	cost_label.text = get_display_cost_text()
+	cost_label.add_theme_color_override("font_color", stat_color(cardData.get_original_stat("goldCost"), get_display_cost(), Color.BLACK))
+
 func _layout_stat_labels() -> void:
 	var cursor: float = 4.0
 	for label: Label in [power_label, stat_separator, toughness_label]:
@@ -240,6 +288,23 @@ func _layout_stat_labels() -> void:
 		label.size = Vector2(width, 30.0)
 		cursor += width
 	power_background.size.x = maxf(34.0, cursor + 4.0)
+	if text_display_context == TextDisplayContext.COMPACT_HAND:
+		var width: float = power_background.size.x
+		var height: float = power_background.size.y
+		power_background.set_anchor(SIDE_LEFT, 1.0, true)
+		power_background.set_anchor(SIDE_RIGHT, 1.0, true)
+		power_background.set_anchor(SIDE_TOP, small_text_background.anchor_top, true)
+		power_background.set_anchor(SIDE_BOTTOM, small_text_background.anchor_top, true)
+		power_background.offset_left = -5.0 - width
+		power_background.offset_right = -5.0
+		power_background.offset_top = -height
+		power_background.offset_bottom = 0.0
+	else:
+		power_background.set_anchor(SIDE_LEFT, 0.0, true)
+		power_background.set_anchor(SIDE_RIGHT, 0.0, true)
+		power_background.set_anchor(SIDE_TOP, 0.0, true)
+		power_background.set_anchor(SIDE_BOTTOM, 0.0, true)
+		power_background.position = _power_default_position
 
 func _update_art() -> void:
 	var art: Texture2D = cardData.getArt()

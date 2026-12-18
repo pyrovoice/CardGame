@@ -46,6 +46,9 @@ func reset_accumulated_danger() -> void:
 func increase_base_danger(amount: int = 1) -> void:
 	base_danger.value += amount
 
+func decrease_base_danger(amount: int = 1) -> void:
+	base_danger.value = maxi(0, base_danger.value - amount)
+
 func serialize() -> Dictionary:
 	return {
 		"player_life": player_life.value,

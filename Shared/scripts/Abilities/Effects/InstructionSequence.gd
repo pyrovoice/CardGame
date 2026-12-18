@@ -39,19 +39,36 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			return OperationResult.new(OperationResult.Status.CANCELLED)
 		if not effect._event_creation_failed and not events.is_empty():
 			step.status = OperationResult.Status.COMPLETED
+			# Group only the visual flights. Each event still resolves separately,
+			# including replacements, zone notifications and outcome records.
+			var batch_graveyard_moves: bool = effect.get_script().resource_path == \
+				"res://Shared/scripts/Abilities/Effects/MoveCardEffect.gd" and events.size() > 1
+			for candidate: Effect.GameEventScript in events:
+				if candidate.parameters.get("OriginZone", GameZone.e.UNKNOWN) not in [
+						GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT] \
+						or candidate.parameters.get("DestinationZone", GameZone.e.UNKNOWN) not in [
+						GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+					batch_graveyard_moves = false
+					break
+			if batch_graveyard_moves:
+				game.presentation.begin_movement_batch()
 			for event: Effect.GameEventScript in events:
 				if context.is_cancelled():
 					step.status = OperationResult.Status.CANCELLED
-					return step
+					break
 				event.parameters["ResolutionContext"] = context
 				await game.event_resolver.resolve(event, game, context.lineage)
 				step.events.append_array(event.result.events)
 				step.affected_cards.append_array(event.result.affected_cards)
 				if context.is_cancelled() or event.result.status == OperationResult.Status.CANCELLED:
 					step.status = OperationResult.Status.CANCELLED
-					return step
+					break
 				if not event.result.success:
 					step.status = event.result.status
+			if batch_graveyard_moves:
+				await game.presentation.finish_movement_batch()
+			if step.status == OperationResult.Status.CANCELLED:
+				return step
 		elif declined or effect._event_creation_declined:
 			step.status = OperationResult.Status.DECLINED
 		context.remembered_cards = step.affected_cards.duplicate()
@@ -65,10 +82,33 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 		var fallback_effect: Effect = EffectFactory.create_effect(EffectType.string_to_type(effect.alternative_resolve_effect_type))
 		if not fallback_effect:
 			return step
+		var before_fallback: OperationResult = context.previous_result.snapshot()
+		before_fallback.events.append_array(step.events)
+		before_fallback.affected_cards = step.affected_cards.duplicate()
+		context.previous_result = before_fallback
 		var result: OperationResult = await run(fallback_effect, fallback, source, game)
 		step.events.append_array(result.events)
 		step.affected_cards.append_array(result.affected_cards)
 		step.status = result.status
+		if context.is_cancelled() or result.status == OperationResult.Status.CANCELLED:
+			step.status = OperationResult.Status.CANCELLED
+			return step
+		# Explicit conditionals belong to the replaced instruction and remain
+		# skipped. Draft and Recycle also treat their default continuation as
+		# success-only for the original instruction.
+		if parameters.get("subAbility_mode", "always") == "always" \
+				and not (effect is DraftEffect or effect is RecycleEffect):
+			var fallback_continuation: Dictionary = effect.prepare_continuation(parameters, context.previous_result.to_dictionary())
+			if not fallback_continuation.is_empty():
+				var follow_parameters: Dictionary = _inherit(fallback_continuation["parameters"], parameters)
+				follow_parameters["ResolutionContext"] = context
+				var follow_effect: Effect = EffectFactory.create_effect(fallback_continuation["effect_type"])
+				if follow_effect:
+					var follow_result: OperationResult = await run(follow_effect, follow_parameters, source, game)
+					step.events.append_array(follow_result.events)
+					step.affected_cards.append_array(follow_result.affected_cards)
+					if not follow_result.success:
+						step.status = follow_result.status
 		return step
 	var cumulative: OperationResult = context.previous_result.snapshot()
 	cumulative.events.append_array(step.events)

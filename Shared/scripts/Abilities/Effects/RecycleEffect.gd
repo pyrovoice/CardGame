@@ -68,16 +68,20 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 
 	var events: Array[GameEventScript] = []
 	for card: CardData in to_exile:
-		var event_params: Dictionary = parameters.duplicate()
-		var actual_origin: GameZone.e = game_context.game_data.get_card_zone(card)
-		event_params["Targets"] = [card]
-		event_params["OriginZone"] = actual_origin
-		event_params["RecycleFromZone"] = graveyard_zone
-		event_params["Cause"] = "Recycle"
-		event_params["dying_card"] = card
-		event_params["from_zone"] = actual_origin
-		events.append(GameEventScript.new(EffectType.Type.RECYCLE_CARD, event_params, source_card_data))
+		events.append(make_recycle_event(card, graveyard_zone, parameters, source_card_data, game_context))
 	return events
+
+static func make_recycle_event(card: CardData, graveyard_zone: GameZone.e, parameters: Dictionary,
+		source: CardData, game: MatchRuntime) -> GameEventScript:
+	var event_params: Dictionary = parameters.duplicate()
+	var origin: GameZone.e = game.game_data.get_card_zone(card)
+	event_params["Targets"] = [card]
+	event_params["OriginZone"] = origin
+	event_params["RecycleFromZone"] = graveyard_zone
+	event_params["Cause"] = "Recycle"
+	event_params["dying_card"] = card
+	event_params["from_zone"] = origin
+	return GameEventScript.new(EffectType.Type.RECYCLE_CARD, event_params, source)
 
 func validate_parameters(_parameters: Dictionary) -> bool:
 	return true

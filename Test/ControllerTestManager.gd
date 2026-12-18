@@ -4,14 +4,26 @@ class_name ControllerTestManager
 # No @onready - UI references will be set by TestGameRunner
 
 func requires_game(test_method: String) -> bool:
+	if test_method.begins_with("test_survivor_"):
+		return false
+	if test_method.begins_with("test_refresh_"):
+		return false
+	if test_method.begins_with("test_trample_"):
+		return false
+	if test_method.begins_with("test_capture_review_"):
+		return false
 	return test_method not in [
 		"test_card_text_small_parsing_and_copy",
 		"test_crumbling_skeleton_real_card_parsing",
+		"test_for_those_who_come_after_real_card_loads_and_parses",
 		"test_crumbling_skeleton_only_own_actual_damage",
 		"test_crumbling_skeleton_repeated_damage",
 		"test_trigger_exhausts_on_use_dsl",
 		"test_crumbling_skeleton_replaced_and_prevented_damage",
 		"test_crumbling_skeleton_lethal_controller_graveyards",
+		"test_for_those_who_come_after_death_triggers_stack_and_expire_without_scene",
+		"test_for_those_who_come_after_end_turn_grows_only_eligible_children_without_scene",
+		"test_for_those_who_come_after_delayed_effects_survive_capture_without_scene",
 		"test_graveyard_real_card_parsing_and_encounter_registration",
 		"test_location_background_metadata_parses_and_duplicates",
 		"test_grave_powered_ritualist_real_card_and_deck_membership",
@@ -37,6 +49,34 @@ func requires_game(test_method: String) -> bool:
 		"test_match_runtime_payment_and_replacement_isolation_without_scene",
 		"test_match_runtime_turn_and_ai_without_scene",
 		"test_match_runtime_cost_selection_and_shutdown_without_scene",
+		"test_effect_cast_before_prompt_failure_vs_decline_and_shutdown_without_scene",
+		"test_shared_effect_cast_free_targets_and_parent_without_scene",
+		"test_shared_cast_random_slots_and_admin_without_scene",
+		"test_shared_cast_rejects_unapproved_parents_without_scene",
+		"test_generic_x_cost_calculation_player_selection_and_cancellation_without_scene",
+		"test_generic_x_opponent_uses_maximum_shared_general_budget_without_scene",
+		"test_generic_x_free_cast_resets_stale_x_to_zero_without_scene",
+		"test_generic_x_lieutenant_casts_zero_x_with_no_budget_without_scene",
+		"test_generic_x_preselected_invalid_values_reject_without_payment_without_scene",
+		"test_fight_results_control_combat_draw_and_reset_without_scene",
+		"test_fight_results_equal_nonzero_damage_without_scene",
+		"test_fight_results_prevention_controller_and_cancellation_without_scene",
+		"test_fight_win_reduction_and_x_stats_without_scene",
+		"test_coefficient_x_stats_parse_copy_and_display",
+		"test_recycle_x_cost_preflight_replacement_and_selection",
+		"test_recycle_x_cost_general_tracked_exile_scope",
+		"test_recycle_x_cost_zero_free_and_ai_failure",
+		"test_recycle_x_cost_lieutenant_uses_legal_maximum",
+		"test_recycle_x_cost_stacks_with_x_and_reductions",
+		"test_ritualist_real_x_casts_and_ai_limits",
+		"test_ritualist_minimum_rejection_and_free_casts",
+		"test_ritualist_minimum_general_and_failed_cast_retry",
+		"test_ritualist_recycle_payment_trigger_batch",
+		"test_ritualist_recycle_local_tracked_scope",
+		"test_late_hero_fixture_fight_wins_and_x_without_scene",
+		"test_lieutenant_ai_selects_discounted_fixed_cost_without_scene",
+		"test_lieutenant_ai_zero_budget_fight_discount_without_scene",
+		"test_fight_win_reduction_general_x_without_scene",
 		"test_match_runtime_activated_abilities_and_lifetime_without_scene",
 		"test_explicit_targets_revalidate_at_resolution",
 		"test_target_revalidation_graveyard_sacrifice",
@@ -73,7 +113,8 @@ func requires_game(test_method: String) -> bool:
 		"test_necromancers_hand_steals_only_when_opponent_wins_combat",
 		"test_necromancers_hand_ignores_prevented_location_damage",
 		"test_necromancers_hand_move_replacement_is_respected",
-		"test_necromancers_hand_clears_on_capture_and_match_reset",
+		"test_necromancers_hand_multi_move_replacement_and_triggers",
+		"test_necromancers_hand_is_retained_through_capture_and_match_reset",
 		"test_match_runtime_sacrifice_wildcard_and_token_costs",
 		"test_match_runtime_sacrifice_token_restrictions",
 		"test_match_runtime_shutdown_cleans_after_interactions_stop",
@@ -83,15 +124,22 @@ func requires_game(test_method: String) -> bool:
 		"test_match_runtime_concurrent_selection_isolation",
 		"test_game_event_facade_preserves_runtime_cancellation_contract",
 		"test_match_runtime_outcome_rules_capture_without_scene",
+		"test_capture_threshold_waits_for_post_combat",
+		"test_capture_waves_finish_before_triggers_and_end_turn",
+		"test_post_combat_deaths_draw_and_capture_waves",
 		"test_location_life_asymmetric_overkill",
 		"test_location_capture_sacrifices_and_settles_triggers",
 		"test_location_capture_respects_movement_replacement",
+		"test_capture_sacrifices_never_award_permanent_gold",
+		"test_capture_gold_multiple_locations_precedes_queued_triggers",
 		"test_location_capture_shutdown_prevents_rewards",
 		"test_match_runtime_outcome_rules_terminal_priority_and_state_identity",
 		"test_match_runtime_combat_locations_exist_without_scene",
 		"test_match_runtime_state_and_prompt_lifecycle_without_scene",
 		"test_match_runtime_selection_preserves_results_and_nested_sessions",
 		"test_match_runtime_shutdown_settles_suspended_prompt_without_scene",
+		"test_match_runtime_before_prompt_hook_is_shared_and_one_shot",
+		"test_match_runtime_shutdown_during_before_prompt_hook",
 		"test_managed_interaction_early_return_cleans_before_unlocking",
 		"test_managed_interaction_rejects_concurrent_roots_and_closes_once",
 		"test_player_deck_config_counts_load_punglynd",
@@ -159,10 +207,9 @@ func runTests():
 # === CONTROLLER TESTS (All logic/state tests) ===
 
 func test_card_text_small_parsing_and_copy() -> bool:
-	var elder: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-			"res://Cards/Cards/Punglynd/Punglynd Elder.txt"))
+	var elder: CardData = get_test_card_template("Punglynd Elder")
 	if not assert_test_equal(elder.text_box_small, "Enter: Punglynd child or grow up. Sacrifice for +2/+2.",
-			"The real Elder compact text must be parsed"):
+			"The Elder fixture compact text must be parsed"):
 		return false
 	if not assert_test_true(elder.text_box.contains("\nSacrifice me:")
 			and not elder.text_box.contains("CardTextSmall:"), "Full multiline text must remain intact"):
@@ -184,9 +231,61 @@ func test_card_text_small_parsing_and_copy() -> bool:
 	return assert_test_true(terminal.text_box_small.is_empty() and terminal.text_box.contains("CardTextSmall:Still full text"),
 			"All lines after CardText must remain full text")
 
+func test_for_those_who_come_after_real_card_loads_and_parses() -> bool:
+	var file: FileAccess = FileAccess.open(
+		"res://Cards/Cards/Punglynd/For those who come after.txt", FileAccess.READ)
+	if not assert_test_not_null(file, "The real For those who come after card file must be readable"):
+		return false
+	var card: CardData = CardLoaderAL.parse_card_data(file.get_as_text())
+	file.close()
+	if not assert_test_not_null(card, "The real card definition must parse"):
+		return false
+	if not assert_test_equal([card.cardName, card.goldCost, card.hasType(CardData.CardType.SPELL),
+			card.spell_effects.size()],
+			["For those who come after", 1, true, 2],
+			"The real spell must load with its printed cost and both delayed effects"):
+		return false
+	var death_effect: Dictionary = card.spell_effects[0]
+	var death_parameters: Dictionary = death_effect.get("effect_parameters", {})
+	var death_nested: Dictionary = death_parameters.get("NestedParameters", {})
+	if not assert_test_equal([
+			death_effect.get("effect_type"),
+			death_parameters.get("TriggerEvent"),
+			death_parameters.get("TriggerValid"),
+			death_parameters.get("TriggerLocation"),
+			death_parameters.get("LingeringText"),
+			death_parameters.get("NestedEffectType"),
+			death_nested.get("TokenScript"),
+		], [
+			EffectType.Type.CREATE_DELAYED_EFFECT,
+			TriggeredAbility.GameEventType.CARD_DIED,
+			"Creature", "Source",
+			"Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location.",
+			EffectType.Type.CREATE_TOKEN, "Punglynd Child",
+		], "The real repeatable death effect must retain its event, location, reminder, and token payload"):
+		return false
+	var growth_effect: Dictionary = card.spell_effects[1]
+	var growth_parameters: Dictionary = growth_effect.get("effect_parameters", {})
+	var growth_nested: Dictionary = growth_parameters.get("NestedParameters", {})
+	return assert_test_equal([
+			growth_effect.get("effect_type"),
+			growth_parameters.get("TriggerEvent"),
+			growth_parameters.get("NestedEffectType"),
+			growth_nested.get("ValidCard"),
+			growth_nested.get("Choice"),
+			growth_nested.get("NumCard"),
+			growth_nested.get("Location"),
+			growth_nested.get("Types"),
+		], [
+			EffectType.Type.CREATE_DELAYED_EFFECT,
+			TriggeredAbility.GameEventType.END_OF_TURN,
+			EffectType.Type.ADD_TYPE,
+			"SourceCtrl+Token+Name<Punglynd Child>+!Grown-up",
+			"Random", "FightsWonThisTurn", "Source", "Grown-up",
+		], "The real one-shot effect must use the caster's fight wins and only eligible tokens at its location")
+
 func _skeleton_template() -> CardData:
-	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-		"res://Cards/OpponentCards/Necromancer/Crumbling Skeleton.txt"))
+	return get_test_card_template("Crumbling Skeleton")
 
 func _skeleton_bones(runtime: MatchRuntime, player_side: bool) -> Array[CardData]:
 	var zone: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if player_side else GameZone.e.GRAVEYARD_OPPONENT
@@ -269,6 +368,32 @@ func test_trigger_exhausts_on_use_dsl() -> bool:
 		if not passed:
 			return false
 	return true
+
+func test_trigger_presentation_description_parser_and_copy() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Presentation parser fixture\nTypes:Creature\nPower:1\nToughness:1\n" +
+		"T:Mode$ DamageTaken | Execute$ A & B | TriggerDescription$  First description.  \n" +
+		"T:Mode$ DamageTaken | Execute$ A\n" +
+		"T:Mode$ DamageTaken | Execute$ B | TriggerDescription$   \n" +
+		"SVar:A$ AddGold | Amount$ 1\nSVar:B$ AddGold | Amount$ 2\n" +
+		"CardText:Full fixture text.\nSecond line.")
+	if not assert_test_not_null(template, "Presentation fixture must parse"):
+		return false
+	var first: CardData = CardLoaderAL.duplicateCardScript(template)
+	var second: CardData = CardLoaderAL.duplicateCardScript(template)
+	for card: CardData in [template, first, second]:
+		var descriptions: Array[String] = []
+		for ability: TriggeredAbility in card.triggered_abilities:
+			if ability.game_event_trigger == TriggeredAbility.GameEventType.DAMAGE_DEALT:
+				descriptions.append(ability.description)
+		if not assert_test_equal(descriptions, ["First description.", "First description.", "", ""],
+				"Description must be trimmed, copied to split instructions, and absent when empty"):
+			return false
+		if not assert_test_equal(card.text_box, "Full fixture text.\nSecond line.", "Copy must preserve full fallback text"):
+			return false
+	first.triggered_abilities[0].description = "Changed copy"
+	return assert_test_equal([template.triggered_abilities[0].description, second.triggered_abilities[0].description],
+		["First description.", "First description."], "Copies must own independent descriptions")
 
 func _check_trigger_dsl_queue(runtime: MatchRuntime, template: CardData, expected: Array) -> bool:
 	var card: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -411,21 +536,819 @@ func _runtime_creature(runtime: MatchRuntime, card_name: String, zone: GameZone.
 	template.goldCost = cost
 	return runtime.createCardData(template, zone, player_side)
 
+func _survivor_template(types: String = "Creature", printed: bool = true) -> CardData:
+	return CardLoaderAL.parse_card_data("Name:Synthetic Survivor\nTypes:%s\nPower:3\nToughness:3%s" % [
+		types, "\nK:Survivor" if printed else ""])
+
+func test_survivor_real_live_on_extra_deck_cast() -> bool:
+	var file: FileAccess = FileAccess.open("res://Cards/Cards/Neutral/Live on to fight another day.txt", FileAccess.READ)
+	if not assert_test_not_null(file, "The real Live on card file must be readable"):
+		return false
+	var template: CardData = CardLoaderAL.parse_card_data(file.get_as_text())
+	file.close()
+	if not assert_test_not_null(template, "The real Live on card must parse"):
+		return false
+
+	# Only this definition comes from Cards/. All other deck entries use the
+	# harness's isolated catalog, and the loader pool is restored immediately.
+	CardLoaderAL.extraDeckCardData.append(template)
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var loaded: bool = config.load_deck_from_file("res://DeckData/Punglynd.json")
+	var built: DeckList = config.player_deck_building_data.build_deck_list() if loaded else null
+	if loaded:
+		assert_test_equal(config.player_deck_building_data.configured_card_counts.get("Live on to fight another day"),
+			1, "The real Punglynd configuration must specify one copy")
+	config.free()
+	CardLoaderAL.extraDeckCardData.erase(template)
+	if not assert_test_true(loaded and built != null, "The real Punglynd deck must load"):
+		return false
+	if not assert_test_equal([
+			_count_cards_by_name(built.deck_cards, "Live on to fight another day"),
+			_count_cards_by_name(built.extra_deck_cards, "Live on to fight another day")],
+			[0, 1], "The configured legendary spell must appear only once in the extra deck"):
+		return false
+
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.playerDeckList = built
+	runtime.decks.replenish(GameZone.e.EXTRA_DECK_PLAYER)
+	var copies: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).filter(
+		func(card: CardData) -> bool: return card.cardName == "Live on to fight another day")
+	var passed: bool = false
+	if assert_test_equal(copies.size(), 1, "Initial extra deck must contain one playable copy"):
+		passed = await _survivor_check_real_live_on_cast(runtime, port, copies[0])
+	runtime.shutdown()
+	return passed and not current_test_failed
+
+func _survivor_check_real_live_on_cast(runtime: MatchRuntime, port: _RuntimePresentation, spell: CardData) -> bool:
+	var relic_template: CardData = CardLoaderAL.parse_card_data("Name:Target fixture relic\nTypes:Relic")
+	var relic: CardData = runtime.createCardData(relic_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var gold: int = runtime.data.player_gold.value
+	var no_target: OperationResult = await runtime.casting.cast(spell)
+	if not assert_test_equal([no_target.status, spell.current_zone, runtime.data.player_gold.value],
+			[OperationResult.Status.FAILED, GameZone.e.EXTRA_DECK_PLAYER, gold],
+			"No eligible creature must reject the cast without moving or paying"):
+		return false
+
+	var ally: CardData = _runtime_creature(runtime, "Target fixture ally", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var enemy: CardData = _runtime_creature(runtime, "Target fixture enemy", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var in_hand: CardData = _runtime_creature(runtime, "Target fixture in hand", GameZone.e.HAND_PLAYER, true)
+	for invalid: CardData in [null, relic, in_hand]:
+		var selections := MatchSelections.CardPlaySelections.new()
+		selections.spell_targets = [invalid]
+		var rejected: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN, selections)
+		if not assert_test_equal([rejected.status, spell.current_zone, runtime.data.player_gold.value],
+				[OperationResult.Status.FAILED, GameZone.e.EXTRA_DECK_PLAYER, gold],
+				"Missing, non-creature, and out-of-play targets must not cast or pay"):
+			return false
+
+	port.selected_cards = [ally]
+	var cast: OperationResult = await runtime.casting.cast(spell)
+	if not assert_test_not_null(port.request_seen, "Casting must prompt for a creature target"):
+		return false
+	var pool: Array[CardData] = port.request_seen.pool
+	if not assert_test_true(ally in pool and enemy in pool and relic not in pool and in_hand not in pool,
+			"The actual target prompt must include both controllers' creatures in play, not relics or hand cards"):
+		return false
+	if not assert_test_equal([cast.status, spell.current_zone, spell.is_extra_deck_slot, spell.refresh_remaining, ally.has_keyword("Survivor"),
+			enemy.has_keyword("Survivor"), relic.has_keyword("Survivor")],
+			[OperationResult.Status.COMPLETED, GameZone.e.EXTRA_DECK_PLAYER, true, 1, true, false, false],
+			"Casting must retain the refreshing slot and grant Survivor only to the selected creature"):
+		return false
+	var graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
+	if not assert_test_true(graveyard.any(func(card: CardData) -> bool:
+			return card != spell and card.cardName == spell.cardName and not card.is_extra_deck_slot),
+			"The spell's separate played copy must be in the graveyard"):
+		return false
+	await runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_true(ally.has_keyword("Survivor"), "Permanent Survivor must persist past end of turn"):
+		return false
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_equal([ally.current_zone, ally.has_keyword("Survivor")],
+			[GameZone.e.LOCATION_1_PLAYER_CAMP, false],
+			"The next capture must consume Survivor instead of sacrificing the creature"):
+		return false
+	await runtime.outcomes.capture(0, true)
+	return assert_test_equal(ally.current_zone, GameZone.e.GRAVEYARD_PLAYER,
+		"A later capture must sacrifice the creature after Survivor is consumed")
+
+func _refresh_fixture(value: int = 1, condition: bool = true, targeted: bool = false, filtered: bool = true) -> CardData:
+	var text: String = "Name:Refresh fixture\nTypes:Legendary Spell\nManaCost:0\n"
+	if condition:
+		text += "Refresh:Mode$ LoseHeartOrArmor"
+		if filtered:
+			text += " | ValidPlayer$ Player"
+		text += "\nRefreshValue:%d\n" % value
+	if targeted:
+		text += "E:$ AddKeyword | ValidTgts$ Creature | KW$ Survivor | Duration$ Permanent\n"
+	return CardLoaderAL.parse_card_data(text)
+
+func test_refresh_independent_slots_and_damage() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_refresh_independent_slots(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_refresh_independent_slots(runtime: MatchRuntime) -> bool:
+	var template: CardData = _refresh_fixture(3)
+	var first: CardData = runtime.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	var second: CardData = runtime.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	if not assert_test_equal([first.refresh_base, second.refresh_condition, first.refresh_event,
+			first.refresh_player_filter, second.refresh_event, second.refresh_player_filter, first.refresh_remaining],
+			[3, "Mode$ LoseHeartOrArmor | ValidPlayer$ Player", "LoseHeartOrArmor",
+			"Player", "LoseHeartOrArmor", "Player", 0], "Parsed refresh fields must survive slot creation"):
+		return false
+	runtime.data.damage_player(1)
+	var cast_first: OperationResult = await runtime.casting.cast(first)
+	if not assert_test_equal([cast_first.status, first.refresh_remaining, second.refresh_remaining],
+			[OperationResult.Status.COMPLETED, 3, 0], "Damage while ready must not be banked"):
+		return false
+	runtime.data.damage_player(1)
+	var cast_second: OperationResult = await runtime.casting.cast(second)
+	if not assert_test_equal([cast_second.status, first.refresh_remaining, second.refresh_remaining],
+			[OperationResult.Status.COMPLETED, 2, 3], "Slots must start independent countdowns"):
+		return false
+	var blocked: OperationResult = await runtime.casting.cast(first)
+	if not assert_test_equal([blocked.status, first.refresh_remaining],
+			[OperationResult.Status.FAILED, 2], "A refreshing slot cannot be cast"):
+		return false
+	runtime.data.damage_player(2)
+	if not assert_test_equal([runtime.data.player_shield.value, runtime.data.player_life.value,
+			first.refresh_remaining, second.refresh_remaining], [0, 2, 0, 1],
+			"Two points spanning armor and heart must decrement each active slot twice"):
+		return false
+	runtime.data.damage_player(1)
+	if not assert_test_equal([first.refresh_remaining, second.refresh_remaining], [0, 0],
+			"Ready slots must stay at zero while other slots finish"):
+		return false
+	var recast: OperationResult = await runtime.casting.cast(first)
+	var graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
+	if not assert_test_equal([recast.status, first.refresh_remaining, second.refresh_remaining, graveyard.size()],
+			[OperationResult.Status.COMPLETED, 3, 0, 3], "Recast must restart only its own countdown and create another copy"):
+		return false
+	return assert_test_true(first != second and first not in graveyard and second not in graveyard
+			and graveyard[0] != graveyard[1] and graveyard[1] != graveyard[2] and graveyard[0] != graveyard[2],
+			"Slots and all played copies must be distinct")
+
+func test_refresh_event_player_filter_and_unfiltered() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = _check_refresh_event_player_filter_and_unfiltered(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_refresh_event_player_filter_and_unfiltered(runtime: MatchRuntime) -> bool:
+	var filtered: CardData = runtime.createCardData(_refresh_fixture(), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var unfiltered: CardData = runtime.createCardData(_refresh_fixture(1, true, false, false), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var no_condition: CardData = runtime.createCardData(_refresh_fixture(1, false), GameZone.e.EXTRA_DECK_PLAYER, true)
+	if not assert_test_equal([unfiltered.refresh_condition, unfiltered.refresh_event, unfiltered.refresh_player_filter,
+			no_condition.refresh_condition, no_condition.refresh_event, no_condition.refresh_player_filter],
+			["Mode$ LoseHeartOrArmor", "LoseHeartOrArmor", "", "", "", ""],
+			"Unfiltered and absent Refresh must retain distinct parsed fields"):
+		return false
+	return assert_test_equal([
+			runtime._matches_refresh_event(filtered, "LoseHeartOrArmor", "Player"),
+			runtime._matches_refresh_event(filtered, "LoseHeartOrArmor", "Opponent"),
+			runtime._matches_refresh_event(unfiltered, "LoseHeartOrArmor", "Player"),
+			runtime._matches_refresh_event(unfiltered, "LoseHeartOrArmor", "Opponent"),
+			runtime._matches_refresh_event(filtered, "OtherEvent", "Player"),
+			runtime._matches_refresh_event(unfiltered, "OtherEvent", "Opponent"),
+			runtime._matches_refresh_event(no_condition, "LoseHeartOrArmor", "Player")],
+			[true, false, true, true, false, false, false],
+			"Refresh must match its event and apply ValidPlayer only when specified")
+
+func test_refresh_invalid_syntax_is_rejected() -> bool:
+	# These parse failures deliberately emit diagnostics, tracked by the CLI runner.
+	for definition: String in [
+			"PlayerLosesHeartOrArmor",
+			"ValidPlayer$ Player",
+			"Mode$ LoseHeartOrArmor | ValidPlayer$ Opponent",
+			"Mode$ Other",
+			"Mode$ LoseHeartOrArmor | Mode$ LoseHeartOrArmor",
+			"Mode$ LoseHeartOrArmor | Unknown$ Player"]:
+		var card: CardData = CardLoaderAL.parse_card_data(
+			"Name:Invalid Refresh Fixture\nTypes:Legendary Spell\nRefresh:" + definition)
+		assert_test_null(card, "Invalid Refresh must be rejected: " + definition)
+	return not current_test_failed
+
+func test_refresh_declined_invalid_and_one_use() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_refresh_declined_invalid_and_one_use(runtime, port)
+	runtime.shutdown()
+	return passed
+
+func _check_refresh_declined_invalid_and_one_use(runtime: MatchRuntime, port: _RuntimePresentation) -> bool:
+	var slot: CardData = runtime.createCardData(_refresh_fixture(2, true, true), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var target: CardData = _runtime_creature(runtime, "Refresh target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	_runtime_creature(runtime, "Other refresh target", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	port.selected_cards = null
+	var declined: OperationResult = await runtime.casting.cast(slot)
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.spell_targets = [null]
+	var invalid: OperationResult = await runtime.casting.cast(slot, GameZone.e.UNKNOWN, selections)
+	if not assert_test_equal([declined.status, invalid.status, slot.refresh_remaining, slot.current_zone,
+			runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size()],
+			[OperationResult.Status.DECLINED, OperationResult.Status.FAILED, 0, GameZone.e.EXTRA_DECK_PLAYER, 0],
+			"Declined and invalid casts must not start refresh or create copies"):
+		return false
+	selections.spell_targets = [target]
+	var accepted: OperationResult = await runtime.casting.cast(slot, GameZone.e.UNKNOWN, selections)
+	if not assert_test_equal([accepted.status, slot.refresh_remaining], [OperationResult.Status.COMPLETED, 2],
+			"A subsequent valid cast must start refresh"):
+		return false
+	var one_use: CardData = runtime.createCardData(_refresh_fixture(1, false), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var first_cast: OperationResult = await runtime.casting.cast(one_use)
+	runtime.data.damage_player(3)
+	var retry: OperationResult = await runtime.casting.cast(one_use)
+	return assert_test_equal([first_cast.status, one_use.refresh_remaining, one_use.current_zone, retry.status],
+			[OperationResult.Status.COMPLETED, 1, GameZone.e.EXTRA_DECK_PLAYER, OperationResult.Status.FAILED],
+			"A slot without a refresh condition must remain unavailable after damage")
+
+func test_refresh_starts_before_spell_cast_event() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var slot: CardData = runtime.createCardData(_refresh_fixture(2), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var observed: Array = []
+	var on_cast: Callable = func(copy: CardData) -> void:
+		observed.append([slot.refresh_remaining, copy != slot, copy.is_extra_deck_slot])
+		runtime.data.damage_player(1)
+	runtime.spell_cast.connect(on_cast)
+	var result: OperationResult = await runtime.casting.cast(slot)
+	var passed: bool = assert_test_equal([result.status, observed, slot.refresh_remaining],
+			[OperationResult.Status.COMPLETED, [[2, true, false]], 1],
+			"Countdown must start before spell-cast event and respond to immediate damage")
+	runtime.spell_cast.disconnect(on_cast)
+	runtime.shutdown()
+	return passed
+
+func test_refresh_during_spell_effect() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var slot: CardData = runtime.createCardData(_refresh_fixture(1, true, true), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var target: CardData = _runtime_creature(runtime, "Refresh effect target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var on_changed: Callable = func() -> void:
+		if target.has_keyword("Survivor"):
+			runtime.data.damage_player(1)
+	target.dirty_data.connect(on_changed, CONNECT_ONE_SHOT)
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.spell_targets = [target]
+	var result: OperationResult = await runtime.casting.cast(slot, GameZone.e.UNKNOWN, selections)
+	var passed: bool = assert_test_equal([result.status, target.has_keyword("Survivor"), slot.refresh_remaining],
+			[OperationResult.Status.COMPLETED, true, 0],
+			"A loss during the spell's effect must refresh its slot before the spell finishes")
+	runtime.shutdown()
+	return passed
+
+func test_refresh_prevented_permanent_cast_cleans_copy() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Refresh prevented\nTypes:Legendary Creature\nPower:1\nToughness:1\nRefresh:Mode$ LoseHeartOrArmor | ValidPlayer$ Player")
+	var slot: CardData = runtime.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	var prevention := _SubstituteEventReplacement.new(slot, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(prevention)
+	var result: OperationResult = await runtime.casting.cast(slot)
+	var cards: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER)
+	var passed: bool = assert_test_equal([result.status, slot.refresh_remaining, cards],
+			[OperationResult.Status.PREVENTED, 0, [slot]],
+			"A prevented cast must leave the slot ready without a stray copy")
+	runtime.shutdown()
+	return passed
+
+func test_survivor_parser_copy_is_independent() -> bool:
+	var original: CardData = _survivor_template()
+	if not assert_test_not_null(original, "Synthetic Survivor DSL must parse"):
+		return false
+	var copy: CardData = CardLoaderAL.duplicateCardScript(original)
+	if not assert_test_true(original.has_keyword("Survivor") and copy.has_keyword("Survivor"),
+			"Parsed and copied cards must have Survivor"):
+		return false
+	copy.remove_keyword("Survivor")
+	return assert_test_true(original.has_keyword("Survivor") and not copy.has_keyword("Survivor"),
+		"Removing Survivor from a copy must not mutate its template")
+
+func test_survivor_post_combat_capture_both_sides_and_tokens() -> bool:
+	for side: bool in [true, false]:
+		for token: bool in [true, false]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _survivor_check_post_combat(runtime, side, token)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func test_survivor_unblocked_combat_strike_conquers_location() -> bool:
+	for side: bool in [true, false]:
+		for token: bool in [true, false]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _survivor_check_combat_strike(runtime, side, token)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _survivor_check_combat_strike(runtime: MatchRuntime, side: bool, token: bool) -> bool:
+	var template: CardData = _survivor_template()
+	template._power = 10
+	var card: CardData = runtime.createCardData(template, GameZone.combat_zone_for(0, side), side)
+	card.isToken = token
+	var other: CardData = _runtime_creature(runtime, "Combat capture victim", GameZone.camp_zone_for(0, not side), not side)
+	var deaths: Array[CardData] = []
+	var strikes: Array[CardData] = []
+	runtime.card_died.connect(func(dead: CardData) -> void: deaths.append(dead))
+	runtime.strike.connect(func(striker: CardData) -> void: strikes.append(striker))
+	var captures: Array[bool] = []
+	runtime.outcomes.location_capturing.connect(func(_index: int, by_player: bool) -> void: captures.append(by_player))
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	return assert_test_equal([strikes.count(card), captures, deaths, card.current_zone, card.has_keyword("Survivor")],
+		[1, [side], [other], GameZone.camp_zone_for(0, side), false],
+		"An unblocked Survivor strike must conquer, return to camp, and replace only its own sacrifice (side=%s token=%s)" % [side, token])
+
+func _survivor_check_post_combat(runtime: MatchRuntime, side: bool, token: bool) -> bool:
+	var zone: GameZone.e = GameZone.camp_zone_for(0, side)
+	var card: CardData = runtime.createCardData(_survivor_template(), zone, side)
+	card.isToken = token
+	if not side:
+		card.lieutenant_role = "aggro"
+	var other: CardData = _runtime_creature(runtime, "Other capture victim", GameZone.camp_zone_for(0, not side), not side)
+	var deaths: Array[CardData] = []
+	runtime.card_died.connect(func(dead: CardData) -> void: deaths.append(dead))
+	var updates: Array[bool] = []
+	var on_dirty: Callable = func() -> void: updates.append(card.has_keyword("Survivor"))
+	card.dirty_data.connect(on_dirty)
+	var death := TriggeredAbility.new(card, TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+	death.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	death.effect_parameters = {"Amount": 7}
+	card.triggered_abilities.append(death)
+	death.register_to_game(runtime)
+	var captures: Array[bool] = []
+	runtime.outcomes.location_capturing.connect(func(_index: int, by_player: bool) -> void: captures.append(by_player))
+	var gold_before: int = runtime.data.player_gold.value
+	runtime.outcomes.apply_location_damage(0, 10, side)
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	card.dirty_data.disconnect(on_dirty)
+	var label: String = "side=%s token=%s" % [side, token]
+	if not assert_test_equal([card.current_zone, card.has_keyword("Survivor"), other.current_zone],
+			[zone, false, GameZone.e.GRAVEYARD_OPPONENT if side else GameZone.e.GRAVEYARD_PLAYER],
+			"First post-combat capture protects only Survivor: " + label):
+		return false
+	if not assert_test_true(false in updates, "Consuming Survivor must signal dirty_data after keyword removal: " + label):
+		return false
+	if not assert_test_equal([deaths, captures, runtime.data.player_gold.value],
+			[[other], [side], gold_before + (0 if side else 1)],
+			"Only the other creature dies; Survivor's death trigger must not fire: " + label):
+		return false
+	runtime.outcomes.apply_location_damage(0, 10, side)
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_3)
+	if not assert_test_equal([card.current_zone, deaths, captures],
+			[GameZone.e.GRAVEYARD_PLAYER if side else GameZone.e.GRAVEYARD_OPPONENT,
+			[other, card], [side, side]], "Second capture kills the unprotected creature exactly once: " + label):
+		return false
+	return assert_test_equal([runtime.data.player_gold.value, runtime.data.get_lieutenant_data_by_role("aggro").gold.value],
+		[gold_before + (7 if side else 2), 0 if side else 7],
+		"Survivor's actual death trigger resolves once for its controller: " + label)
+
+func test_survivor_other_deaths_and_noncreature() -> bool:
+	for side: bool in [true, false]:
+		for cause: String in ["Sacrifice", "Destroy", "Lethal", "NonCreature"]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _survivor_check_other_death(runtime, side, cause)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _survivor_check_other_death(runtime: MatchRuntime, side: bool, cause: String) -> bool:
+	var card: CardData = runtime.createCardData(_survivor_template("Relic" if cause == "NonCreature" else "Creature"),
+		GameZone.camp_zone_for(0, side), side)
+	var deaths: Array[CardData] = []
+	runtime.card_died.connect(func(dead: CardData) -> void: deaths.append(dead))
+	match cause:
+		"Sacrifice":
+			await EffectFactory.execute_effect(EffectType.Type.SACRIFICE, {"TargetCard": card}, card, runtime)
+		"Destroy":
+			await EffectFactory.execute_effect(EffectType.Type.DESTROY, {"Targets": [card]}, card, runtime)
+		"Lethal":
+			await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [card], "NumDamage": 3}, card, runtime)
+		"NonCreature":
+			await runtime.outcomes.capture(0, side)
+	if not assert_test_equal([card.current_zone, card.has_keyword("Survivor")],
+			[GameZone.e.GRAVEYARD_PLAYER if side else GameZone.e.GRAVEYARD_OPPONENT, true],
+			"%s must not consume or protect Survivor (side=%s)" % [cause, side]):
+		return false
+	if cause != "NonCreature":
+		return assert_test_equal(deaths, [card], "Actual creature death emits CARD_DIED once: " + cause)
+	return true
+
+func test_survivor_competing_prevention_order() -> bool:
+	for prevention_first: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _survivor_check_prevention_order(runtime, prevention_first)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _survivor_check_prevention_order(runtime: MatchRuntime, prevention_first: bool) -> bool:
+	var card: CardData = runtime.createCardData(_survivor_template("Creature", false),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var prevention := _PreventCaptureSacrifice.new(card, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	if prevention_first:
+		runtime.replacements.register_replacement_effect(prevention)
+	await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+		{"Targets": [card], "KW": "Survivor", "Duration": "Permanent"}, card, runtime)
+	if not prevention_first:
+		runtime.replacements.register_replacement_effect(prevention)
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_equal([card.current_zone, card.has_keyword("Survivor")],
+			[GameZone.e.LOCATION_1_PLAYER_CAMP, prevention_first],
+			"The first applicable replacement wins; earlier prevention must not consume Survivor"):
+		return false
+	runtime.replacements.unregister_replacement_effect(prevention)
+	await runtime.outcomes.capture(0, true)
+	return assert_test_equal([card.current_zone, card.has_keyword("Survivor")],
+		[GameZone.e.LOCATION_1_PLAYER_CAMP if prevention_first else GameZone.e.GRAVEYARD_PLAYER, false],
+		"A preserved keyword protects the next capture; a consumed keyword does not")
+
+func test_survivor_grants_expiry_multiple_sources_and_regrant() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _survivor_check_grants(runtime)
+	runtime.shutdown()
+	return passed
+
+func _survivor_check_grants(runtime: MatchRuntime) -> bool:
+	var card: CardData = runtime.createCardData(_survivor_template(), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	for duration: String in ["EndOfTurn", "Permanent"]:
+		await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+			{"Targets": [card], "KW": "Survivor", "Duration": duration}, card, runtime)
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_true(card.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP
+			and not card.has_keyword("Survivor"),
+			"Capture must remove printed Survivor and every existing grant"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+		{"Targets": [card], "KW": "Survivor", "Duration": "EndOfTurn"}, card, runtime)
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_true(card.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP
+			and not card.has_keyword("Survivor"), "A newly granted temporary Survivor must protect again"):
+		return false
+	card.add_keyword("Survivor")
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_true(card.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP
+			and not card.has_keyword("Survivor"), "Directly re-added Survivor must protect again"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+		{"Targets": [card], "KW": "Survivor", "Duration": "EndOfTurn"}, card, runtime)
+	await runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_false(card.has_keyword("Survivor"), "Temporary Survivor must expire at end of turn"):
+		return false
+	await runtime.outcomes.capture(0, true)
+	return assert_test_equal(card.current_zone, GameZone.e.GRAVEYARD_PLAYER,
+		"An expired grant must not protect a subsequent capture")
+
+func test_survivor_directly_added_without_registered_ability() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = runtime.createCardData(_survivor_template("Creature", false),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	card.add_keyword("Survivor")
+	await runtime.outcomes.capture(0, true)
+	var passed: bool = assert_test_true(card.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP
+		and not card.has_keyword("Survivor"), "Direct CardData grants must use the capture replacement even without an ability")
+	runtime.shutdown()
+	return passed
+
+func test_survivor_reports_replaced_sacrifice() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = runtime.createCardData(_survivor_template(), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var event := Effect.GameEventScript.new(EffectType.Type.MOVE_CARD, {
+		"Targets": [card], "OriginZone": card.current_zone, "DestinationZone": GameZone.e.GRAVEYARD_PLAYER,
+		"Cause": "Sacrifice", "CaptureSacrifice": true,
+	}, null)
+	await runtime.event_resolver.resolve(event, runtime)
+	var passed: bool = assert_test_equal([event.result.status, event.result.success, event.result.affected_cards,
+			card.current_zone, card.has_keyword("Survivor")],
+		[OperationResult.Status.REPLACED, true, [], GameZone.e.LOCATION_1_PLAYER_CAMP, false],
+		"Survivor replaces the sacrifice successfully without moving the card")
+	runtime.shutdown()
+	return passed
+
+func _runtime_capture_permanent(runtime: MatchRuntime, card_name: String, zone: GameZone.e,
+		player_owned: bool, player_controlled: bool, token: bool = false,
+		card_type: CardData.CardType = CardData.CardType.CREATURE,
+		lieutenant_role: String = "") -> CardData:
+	var template := CardData.new()
+	template.cardName = card_name
+	template.addType(card_type)
+	if card_type == CardData.CardType.CREATURE:
+		template._power = 2
+		template._toughness = 2
+	var card: CardData = runtime.createCardData(template, zone, player_owned)
+	card.playerControlled = player_controlled
+	card.isToken = token
+	card.lieutenant_role = lieutenant_role
+	return card
+
+# Independent combat fixtures: keyword widths must be present before placement.
+func _trample_creature(runtime: MatchRuntime, side: bool, power: int, toughness: int,
+		keywords: Array = []) -> CardData:
+	var template := CardData.new()
+	template.cardName = "Synthetic combatant"
+	template.addType(CardData.CardType.CREATURE)
+	template._power = power
+	template._toughness = toughness
+	for keyword: String in keywords:
+		template.add_keyword(keyword)
+	return runtime.createCardData(template, GameZone.combat_zone_for(0, side), side)
+
+func _trample_location_life(runtime: MatchRuntime, attacking_side: bool) -> int:
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	return location.opponent_life.value if attacking_side else location.player_life.value
+
+func test_trample_lethal_boundaries_and_marked_damage() -> bool:
+	for side: bool in [true, false]:
+		for scenario: Dictionary in [
+			{"power": 0, "toughness": 3, "marked": 0, "excess": 0, "keyword": true},
+			{"power": 2, "toughness": 3, "marked": 0, "excess": 0, "keyword": true},
+			{"power": 3, "toughness": 3, "marked": 0, "excess": 0, "keyword": true},
+			{"power": 5, "toughness": 3, "marked": 0, "excess": 2, "keyword": true},
+			{"power": 3, "toughness": 5, "marked": 3, "excess": 1, "keyword": true},
+			{"power": 5, "toughness": 3, "marked": 0, "excess": 0, "keyword": false},
+		]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_trample_boundary(runtime, side, scenario)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_trample_boundary(runtime: MatchRuntime, side: bool, scenario: Dictionary) -> bool:
+	var keywords: Array = ["Trample"] if scenario.keyword else []
+	var attacker: CardData = _trample_creature(runtime, side, scenario.power, 20, keywords)
+	var blocker: CardData = _trample_creature(runtime, not side, 0, scenario.toughness)
+	blocker.damage = scenario.marked
+	var strikes: Array[CardData] = []
+	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	var label: String = "side=%s scenario=%s" % [side, scenario]
+	if not assert_test_equal(_trample_location_life(runtime, side), 10 - scenario.excess,
+			"Only excess actual damage should reach the opposing location: " + label):
+		return false
+	if not assert_test_equal(blocker.damage, scenario.marked + scenario.power, "Blocker receives the full hit: " + label):
+		return false
+	if not assert_test_equal([strikes.count(attacker), strikes.count(blocker)], [1, 1],
+			"Overflow must not create additional STRIKE events: " + label):
+		return false
+	return assert_test_equal(runtime.data.fight_result(0), (1 if side else -1) if scenario.excess > 0 else 0,
+			"Actual overflow determines the combat outcome: " + label)
+
+func test_trample_giant_overlapping_targets() -> bool:
+	for side: bool in [true, false]:
+		for layout: String in ["two", "two_marked", "one", "giant"]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_trample_giant(runtime, side, layout)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_trample_giant(runtime: MatchRuntime, side: bool, layout: String) -> bool:
+	var attacker: CardData = _trample_creature(runtime, side, 5, 30, ["Giant", "Trample"])
+	var first: CardData = _trample_creature(runtime, not side, 0, 3, ["Giant"] if layout == "giant" else [])
+	var second: CardData
+	if layout in ["two", "two_marked"]:
+		second = _trample_creature(runtime, not side, 0, 4)
+	if layout == "two_marked":
+		first.damage = 1
+	var strikes: Array[CardData] = []
+	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	var label: String = "side=%s layout=%s" % [side, layout]
+	var expected_life: int = 6 if layout == "two_marked" else (7 if layout == "two" else 8)
+	if not assert_test_equal(_trample_location_life(runtime, side), expected_life,
+			"Giant must trample once per distinct blocker, never an empty lane: " + label):
+		return false
+	if not assert_test_equal(first.damage, 6 if layout == "two_marked" else 5, "First blocker receives one full hit: " + label):
+		return false
+	if second and not assert_test_equal(second.damage, 5, "Second blocker receives one full hit: " + label):
+		return false
+	if not assert_test_equal([strikes.count(attacker), strikes.count(first)], [1, 1],
+			"Each Giant and opposing creature strikes once: " + label):
+		return false
+	return assert_test_true(not second or strikes.count(second) == 1, "Second blocker strikes once: " + label)
+
+class _TrampleDamageReplacement extends ReplacementEffect:
+	var target: CardData
+	var mode: String
+
+	func applies_to_specific(context: Dictionary, _game_context: MatchRuntime) -> bool:
+		if mode in ["location_prevent", "location_reduce", "location_increase"]:
+			return context.has("LocationIndex") and context.get("SourceCard") == source_card_data
+		return context.get("SourceCard") == source_card_data and target in context.get("Targets", [])
+
+	func apply_modification(context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
+		match mode:
+			"prevent", "substitute", "failed", "location_prevent":
+				context["event_was_replaced"] = true
+			"zero":
+				context["NumDamage"] = 0
+			"reduce", "location_reduce":
+				context["NumDamage"] = 1
+			"increase", "location_increase":
+				context["NumDamage"] = 4
+		return context
+
+func test_trample_damage_replacements() -> bool:
+	for side: bool in [true, false]:
+		for mode: String in ["prevent", "substitute", "failed", "zero", "reduce", "increase", "redirect",
+				"location_prevent", "location_reduce", "location_increase"]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_trample_replacement(runtime, side, mode)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_trample_replacement(runtime: MatchRuntime, side: bool, mode: String) -> bool:
+	var attacker: CardData = _trample_creature(runtime, side, 5, 20, ["Trample"])
+	var blocker: CardData = _trample_creature(runtime, not side, 0, 2)
+	var other: CardData = _runtime_creature(runtime, "Synthetic redirect target", GameZone.camp_zone_for(1, not side), not side, 10)
+	var modifications: Dictionary = {}
+	if mode == "substitute":
+		modifications["svar_data"] = {"effect_type": "AddGold", "parameters": {"Amount": 1}}
+	elif mode == "failed":
+		await runtime.execute_move_card(other, GameZone.e.HAND_PLAYER)
+		modifications["svar_data"] = {"effect_type": "RedirectDamage", "parameters": {"Targets": [other]}}
+	var replacement := _TrampleDamageReplacement.new(attacker, {"EventType": EffectType.Type.DEAL_DAMAGE}, modifications)
+	replacement.target = blocker
+	replacement.mode = mode
+	if mode == "redirect":
+		var redirect_result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.REDIRECT_DAMAGE,
+				{"Targets": [blocker], "Duration": "EndOfTurn"}, other, runtime)
+		if not assert_test_true(redirect_result.success, "Synthetic redirect effect must be installed"):
+			return false
+	else:
+		runtime.replacements.register_replacement_effect(replacement)
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	var expected: int = 3
+	if mode in ["prevent", "substitute", "failed", "zero", "reduce", "redirect", "location_prevent"]:
+		expected = 0
+	elif mode in ["increase", "location_reduce"]:
+		expected = 1 if mode == "location_reduce" else 2
+	elif mode == "location_increase":
+		expected = 4
+	var label: String = "side=%s mode=%s" % [side, mode]
+	if not assert_test_equal(_trample_location_life(runtime, side), 10 - expected,
+			"Replacement must govern actual overflow: " + label):
+		return false
+	if not assert_test_equal(runtime.data.fight_result(0), (1 if side else -1) if expected > 0 else 0,
+			"Combat outcome must count only applied location damage: " + label):
+		return false
+	if mode == "redirect":
+		return assert_test_equal([blocker.damage, other.damage], [0, 5],
+				"Redirected damage hits the new target but does not trample: " + label)
+	if mode == "substitute":
+		var port: _RuntimePresentation = runtime.presentation
+		var substitutions: int = 0
+		for record: Dictionary in port.records:
+			if record.get("event_type") == EffectType.Type.ADD_GOLD and record.get("source") == attacker and record.get("success", false):
+				substitutions += 1
+		if not assert_test_equal(substitutions, 1, "The substitute effect must actually resolve: " + label):
+			return false
+	if mode in ["prevent", "substitute", "failed", "zero"]:
+		return assert_test_equal(blocker.damage, 0, "Original hit must not damage the blocker: " + label)
+	return true
+
+func test_trample_failed_hit_does_not_spill() -> bool:
+	for side: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_trample_failed_hit(runtime, side)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_trample_failed_hit(runtime: MatchRuntime, side: bool) -> bool:
+	var attacker: CardData = _trample_creature(runtime, side, 5, 20, ["Trample"])
+	var blocker: CardData = _trample_creature(runtime, not side, 0, 2)
+	var invalid_target: CardData = _runtime_creature(runtime, "Synthetic off-board target", GameZone.e.HAND_PLAYER, not side, 10)
+	var replacement := _TrampleDamageReplacement.new(attacker, {"EventType": EffectType.Type.DEAL_DAMAGE},
+		{"svar_data": {"effect_type": "RedirectDamage", "parameters": {"Targets": [invalid_target]}}})
+	replacement.target = blocker
+	replacement.mode = "failed"
+	runtime.replacements.register_replacement_effect(replacement)
+	var hit := Effect.GameEventScript.new(EffectType.Type.DEAL_DAMAGE,
+		{"Targets": [blocker], "NumDamage": 5, "Cause": "Combat"}, attacker)
+	await runtime.event_resolver.resolve(hit, runtime)
+	if not assert_test_equal(hit.result.status, OperationResult.Status.FAILED, "Off-board redirect replacement must actually fail"):
+		return false
+	await runtime.combat._resolver._resolve_trample(hit, blocker, side, 0)
+	return assert_test_equal([blocker.damage, _trample_location_life(runtime, side)], [0, 10],
+			"A failed original hit cannot spill damage")
+
+func test_trample_strike_and_damage_triggers() -> bool:
+	for side: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_trample_triggers(runtime, side)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_trample_triggers(runtime: MatchRuntime, side: bool) -> bool:
+	var attacker_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Synthetic strike trigger\nTypes:Creature\nPower:5\nToughness:20\nK:Trample\n" +
+		"T:Mode$ Strikes | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ 1")
+	var blocker_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Synthetic damage trigger\nTypes:Creature\nPower:0\nToughness:2\n" +
+		"T:Mode$ DamageTaken | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ 1")
+	var attacker: CardData = runtime.createCardData(attacker_template, GameZone.combat_zone_for(0, side), side)
+	var blocker: CardData = runtime.createCardData(blocker_template, GameZone.combat_zone_for(0, not side), not side)
+	var hits: Array = []
+	runtime.damage_dealt.connect(func(card: CardData, context: Dictionary) -> void:
+		hits.append([card, context.get("source"), context.get("actual_amount")]))
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	var port: _RuntimePresentation = runtime.presentation
+	var trigger_sources: Array[CardData] = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.ADD_GOLD:
+			trigger_sources.append(record.get("source"))
+	if not assert_test_equal([trigger_sources.count(attacker), trigger_sources.count(blocker)], [1, 1],
+			"One strike and one creature hit must each resolve their synthetic trigger once"):
+		return false
+	if not assert_test_equal(hits, [[blocker, attacker, 5]], "Overflow must not emit a second creature damage trigger"):
+		return false
+	return assert_test_equal(_trample_location_life(runtime, side), 7, "Triggered abilities must not suppress overflow")
+
+func test_trample_defender_counterstrike_both_directions() -> bool:
+	for side: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_trample_defender(runtime, side)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_trample_defender(runtime: MatchRuntime, side: bool) -> bool:
+	var attacker: CardData = _trample_creature(runtime, side, 5, 3, ["Trample"])
+	var defender: CardData = _trample_creature(runtime, not side, 6, 2, ["Trample"])
+	var replacement := DefenderReplacementEffect.new(defender, {"EventType": EffectType.Type.CREATURE_ATTACK}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	var strikes: Array[CardData] = []
+	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	# Exercise the unblocked-attack path directly: both cards are in their combat rows,
+	# but the defender intercepts from a different column.
+	await runtime.combat._resolver._resolve_strike(attacker, [], side, 0)
+	if not assert_test_equal([attacker.damage, defender.damage], [6, 5], "Defender and attacker exchange full hits"):
+		return false
+	if not assert_test_equal([_trample_location_life(runtime, side), _trample_location_life(runtime, not side)], [7, 7],
+			"Both the attack and Defender counterstrike trample to the opposing side"):
+		return false
+	return assert_test_equal(strikes, [attacker, defender], "Each combatant emits exactly one STRIKE during interception")
+
+func test_trample_capture_and_fight_result() -> bool:
+	for side: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_trample_capture(runtime, side)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_trample_capture(runtime: MatchRuntime, side: bool) -> bool:
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	if side:
+		location.opponent_life.value = 2
+	else:
+		location.player_life.value = 2
+	var revision: int = location.reset_revision
+	var attacker: CardData = _trample_creature(runtime, side, 5, 20, ["Trample"])
+	_trample_creature(runtime, not side, 0, 2)
+	var strikes: Array[CardData] = []
+	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	if not assert_test_equal(runtime.data.fight_result(0), 1 if side else -1, "Lethal overflow counts for the fight before capture cleanup"):
+		return false
+	if not assert_test_equal(location.reset_revision, revision + 1, "Lethal overflow captures exactly once after combat"):
+		return false
+	if not assert_test_equal([location.player_life.value, location.opponent_life.value], [10, 10], "Capture resets both location life totals"):
+		return false
+	return assert_test_equal(strikes.count(attacker), 1, "Capture must not duplicate the attacker's STRIKE")
+
 func _wrath_of_above_template() -> CardData:
-	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-		"res://Cards/OpponentCards/Necromancer/Wrath of Above.txt"))
+	return get_test_card_template("Wrath of Above")
 
 func _necromancers_hand_template() -> CardData:
-	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-		"res://Cards/OpponentCards/Necromancer/Necromancer's Hand.txt"))
+	return get_test_card_template("Necromancer's Hand")
 
 func _graveyard_template() -> CardData:
-	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-		"res://Cards/OpponentCards/Necromancer/Graveyard.txt"))
+	return get_test_card_template("Graveyard")
 
 func _ritualist_template() -> CardData:
-	return CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-		"res://Cards/OpponentCards/Necromancer/Grave powered Ritualist.txt"))
+	return get_test_card_template("Grave powered Ritualist")
+
+func _grave_count_stats_fixture() -> CardData:
+	return CardLoaderAL.parse_card_data(
+		"Name:Grave powered Ritualist\nManaCost:5\nPower:0\nToughness:0\nTypes:Creature Human Ritualist\n" +
+		"S:AB$ SetBaseStats | Zone$ Graveyard.Controller | CountValid$ Creature")
 
 func _graveyards_in_play(runtime: MatchRuntime) -> Array[CardData]:
 	var result: Array[CardData] = []
@@ -444,6 +1367,243 @@ func _cast_necromancers_hand(runtime: MatchRuntime) -> CardData:
 			if lingering.cardName == "Necromancer's Hand":
 				return lingering
 	return null
+
+func _for_those_who_come_after_template() -> CardData:
+	return get_test_card_template("For those who come after")
+
+func _cast_for_those_who_come_after(runtime: MatchRuntime, destination: GameZone.e,
+		spell_owner_is_player: bool = true) -> CardData:
+	var spell: CardData = runtime.createCardData(
+		_for_those_who_come_after_template(), GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(spell, "A fresh test-owned spell must enter the player's hand"):
+		return null
+	spell.playerOwned = spell_owner_is_player
+	# Casting authority follows control, not ownership. Keep the player as
+	# caster while the card itself belongs to the opponent.
+	spell.playerControlled = true
+	var cast: bool = await runtime.tryPlayCard(spell, destination)
+	if not assert_test_true(cast, "For those who come after must cast at the chosen location"):
+		return null
+	return spell
+
+func _kill_for_those_who_come_after(runtime: MatchRuntime, victim: CardData) -> bool:
+	var graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if victim.playerOwned \
+		else GameZone.e.GRAVEYARD_OPPONENT
+	return await runtime.execute_move_card(victim, graveyard, victim.current_zone, -1, "Death")
+
+func _punglynd_children_at(runtime: MatchRuntime, location_index: int) -> Array[CardData]:
+	var children: Array[CardData] = []
+	for zone: GameZone.e in GameZone.zones_at_location(location_index):
+		for card: CardData in runtime.data.get_cards_in_zone(zone):
+			if card.cardName == "Punglynd Child":
+				children.append(card)
+	return children
+
+func _make_test_punglynd_child(runtime: MatchRuntime, location_index: int,
+		player_controlled: bool, is_token: bool, grown: bool = false) -> CardData:
+	var template: CardData = get_test_card_template("Punglynd Child")
+	var child: CardData = runtime.createCardData(template,
+		GameZone.camp_zone_for(location_index, player_controlled), player_controlled)
+	if child:
+		child.isToken = is_token
+		if grown:
+			child.addSubtype("Grown-up")
+	return child
+
+func test_for_those_who_come_after_death_triggers_stack_and_expire_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	runtime.data.player_gold.value = 10
+	var first: CardData = await _cast_for_those_who_come_after(
+		runtime, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var second: CardData = await _cast_for_those_who_come_after(
+		runtime, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(first != null and second != null,
+			"Both copies must cast successfully at the same location"):
+		runtime.shutdown()
+		return false
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	if not assert_test_equal(location.lingering_effects.size(), 2,
+			"Each cast installs its own visible, repeatable death effect"):
+		runtime.shutdown()
+		return false
+	var player_victim: CardData = _runtime_creature(runtime, "Player death",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var opponent_victim: CardData = _runtime_creature(runtime, "Opponent death",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
+	var other_location_victim: CardData = _runtime_creature(runtime, "Other location death",
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true, 1)
+	if not await _kill_for_those_who_come_after(runtime, player_victim):
+		runtime.shutdown()
+		return false
+	if not await _kill_for_those_who_come_after(runtime, opponent_victim):
+		runtime.shutdown()
+		return false
+	if not await _kill_for_those_who_come_after(runtime, other_location_victim):
+		runtime.shutdown()
+		return false
+	var children: Array[CardData] = _punglynd_children_at(runtime, 0)
+	if not assert_test_equal(children.size(), 4,
+			"Two spell copies must each create a Child after either side's death, but ignore another location"):
+		runtime.shutdown()
+		return false
+	for child: CardData in children:
+		if not assert_test_true(child.isToken and child.playerControlled and child.playerOwned,
+				"Death triggers create caster-controlled, caster-owned Punglynd Child tokens"):
+			runtime.shutdown()
+			return false
+	await runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_true(location.lingering_effects.is_empty(),
+			"The displayed repeated death effect must expire at end of turn"):
+		runtime.shutdown()
+		return false
+	var after_expiry: CardData = _runtime_creature(runtime, "Death after expiry",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	if not await _kill_for_those_who_come_after(runtime, after_expiry):
+		runtime.shutdown()
+		return false
+	var passed: bool = assert_test_equal(_punglynd_children_at(runtime, 0).size(), 4,
+		"Deaths after end-of-turn cleanup must not create additional tokens")
+	runtime.shutdown()
+	return passed
+
+func test_for_those_who_come_after_end_turn_grows_only_eligible_children_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	for index: int in [1, 2]:
+		_runtime_creature(runtime, "Pre-cast winning fighter",
+			GameZone.combat_zone_for(index, true), true, 2)
+		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	if not assert_test_equal(runtime.data.fights_won_this_turn(true), 2,
+			"Two combats are won before the spell is cast"):
+		runtime.shutdown()
+		return false
+	runtime.data.player_gold.value = 10
+	var spell: CardData = await _cast_for_those_who_come_after(
+		runtime, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_not_null(spell, "The spell must cast after the combat wins"):
+		runtime.shutdown()
+		return false
+	var eligible: Array[CardData] = []
+	for index: int in range(3):
+		eligible.append(_make_test_punglynd_child(runtime, 0, true, true))
+	var already_grown: CardData = _make_test_punglynd_child(runtime, 0, true, true, true)
+	var enemy_token: CardData = _make_test_punglynd_child(runtime, 0, false, true)
+	var elsewhere: CardData = _make_test_punglynd_child(runtime, 1, true, true)
+	var non_token: CardData = _make_test_punglynd_child(runtime, 0, true, false)
+	for candidate: CardData in [already_grown, enemy_token, elsewhere, non_token]:
+		if not assert_test_not_null(candidate, "Every excluded filter candidate must be created"):
+			runtime.shutdown()
+			return false
+	await runtime.turns.trigger_phase("EndOfTurn")
+	var grown_eligible: int = 0
+	for child: CardData in eligible:
+		if child.hasSubtype("Grown-up"):
+			grown_eligible += 1
+	if not assert_test_equal(grown_eligible, 2,
+			"Two wins earned before casting randomly grow exactly two of three eligible tokens"):
+		runtime.shutdown()
+		return false
+	if not assert_test_true(already_grown.hasSubtype("Grown-up")
+			and not enemy_token.hasSubtype("Grown-up")
+			and not elsewhere.hasSubtype("Grown-up")
+			and not non_token.hasSubtype("Grown-up"),
+			"The one-shot effect excludes grown, enemy-controlled, other-location, and non-token children"):
+		runtime.shutdown()
+		return false
+	var grown_on_source: int = 0
+	for child: CardData in _punglynd_children_at(runtime, 0):
+		if child.isToken and child.playerControlled and child.hasSubtype("Grown-up"):
+			grown_on_source += 1
+	var passed: bool = assert_test_equal(grown_on_source, 3,
+		"Only two previously eligible tokens plus the already-grown token are grown at the source location")
+	runtime.shutdown()
+	return passed
+
+func test_for_those_who_come_after_delayed_effects_survive_capture_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	_runtime_creature(runtime, "Earlier winning fighter", GameZone.e.COMBAT_PLAYER_3, true, 2)
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_3)
+	if not assert_test_equal(runtime.data.fights_won_this_turn(true), 1,
+			"A fight is won before casting and must remain counted"):
+		runtime.shutdown()
+		return false
+	runtime.data.player_gold.value = 10
+	var spell: CardData = await _cast_for_those_who_come_after(
+		runtime, GameZone.e.LOCATION_1_PLAYER_CAMP, false)
+	if not assert_test_not_null(spell, "The delayed effects must be created before capture"):
+		runtime.shutdown()
+		return false
+	if not assert_test_false(spell.playerOwned,
+			"The spell's card owner must differ from its player caster/controller"):
+		runtime.shutdown()
+		return false
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var repeated_effects: Array[CardData] = location.lingering_effects.duplicate()
+	if not assert_test_equal([repeated_effects.size(), runtime.orphaned_abilities.size()],
+			[1, 2], "The visible repeat effect and invisible one-shot effect must both be registered"):
+		runtime.shutdown()
+		return false
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_equal(location.lingering_effects, repeated_effects,
+			"Capture retains the default lingering display for For those who come after"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(runtime.orphaned_abilities.size(), 2,
+			"Capture must not unregister either delayed ability"):
+		runtime.shutdown()
+		return false
+	var graveyard_zone: GameZone.e = spell.current_zone
+	if not assert_test_true(graveyard_zone in [
+			GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT],
+			"The original spell must be in a graveyard before leaving it"):
+		runtime.shutdown()
+		return false
+	var exile_zone: GameZone.e = GameZone.e.EXILE_PLAYER \
+		if graveyard_zone == GameZone.e.GRAVEYARD_PLAYER else GameZone.e.EXILE_OPPONENT
+	if not await runtime.execute_move_card(spell, exile_zone, graveyard_zone, -1, "Move"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(spell.current_zone, exile_zone,
+			"The original card must leave its graveyard before the delayed end-of-turn effect"):
+		runtime.shutdown()
+		return false
+	var post_capture_victim: CardData = _runtime_creature(runtime, "Post-capture death",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
+	if not await _kill_for_those_who_come_after(runtime, post_capture_victim):
+		runtime.shutdown()
+		return false
+	var generated: Array[CardData] = _punglynd_children_at(runtime, 0)
+	var extra: CardData = _make_test_punglynd_child(runtime, 0, true, true)
+	if not assert_test_true(generated.size() == 1 and extra != null,
+			"The captured location's repeated effect still creates tokens, which remain there until end of turn"):
+		runtime.shutdown()
+		return false
+	if not assert_test_true(generated[0].playerControlled and generated[0].playerOwned,
+			"The repeated effect remains under its caster's control despite the spell's different owner"):
+		runtime.shutdown()
+		return false
+	await runtime.turns.trigger_phase("EndOfTurn")
+	var grown_count: int = 0
+	for child: CardData in [generated[0], extra]:
+		if child.hasSubtype("Grown-up"):
+			grown_count += 1
+	if not assert_test_equal(grown_count, 1,
+			"The surviving end-of-turn effect uses the player's pre-cast win at the captured location"):
+		runtime.shutdown()
+		return false
+	if not assert_test_true(location.lingering_effects.is_empty()
+			and runtime.orphaned_abilities.is_empty(),
+			"Both delayed effects expire after their end-of-turn work completes"):
+		runtime.shutdown()
+		return false
+	var later_victim: CardData = _runtime_creature(runtime, "Post-expiry death",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	if not await _kill_for_those_who_come_after(runtime, later_victim):
+		runtime.shutdown()
+		return false
+	var passed: bool = assert_test_equal(_punglynd_children_at(runtime, 0).size(), 2,
+		"The repeated trigger cannot create tokens after its captured effect expires")
+	runtime.shutdown()
+	return passed
 
 func _general_spell_template(card_name: String, cost: int) -> CardData:
 	var template := CardData.new()
@@ -764,7 +1924,7 @@ func test_location_budgets_accumulate_reset_by_capture_and_new_match() -> bool:
 	if not assert_test_equal(
 			[runtime.data.lieutenant_datas[0].gold.getValue(), runtime.data.lieutenant_datas[1].gold.getValue(),
 				runtime.data.lieutenant_datas[2].gold.getValue()],
-			[3, 3, 3], "First-turn budgets use base plus the initial accumulated danger"):
+			[2, 2, 2], "First-turn budgets use base plus the initial accumulated danger"):
 		runtime.shutdown()
 		return false
 	if not assert_test_equal(
@@ -786,7 +1946,7 @@ func test_location_budgets_accumulate_reset_by_capture_and_new_match() -> bool:
 	if not assert_test_equal(
 			[runtime.data.lieutenant_datas[0].gold.getValue(), runtime.data.lieutenant_datas[1].gold.getValue(),
 				runtime.data.lieutenant_datas[2].gold.getValue()],
-			[6, 6, 6], "Budgets are 3 plus each location's own base and accumulated danger"):
+			[5, 5, 5], "Budgets are 2 plus each location's own base and accumulated danger"):
 		runtime.shutdown()
 		return false
 
@@ -804,7 +1964,7 @@ func test_location_budgets_accumulate_reset_by_capture_and_new_match() -> bool:
 	if not assert_test_equal(
 			[runtime.data.lieutenant_datas[0].gold.getValue(), runtime.data.lieutenant_datas[1].gold.getValue(),
 				runtime.data.lieutenant_datas[2].gold.getValue()],
-			[6, 3, 7], "Post-capture budgets use the reset values and leave the third location independent"):
+			[5, 2, 6], "Post-capture budgets use the reset values and leave the third location independent"):
 		runtime.shutdown()
 		return false
 
@@ -820,7 +1980,7 @@ func test_location_budgets_accumulate_reset_by_capture_and_new_match() -> bool:
 	if not assert_test_equal(
 			[runtime.data.lieutenant_datas[0].gold.getValue(), runtime.data.lieutenant_datas[1].gold.getValue(),
 				runtime.data.lieutenant_datas[2].gold.getValue()],
-			[3, 3, 3], "A reset match starts all location budgets independently at base 3"):
+			[2, 2, 2], "A reset match starts all location budgets independently at base 2"):
 		runtime.shutdown()
 		return false
 	runtime.shutdown()
@@ -830,7 +1990,7 @@ func test_location_budgets_accumulate_reset_by_capture_and_new_match() -> bool:
 	var fresh_budgets: Array[int] = []
 	for lieutenant: LieutenantData in fresh_runtime.data.lieutenant_datas:
 		fresh_budgets.append(lieutenant.gold.getValue())
-	if not assert_test_equal(fresh_budgets, [3, 3, 3], "A new match cannot inherit another runtime's danger or budget history"):
+	if not assert_test_equal(fresh_budgets, [2, 2, 2], "A new match cannot inherit another runtime's danger or budget history"):
 		fresh_runtime.shutdown()
 		return false
 	fresh_runtime.shutdown()
@@ -1005,28 +2165,55 @@ func test_general_payment_precedes_effect_resolution() -> bool:
 	runtime.shutdown()
 	return true
 
+func _load_synthetic_encounter() -> EncounterDeckList:
+	var definition: Dictionary = {
+		"name": "Fixture encounter",
+		"lieutenants": {
+			"aggro": [{"card": "Opp3", "count": 1}],
+			"control": [{"card": "Opp2", "count": 2}, {"card": "Grave powered Ritualist", "count": 1}],
+			"combo": [{"card": "Grave powered Ritualist", "count": 1}, {"card": "Opp1", "count": 1}],
+		},
+		"general": {"name": "Fixture General", "cards": [
+			{"card": "Graveyard", "count": 1},
+			{"card": "Wrath of Above", "count": 1},
+			{"card": "Necromancer's Hand", "count": 1},
+		]},
+	}
+	var path: String = _write_unique_test_json("encounter", definition)
+	if path.is_empty():
+		return null
+	var encounter: EncounterDeckList = EncounterDeckList.load_from_file(path)
+	_remove_test_json(path)
+	return encounter
+
+func _card_names(cards: Array[CardData]) -> Array[String]:
+	var names: Array[String] = []
+	for card: CardData in cards:
+		names.append(card.cardName)
+	return names
+
 func test_graveyard_real_card_parsing_and_encounter_registration() -> bool:
 	var template: CardData = _graveyard_template()
-	if not assert_test_not_null(template, "The real Graveyard card must parse"):
+	if not assert_test_not_null(template, "The Graveyard fixture must parse"):
 		return false
 	if not assert_test_equal([template.cardName, template.goldCost, template.hasType(CardData.CardType.RELIC),
 			template.has_keyword("Free"), template.location_choice, template.castingConditions],
 			["Graveyard", 0, true, true, "Random", ["InPlayCount<=0:Name<Graveyard>"]],
-			"The real card must parse its Relic, Free, random-location, and unique-in-play rules"):
+			"The fixture must parse its Relic, Free, random-location, and unique-in-play rules"):
 		return false
 
-	var encounter: EncounterDeckList = EncounterDeckList.load_from_file(
-		"res://DeckData/Opponents/Necromancer.json")
-	if not assert_test_not_null(encounter, "The Necromancer encounter must load"):
+	var encounter: EncounterDeckList = _load_synthetic_encounter()
+	if not assert_test_not_null(encounter, "The synthetic encounter must load"):
 		return false
 	var graveyard_count: int = 0
 	for general_card: CardData in encounter.general_deck.deck_cards:
 		if general_card.cardName == "Graveyard":
 			graveyard_count += 1
-	if not assert_test_equal(graveyard_count, 1, "The real General deck must contain one Graveyard template"):
+	if not assert_test_equal(graveyard_count, 1, "The fixture General deck must contain one Graveyard template"):
 		return false
-	return assert_test_equal(encounter.general_deck.deck_cards.size(), 3,
-		"Loading Graveyard must preserve the Necromancer's other General cards")
+	return assert_test_equal(_card_names(encounter.general_deck.deck_cards),
+		["Graveyard", "Wrath of Above", "Necromancer's Hand"],
+		"Loading must preserve the fixture General cards and their order")
 
 func test_location_background_metadata_parses_and_duplicates() -> bool:
 	var template: CardData = _graveyard_template()
@@ -1059,24 +2246,30 @@ func test_location_background_metadata_parses_and_duplicates() -> bool:
 
 func test_grave_powered_ritualist_real_card_and_deck_membership() -> bool:
 	var template: CardData = _ritualist_template()
-	if not assert_test_not_null(template, "The real Grave powered Ritualist file must parse"):
+	if not assert_test_not_null(template, "The Grave powered Ritualist fixture must parse"):
 		return false
-	var ability: StaticAbility = template.static_abilities[0] if not template.static_abilities.is_empty() else null
-	if not assert_test_true(template.cardName == "Grave powered Ritualist"
-			and template.goldCost == 5
-			and template.hasType(CardData.CardType.CREATURE)
-			and [template._power, template._toughness] == [0, 0],
-			"The real Ritualist must retain its printed 5-cost 0/0 creature stats"):
+	if not assert_test_equal([template.cardName, template.hasType(CardData.CardType.CREATURE),
+			template.goldCost, template.x_cost_count, template.min_x, template.max_x,
+			template.power_is_x, template.power_x_coefficient,
+			template.toughness_is_x, template.toughness_x_coefficient,
+			template.get_cost_text(), template.get_printed_stat_text("power"),
+			template.get_printed_stat_text("toughness")],
+			["Grave powered Ritualist", true, 0, 1, 1, 3, true, 2, true, 2, "X", "2X", "2X"],
+			"The Ritualist fixture must parse its capped X cost and 2X stats"):
 		return false
-	if not assert_test_true(template.static_abilities.size() == 1 and ability != null
-			and ability.effect_type == EffectType.Type.SET_BASE_STATS
-			and ability.effect_parameters.get("Zone", "") == "Graveyard.Controller"
-			and ability.effect_parameters.get("CountValid", "") == "Creature",
-			"The real card text must parse its controller-graveyard creature-count base stats"):
+	var copy: CardData = CardLoaderAL.duplicateCardScript(template)
+	var unconfigured: CardData = _recycle_x_fixture()
+	if not assert_test_equal([copy.min_x, unconfigured.min_x,
+			CardLoaderAL.duplicateCardScript(unconfigured).min_x], [1, 0, 0],
+			"Copies retain MinX while cards without MinX default to zero"):
 		return false
-	var encounter: EncounterDeckList = EncounterDeckList.load_from_file(
-		"res://DeckData/Opponents/Necromancer.json")
-	if not assert_test_not_null(encounter, "The Necromancer encounter must load with the Ritualist"):
+	if not assert_test_true(template.static_abilities.is_empty() and template.additionalCosts.size() == 1
+			and template.additionalCosts[0].get("cost_type") == "Recycle"
+			and template.additionalCosts[0].get("x_multiplier") == 5,
+			"The fixture must have Recycle 5X, not a grave-count static ability"):
+		return false
+	var encounter: EncounterDeckList = _load_synthetic_encounter()
+	if not assert_test_not_null(encounter, "The synthetic encounter must load with the Ritualist"):
 		return false
 	var control_count: int = 0
 	var combo_count: int = 0
@@ -1086,8 +2279,16 @@ func test_grave_powered_ritualist_real_card_and_deck_membership() -> bool:
 	for card: CardData in encounter.combo_deck.deck_cards:
 		if card.cardName == "Grave powered Ritualist":
 			combo_count += 1
-	return assert_test_equal([control_count, combo_count], [1, 1],
-		"The real opponent deck must include one Ritualist in both control and combo")
+	if not assert_test_equal([control_count, combo_count], [1, 1],
+			"The fixture must include one Ritualist in both control and combo"):
+		return false
+	if not assert_test_true(encounter.control_deck.deck_cards.size() == 3
+			and encounter.control_deck.deck_cards[0] != encounter.control_deck.deck_cards[1],
+			"Expanded fixture counts must create independent card copies"):
+		return false
+	return assert_test_equal([_card_names(encounter.control_deck.deck_cards), _card_names(encounter.combo_deck.deck_cards)],
+		[["Opp2", "Opp2", "Grave powered Ritualist"], ["Grave powered Ritualist", "Opp1"]],
+		"Encounter loading must expand counts in order independently for both decks")
 
 func test_ritualist_dynamic_stats_follow_graveyard_and_zone_changes() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -1108,10 +2309,10 @@ func test_ritualist_dynamic_stats_follow_graveyard_and_zone_changes() -> bool:
 		if zone == GameZone.e.LOCATION_1_PLAYER_CAMP and card.cardName == "Grave powered Ritualist" and added:
 			direct_entry_stats.assign([card.power, card.toughness])
 	runtime.data.zone_card_changed.connect(direct_entry_listener)
-	var ritualist: CardData = runtime.createCardData(_ritualist_template(),
+	var ritualist: CardData = runtime.createCardData(_grave_count_stats_fixture(),
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	runtime.data.zone_card_changed.disconnect(direct_entry_listener)
-	if not assert_test_not_null(ritualist, "The real Ritualist must be directly creatable on the battlefield"):
+	if not assert_test_not_null(ritualist, "The SetBaseStats fixture must be directly creatable on the battlefield"):
 		runtime.shutdown()
 		return false
 	if not assert_test_equal([ritualist._power, ritualist._toughness, ritualist.power, ritualist.toughness],
@@ -1195,7 +2396,7 @@ func test_ritualist_stat_loss_requests_state_based_actions() -> bool:
 	var removed_creature: CardData = _runtime_creature(runtime, "Ritualist removed creature",
 		GameZone.e.GRAVEYARD_PLAYER, true, 2)
 	_runtime_creature(runtime, "Ritualist remaining creature", GameZone.e.GRAVEYARD_PLAYER, true, 2)
-	var ritualist: CardData = runtime.createCardData(_ritualist_template(),
+	var ritualist: CardData = runtime.createCardData(_grave_count_stats_fixture(),
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	ritualist.receiveDamage(1)
 	var moved: bool = await runtime.execute_move_card(removed_creature,
@@ -1222,9 +2423,9 @@ func test_ritualist_counts_tracked_exiles_for_local_and_general() -> bool:
 			"The Graveyard must leave its tracked creature physically in exile"):
 		runtime.shutdown()
 		return false
-	var local_ritualist: CardData = runtime.createCardData(_ritualist_template(),
+	var local_ritualist: CardData = runtime.createCardData(_grave_count_stats_fixture(),
 		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
-	var remote_ritualist: CardData = runtime.createCardData(_ritualist_template(),
+	var remote_ritualist: CardData = runtime.createCardData(_grave_count_stats_fixture(),
 		GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
 	if not assert_test_equal([
 			local_ritualist.power, local_ritualist.toughness,
@@ -1234,13 +2435,13 @@ func test_ritualist_counts_tracked_exiles_for_local_and_general() -> bool:
 		runtime.shutdown()
 		return false
 
-	var general_ritualist: CardData = runtime.createCardData(_ritualist_template(),
+	var general_ritualist: CardData = runtime.createCardData(_grave_count_stats_fixture(),
 		GameZone.e.HAND_COMMANDER, false)
 	_set_lieutenant_budgets(runtime, [2, 2, 1])
 	var general_cast: bool = await runtime.casting.play_general(general_ritualist,
 		GameZone.e.LOCATION_3_OPPONENT_CAMP)
 	if not assert_test_true(general_cast and general_ritualist.played_by_general,
-			"The real Ritualist must enter through an actual General cast to verify General query scope"):
+			"The SetBaseStats fixture must enter through an actual General cast to verify General query scope"):
 		runtime.shutdown()
 		return false
 	if not assert_test_equal([general_ritualist.power, general_ritualist.toughness], [1, 1],
@@ -1943,16 +3144,14 @@ func _tracked_exile_count(runtime: MatchRuntime, source: CardData) -> int:
 	return int(runtime.data.resolve_display_value(source, {"Query": "TrackedExileCount"}))
 
 func test_real_artifact_cards_tick_durability() -> bool:
-	var bone_template: CardData = CardLoaderAL.parse_card_data(
-		FileAccess.get_file_as_string("res://Cards/Tokens/Bone.txt"))
-	var doom_template: CardData = CardLoaderAL.parse_card_data(
-		FileAccess.get_file_as_string("res://Cards/OpponentCards/Necromancer/Inevitable Doom.txt"))
-	if not assert_test_not_null(bone_template, "The real Bone card must parse"):
+	var bone_template: CardData = get_test_card_template("Bone")
+	var doom_template: CardData = get_test_card_template("Inevitable Doom")
+	if not assert_test_not_null(bone_template, "The Bone fixture must parse"):
 		return false
-	if not assert_test_not_null(doom_template, "The real Inevitable Doom card must parse"):
+	if not assert_test_not_null(doom_template, "The Inevitable Doom fixture must parse"):
 		return false
 	if not assert_test_true(bone_template.hasSubtype("Artifact") and doom_template.hasSubtype("Artifact"),
-			"Both real cards must carry the Artifact subtype that enables durability loss"):
+			"Both fixtures must carry the Artifact subtype that enables durability loss"):
 		return false
 
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -1961,7 +3160,7 @@ func test_real_artifact_cards_tick_durability() -> bool:
 	var doom: CardData = runtime.createCardData(
 		doom_template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	if not assert_test_equal([bone.durability, doom.durability], [3, 3],
-			"New real Artifact cards must begin with three durability"):
+			"New Artifact fixtures must begin with three durability"):
 		runtime.shutdown()
 		return false
 	await runtime.turns.trigger_phase("BeginningOfTurn")
@@ -1973,14 +3172,14 @@ func test_real_artifact_cards_tick_durability() -> bool:
 	return true
 
 func test_wrath_of_above_rejects_nonqualifying_locations_and_shortage() -> bool:
-	var encounter: EncounterDeckList = EncounterDeckList.load_from_file("res://DeckData/Opponents/Necromancer.json")
+	var encounter: EncounterDeckList = _load_synthetic_encounter()
 	var general_names: Array[String] = []
 	if encounter and encounter.general_deck:
 		for card: CardData in encounter.general_deck.deck_cards:
 			general_names.append(card.cardName)
 	if not assert_test_true(encounter != null
 			and "Wrath of Above" in general_names and "Necromancer's Hand" in general_names,
-			"The Necromancer encounter must load Wrath and Necromancer's Hand"):
+			"The synthetic encounter must load Wrath and Necromancer's Hand"):
 		return false
 	var cases: Array[Dictionary] = [
 		{"danger": 4, "creatures": 4, "budgets": [3, 3, 3], "label": "danger below five"},
@@ -2071,7 +3270,7 @@ class _GeneralTimingPresentation extends _RuntimePresentation:
 	var observed_runtime: MatchRuntime
 	var lieutenant_card: CardData
 
-	func prepare_cast(_session: InteractionCoordinator.Session, card: CardData, _origin: GameZone.e) -> bool:
+	func observe_cast(card: CardData) -> void:
 		casts.append({
 			"name": card.cardName,
 			"location": card.casting_location,
@@ -2080,11 +3279,16 @@ class _GeneralTimingPresentation extends _RuntimePresentation:
 			"strengths": [observed_runtime.data.get_location_strength(0, false),
 				observed_runtime.data.get_location_strength(1, false)],
 		})
-		return true
+
+class _GeneralTimingRuntime extends MatchRuntime:
+	func _executeCardPlay(card: CardData, targets: Array[CardData], destination: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
+		var observer: _GeneralTimingPresentation = presentation as _GeneralTimingPresentation
+		observer.observe_cast(card)
+		return await super._executeCardPlay(card, targets, destination, context)
 
 func test_general_timing_windows_and_strongest_after_lieutenant() -> bool:
 	var port := _GeneralTimingPresentation.new()
-	var runtime := MatchRuntime.new(port)
+	var runtime := _GeneralTimingRuntime.new(port)
 	port.observed_runtime = runtime
 	var before: CardData = _general_spell_template("Before window", 0)
 	before.location_choice = "Strongest"
@@ -2181,7 +3385,7 @@ func test_general_timing_default_window_and_copy() -> bool:
 			"Parsing and copying must preserve default-before and explicit-after timing"):
 		return false
 	var port := _GeneralTimingPresentation.new()
-	var runtime := MatchRuntime.new(port)
+	var runtime := _GeneralTimingRuntime.new(port)
 	port.observed_runtime = runtime
 	var later_eligible: CardData = _general_spell_template("Before becomes eligible", 0)
 	later_eligible.add_keyword("Free")
@@ -2374,12 +3578,6 @@ func test_necromancers_hand_steals_only_when_opponent_wins_combat() -> bool:
 			runtime.outcomes.location_capturing.connect(capture_observer)
 			await runtime.combat.resolve_zone(GameZone.combat_zone_for(location_index, true))
 			runtime.outcomes.location_capturing.disconnect(capture_observer)
-			if not assert_test_equal(
-					[runtime.combat._player_location_damage, runtime.combat._opponent_location_damage],
-					[int(scenario.player_damage), int(scenario.opponent_damage)],
-					"The combat result must use actual damage dealt to each location side"):
-				runtime.shutdown()
-				return false
 			var stolen: int = 0
 			for card: CardData in graveyard_cards:
 				if card.current_zone == GameZone.e.GRAVEYARD_OPPONENT:
@@ -2389,7 +3587,7 @@ func test_necromancers_hand_steals_only_when_opponent_wins_combat() -> bool:
 				runtime.shutdown()
 				return false
 			if scenario.get("capture", false) and not assert_test_equal(capture_observations, [true],
-					"The victory effect must move its cards before same-combat capture cleanup/rewards"):
+					"The victory effect must move its cards before post-combat capture cleanup/rewards"):
 				runtime.shutdown()
 				return false
 			if not assert_test_true(location.lingering_effects.is_empty(),
@@ -2451,7 +3649,64 @@ func test_necromancers_hand_move_replacement_is_respected() -> bool:
 		return assert_test_true(runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).is_empty(),
 				"Replacement must prevent the redirected card from entering the Necromancer's graveyard")
 
-func test_necromancers_hand_clears_on_capture_and_match_reset() -> bool:
+func test_necromancers_hand_multi_move_replacement_and_triggers() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var lingering: CardData = await _cast_necromancers_hand(runtime)
+	if not assert_test_not_null(lingering, "The real General phase must play Hand"):
+		runtime.shutdown()
+		return false
+	var index: int = lingering.last_battlefield_location
+	var watcher: CardData = _runtime_creature(runtime, "Transfer watcher",
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var trigger := TriggeredAbility.new(watcher,
+		TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, EffectType.Type.ADD_GOLD)
+	trigger.trigger_conditions = {TriggeredAbility.TriggerCondition.ORIGIN: "Graveyard",
+		TriggeredAbility.TriggerCondition.DESTINATION: "Graveyard"}
+	trigger.effect_parameters = {"Amount": 1}
+	trigger.exhausts_on_use = false
+	watcher.triggered_abilities.append(trigger)
+	trigger.register_to_game(runtime)
+	var cards: Array[CardData] = []
+	for card_index: int in range(3):
+		cards.append(_runtime_creature(runtime, "Hand transfer %d" % card_index,
+			GameZone.e.GRAVEYARD_PLAYER, true, 1))
+	var replacement := _RedirectMoveReplacementEffect.new(cards[0], {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	var changes: Array[Array] = []
+	runtime.card_changed_zones.connect(func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card in cards:
+			changes.append([card, origin, destination]))
+	_runtime_creature(runtime, "Hand attacker", GameZone.combat_zone_for(index, false), false, 2)
+	var gold: int = runtime.data.player_gold.value
+	await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	runtime.replacements.unregister_replacement_effect(replacement)
+	var passed: bool = assert_test_true(cards[0].current_zone == GameZone.e.HAND_PLAYER
+			and cards[1].current_zone == GameZone.e.GRAVEYARD_OPPONENT
+			and cards[2].current_zone == GameZone.e.GRAVEYARD_OPPONENT
+			and changes.size() == 3,
+			"The redirected card and both unaffected cards must each move exactly once")
+	for card: CardData in cards:
+		var destination: GameZone.e = GameZone.e.HAND_PLAYER if card == cards[0] else GameZone.e.GRAVEYARD_OPPONENT
+		passed = assert_test_equal(changes.count([card, GameZone.e.GRAVEYARD_PLAYER, destination]), 1,
+			"Every randomly selected card must publish its actual individual zone transition") and passed
+	var move_records: Array[Dictionary] = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.MOVE_CARD and record.get("data", {}).get("target") in cards:
+			move_records.append(record)
+	passed = assert_test_equal(move_records.size(), 3, "All three individual MOVE_CARD outcomes must be retained") and passed
+	for card: CardData in cards:
+		var destination: GameZone.e = GameZone.e.HAND_PLAYER if card == cards[0] else GameZone.e.GRAVEYARD_OPPONENT
+		var matching: Array = move_records.filter(func(record: Dictionary) -> bool:
+			return record.get("success", false) and record.get("data", {}).get("target") == card \
+				and record.get("data", {}).get("destination_zone") == destination)
+		passed = assert_test_equal(matching.size(), 1, "Each MOVE_CARD outcome must retain its actual destination") and passed
+	passed = assert_test_equal(runtime.data.player_gold.value, gold + 2,
+		"Only the two graveyard-to-graveyard moves trigger the matching ability") and passed
+	runtime.shutdown()
+	return passed
+
+func test_necromancers_hand_is_retained_through_capture_and_match_reset() -> bool:
 		var runtime := MatchRuntime.new(_RuntimePresentation.new())
 		var first: CardData = await _cast_necromancers_hand(runtime)
 		if not assert_test_not_null(first, "The General phase must play the Lingering card before capture"):
@@ -2465,13 +3720,13 @@ func test_necromancers_hand_clears_on_capture_and_match_reset() -> bool:
 			runtime.shutdown()
 			return false
 		await runtime.outcomes.capture(first_index, true)
-		if not assert_test_true(runtime.data.get_combat_location(first_index).lingering_effects.is_empty(),
-				"Noncombat capture cleanup removes a Lingering effect at that location"):
+		if not assert_test_equal(runtime.data.get_combat_location(first_index).lingering_effects, [first],
+				"Capture retains Necromancer's Hand while its ordinary end-of-turn expiry is pending"):
 			runtime.shutdown()
 			return false
 		runtime.data.reset_game()
 		if not assert_test_true(runtime.data.get_combat_location(first_index).lingering_effects.is_empty(),
-				"Resetting the match after capture leaves no old Lingering effects"):
+				"Resetting the match removes a retained Lingering effect"):
 			runtime.shutdown()
 			return false
 		var second: CardData = await _cast_necromancers_hand(runtime)
@@ -2684,13 +3939,18 @@ func _check_wrath_queued_capture(runtime: MatchRuntime) -> bool:
 	runtime.replacements.unregister_replacement_effect(prevention)
 	if not assert_test_equal(queued_at_signal, [true], "Capture must be caused after Wrath is actually queued"):
 		return false
-	if not assert_test_equal(runtime.data.player_points.value, 1, "The end-of-turn damage must complete capture"):
+	if not assert_test_equal([runtime.data.player_points.value, runtime.data.get_combat_location(0).opponent_life.value],
+			[0, 0], "Damage during ordinary end-turn abilities must not reopen the preceding capture window"):
+		return false
+	if not assert_test_equal(survivor.current_zone, GameZone.e.GRAVEYARD_PLAYER,
+			"Wrath must resolve because its location was not captured before the end-turn phase"):
 		return false
 	if not assert_test_true(wrath not in runtime.data.get_combat_location(0).lingering_effects
-			and not runtime.trigger_queue.has_resolvables(), "Capture removes Wrath and its stale queued entry settles"):
+			and not runtime.trigger_queue.has_resolvables(), "Resolved Wrath must expire and leave no queued entry"):
 		return false
-	return assert_test_equal(survivor.current_zone, GameZone.e.LOCATION_1_PLAYER_CAMP,
-		"A creature protected only from capture sacrifice must survive the cancelled queued destruction")
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	return assert_test_equal(runtime.data.player_points.value, 1,
+		"The still-lethal location must be captured after the next combat")
 
 func test_wrath_of_above_survives_combat_while_hand_expires() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -2906,8 +4166,8 @@ func _check_combat_capture_deferral(runtime: MatchRuntime, port: _CaptureDeferra
 	if not assert_test_equal(a_cleanup_snapshots, [[true, true, false, [0], 10, 1]],
 			"B's capture and all three Hand steals must precede A's first cleanup move"):
 		return false
-	if not assert_test_equal([captures, a.isCombatResolved.value, runtime.combat._opponent_location_damage],
-			[[0, 1], true, 3], "Both captures must finish automatically after an actual opponent combat win"):
+	if not assert_test_equal([captures, a.isCombatResolved.value, runtime.data.fight_result(1)],
+			[[0, 1], true, -1], "Both captures must finish automatically after an actual opponent combat win"):
 		return false
 	await runtime.turns.trigger_phase("EndOfTurn")
 	return assert_test_equal(survivor[0].current_zone, GameZone.e.LOCATION_1_PLAYER_CAMP,
@@ -2960,7 +4220,7 @@ func _check_pre_strike_capture_cancels_hand(runtime: MatchRuntime, port: _Captur
 		capture_snapshots.append([
 			location.isCombatStarted, location.isCombatResolved.value,
 			location.lingering_effects.is_empty(), fighter.current_zone,
-			runtime.combat._opponent_location_damage,
+			runtime.data.fight_result(0),
 		])
 	port.on_begin_combat = func() -> void:
 		resume_snapshots.append([
@@ -2976,18 +4236,23 @@ func _check_pre_strike_capture_cancels_hand(runtime: MatchRuntime, port: _Captur
 	ability.effect_parameters.erase("Targets")
 	if not assert_test_true(ability.exhausted, "The real pre-strike triggered ability must resolve"):
 		return false
-	if not assert_test_equal(resume_snapshots, [[[0], true, false, 1, 10, GameZone.e.GRAVEYARD_OPPONENT]],
-			"Pre-strike capture must remove Hand, finish cleanup/rewards and reset life before combat resumes"):
+	# Threshold damage leaves Hand and the attacker active until combat completes.
+	if not assert_test_equal(resume_snapshots, [[[], false, false, 0, 0, GameZone.e.COMBAT_OPPONENT_1]],
+			"Pre-strike lethal damage must not capture or cancel Hand before combat resumes"):
 		return false
-	if not assert_test_equal(capture_snapshots, [[true, false, true, GameZone.e.GRAVEYARD_OPPONENT, 0]],
-			"Capture cleanup must run during active combat before any opponent strike damage"):
+	if not assert_test_equal(capture_snapshots, [[false, true, true, GameZone.e.GRAVEYARD_OPPONENT, -1]],
+			"Threshold capture must occur after combat completion and sacrifice cleanup"):
 		return false
 	if not assert_test_true(stealable.all(func(card: CardData) -> bool:
-			return card.current_zone == GameZone.e.GRAVEYARD_PLAYER),
-			"A Hand removed by pre-strike capture must never steal from the player's graveyard"):
+			return card.current_zone == GameZone.e.GRAVEYARD_OPPONENT),
+			"Hand must still resolve for an opponent combat win before capture"):
 		return false
-	if not assert_test_equal([captures, runtime.combat._opponent_location_damage], [[0], 0],
-			"Combat must not resume strikes from a combatant already sacrificed by the pre-strike capture"):
+	if not assert_test_equal([captures, runtime.data.fight_result(0), fighter.current_zone],
+			[[0], -1, GameZone.e.GRAVEYARD_OPPONENT],
+			"The fighter must strike before the post-combat capture"):
+		return false
+	if not assert_test_equal([runtime.data.player_points.value, fighter.current_zone, location.opponent_life.value],
+			[1, GameZone.e.GRAVEYARD_OPPONENT, 10], "The later window must capture and clean up the attacker"):
 		return false
 	return assert_test_true(location.isCombatResolved.value and location.lingering_effects.is_empty()
 		and not runtime.outcomes.has_pending_captures()
@@ -3007,12 +4272,17 @@ func test_pre_strike_capture_preserved_fighter_cannot_strike() -> bool:
 	runtime.attack_declared.connect(on_attack)
 	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
 	runtime.attack_declared.disconnect(on_attack)
-	runtime.replacements.unregister_replacement_effect(prevention)
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	# The protected fighter strikes before post-combat capture.
 	var passed: bool = assert_test_equal(
 		[fighter.current_zone, location.player_life.value, location.opponent_life.value, runtime.data.player_points.value],
 		[GameZone.e.LOCATION_1_OPPONENT_CAMP, 10, 10, 1],
-		"A fighter saved from capture sacrifice must not strike the reset location")
+		"Post-combat capture must follow the fighter's strike")
+	runtime.replacements.unregister_replacement_effect(prevention)
+	passed = assert_test_equal(
+		[fighter.current_zone, location.player_life.value, location.opponent_life.value, runtime.data.player_points.value],
+		[GameZone.e.LOCATION_1_OPPONENT_CAMP, 10, 10, 1],
+		"Capture must respect the sacrifice replacement and reset after the strike") and passed
 	runtime.shutdown()
 	return passed
 
@@ -3042,6 +4312,1226 @@ func test_match_runtime_cost_selection_and_shutdown_without_scene() -> bool:
 	if not assert_test_equal([spell.current_zone, runtime.data.player_gold.value], [GameZone.e.HAND_PLAYER, gold], "Cancelled selection must not pay or cast"):
 		return false
 	return assert_test_false(port.visible or runtime.interactions.is_busy(), "Shutdown must clean presentation before releasing its last session")
+
+func _shared_free_spell_template() -> CardData:
+	var template := CardData.new()
+	template.cardName = "Shared free spell"
+	template.addType(CardData.CardType.SPELL)
+	template.goldCost = 9
+	template.x_cost_count = 1
+	template.min_x = 1
+	template.additionalCosts = [{"cost_type": "SacrificePermanent", "valid_card": "Creature", "count": 1}]
+	template.spell_effects = [
+		{"effect_type": EffectType.Type.HEAL, "effect_parameters": {
+			"Amount": 1, "ValidTargets": "Graveyard.Player+Relic", "Optional": true}},
+		{"effect_type": EffectType.Type.DEAL_DAMAGE, "effect_parameters": {
+			"NumDamage": 2, "ValidTargets": "Creature"}}
+	]
+	return template
+
+func test_shared_effect_cast_free_targets_and_parent_without_scene() -> bool:
+	for nested: bool in [false, true]:
+		var port := _XCostPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		runtime.data.player_gold.value = 0
+		var target: CardData = _runtime_creature(runtime, "Free target", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 20)
+		_runtime_creature(runtime, "Other free target", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 20)
+		var origin: GameZone.e = GameZone.e.DECK_PLAYER if nested else GameZone.e.GRAVEYARD_PLAYER
+		var spell: CardData = runtime.createCardData(_shared_free_spell_template(), origin, true)
+		spell.x_value = 3
+		port.selected_cards = [target]
+		var result: OperationResult
+		if nested:
+			result = await runtime.interactions.run(InteractionCoordinator.Kind.ABILITY,
+				_shared_effect_cast_under_parent.bind(runtime, spell))
+		else:
+			result = await EffectFactory.execute_effect(EffectType.Type.CAST, {"Target": "Self"}, spell, runtime)
+		var damage_records: Array = result.events.filter(func(record: Dictionary) -> bool:
+			return record.get("event_type") == EffectType.Type.DEAL_DAMAGE)
+		var passed: bool = assert_test_equal([result.status, spell.current_zone, spell.x_value,
+				runtime.data.player_gold.value, target.damage, port.cast_preparations,
+				port.calls.count("selection"), port.calls.count("x"), damage_records.size(), runtime.interactions.is_busy()],
+				[OperationResult.Status.COMPLETED, GameZone.e.GRAVEYARD_PLAYER, 0, 0, 2, 1, 1, 0, 1, false],
+				"Free effect casts from containers must prompt only for spell targets and preserve nested records")
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _shared_effect_cast_under_parent(_session: InteractionCoordinator.Session, runtime: MatchRuntime, spell: CardData) -> OperationResult:
+	return await EffectFactory.execute_effect(EffectType.Type.CAST, {"Target": "Self"}, spell, runtime)
+
+func test_shared_cast_random_slots_and_admin_without_scene() -> bool:
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.player_gold.value = 0
+	var target: CardData = _runtime_creature(runtime, "Random candidate", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 20)
+	_runtime_creature(runtime, "Other random candidate", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 20)
+	var template: CardData = _shared_free_spell_template()
+	template.castingConditions = ["YouCtrl+MissingSubtype"]
+	var admin: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var played: bool = await runtime.casting.play_admin(admin, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var damage_records: Array = port.records.filter(func(record: Dictionary) -> bool:
+		return record.get("event_type") == EffectType.Type.DEAL_DAMAGE)
+	var passed: bool = assert_test_equal([played, admin.x_value, admin.played_by_general,
+			admin.current_zone, damage_records.size(), port.cast_preparations, port.calls.count("selection")],
+			[true, 0, true, GameZone.e.GRAVEYARD_PLAYER, 1, 0, 0],
+			"Admin uses shared random slots, bypasses conditions and costs, and never opens casting UI")
+	var blocked: CardData = runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	var rejected: OperationResult = await runtime.casting.cast(blocked, GameZone.e.UNKNOWN, null,
+		CardCastCoordinator.Mode.EFFECT, null, null, true)
+	passed = assert_test_equal([rejected.status, blocked.current_zone],
+		[OperationResult.Status.FAILED, GameZone.e.DECK_PLAYER],
+		"Only admin, not ordinary free effect casts, bypasses casting conditions") and passed
+	template.castingConditions = []
+	template.spell_effects[0]["effect_parameters"]["ValidTargets"] = "Creature"
+	var spell: CardData = runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.spell_targets = [null, target]
+	target.damage = 3
+	var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN, selections,
+		CardCastCoordinator.Mode.EFFECT, null, null, true)
+	passed = assert_test_equal([result.status, target.damage, selections.spell_targets,
+			port.cast_preparations, port.calls.count("selection"), runtime.data.player_gold.value],
+			[OperationResult.Status.COMPLETED, 5, [null, target], 0, 0, 0],
+			"Explicit skipped slots and targets must take precedence over random selection") and passed
+	runtime.shutdown()
+	return passed
+
+func test_shared_cast_rejects_unapproved_parents_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var other := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = _runtime_creature(runtime, "Owned cast", GameZone.e.HAND_PLAYER, true)
+	var foreign_card: CardData = _runtime_creature(other, "Foreign cast", GameZone.e.HAND_PLAYER, true)
+	var context := ResolutionContext.new()
+	context.bind_interaction(runtime.interactions)
+	var completed_context := ResolutionContext.new()
+	var parents: Array[InteractionCoordinator.Session] = []
+	var statuses: Variant = await runtime.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_shared_rejected_casts.bind(runtime, other, card, foreign_card, context, completed_context, parents))
+	var stale: OperationResult = await runtime.casting.cast(card, GameZone.e.UNKNOWN, null,
+		CardCastCoordinator.Mode.EFFECT, null, parents[0])
+	var passed: bool = assert_test_equal([statuses, stale.status, card.current_zone, foreign_card.current_zone],
+		[[OperationResult.Status.FAILED, OperationResult.Status.FAILED, OperationResult.Status.FAILED],
+			OperationResult.Status.CANCELLED, GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER],
+		"Casts must not adopt a busy root, a foreign parent, a stale parent or an unrelated lifetime context")
+	var resumed: OperationResult = await runtime.casting.cast(card, GameZone.e.UNKNOWN, null,
+		CardCastCoordinator.Mode.EFFECT, completed_context)
+	passed = assert_test_equal([resumed.status, card.current_zone],
+		[OperationResult.Status.COMPLETED, GameZone.e.LOCATION_1_PLAYER_CAMP],
+		"A completed, uncancelled match scope remains valid for queued casts with no active parent") and passed
+	runtime.shutdown()
+	other.shutdown()
+	return passed
+
+func _shared_rejected_casts(session: InteractionCoordinator.Session, runtime: MatchRuntime, other: MatchRuntime,
+		card: CardData, foreign_card: CardData, context: ResolutionContext, completed_context: ResolutionContext,
+		parents: Array[InteractionCoordinator.Session]) -> Array:
+	parents.append(session)
+	completed_context.bind_interaction(runtime.interactions)
+	var busy: OperationResult = await runtime.casting.cast(card)
+	var foreign: OperationResult = await other.casting.cast(foreign_card, GameZone.e.UNKNOWN, null,
+		CardCastCoordinator.Mode.EFFECT, null, session)
+	var unrelated: OperationResult = await runtime.casting.cast(card, GameZone.e.UNKNOWN, null,
+		CardCastCoordinator.Mode.EFFECT, context, session)
+	return [busy.status, foreign.status, unrelated.status]
+
+func test_fight_results_control_combat_draw_and_reset_without_scene() -> bool:
+	for side: int in [1, -1, 0]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var drawn: CardData = _runtime_creature(runtime, "Draw fixture", GameZone.e.DECK_PLAYER, true, 1)
+		if side != 0:
+			_runtime_creature(runtime, "Unblocked fighter", GameZone.combat_zone_for(0, side == 1), side == 1, 2)
+		var seen: Array = []
+		var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
+			seen.append([drawn.current_zone, runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false)])
+		runtime.end_of_combat.connect(on_end)
+		await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+		await runtime.combat.resolve_zone(GameZone.e.COMBAT_OPPONENT_1)
+		runtime.end_of_combat.disconnect(on_end)
+		var expected_zone: GameZone.e = GameZone.e.HAND_PLAYER if side == 1 else GameZone.e.DECK_PLAYER
+		var expected_player: int = 1 if side == 1 else 0
+		var expected_opponent: int = 1 if side == -1 else 0
+		var passed: bool = assert_test_equal(seen, [[expected_zone, expected_player, expected_opponent]],
+			"Win draws before the end event; loss and tie do not draw, and the result is recorded once")
+		runtime.data.start_new_turn()
+		passed = assert_test_equal([runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false)],
+			[0, 0], "New turn clears both controllers' fight results") and passed
+		runtime.data.record_fight_result(0, 0, 2)
+		runtime.data.reset_game()
+		passed = assert_test_equal(runtime.data.fights_won_this_turn(false), 0,
+			"Match reset clears fight results") and passed
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_fight_results_equal_nonzero_damage_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var drawn: CardData = _runtime_creature(runtime, "Tie draw fixture", GameZone.e.DECK_PLAYER, true, 1)
+	var player_row: Array[CardData] = []
+	var opponent_row: Array[CardData] = []
+	for column: int in range(2):
+		var player: CardData = _runtime_creature(runtime, "Player tie fighter",
+			GameZone.e.COMBAT_PLAYER_1, true, 2 if column == 0 else 0)
+		var opponent: CardData = _runtime_creature(runtime, "Opponent tie fighter",
+			GameZone.e.COMBAT_OPPONENT_1, false, 2 if column == 1 else 0)
+		player._toughness = 10
+		opponent._toughness = 10
+		player_row.append(player)
+		opponent_row.append(opponent)
+	await runtime.combat.start_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.execute_move_card(player_row[1], GameZone.e.LOCATION_1_PLAYER_CAMP)
+	await runtime.execute_move_card(opponent_row[0], GameZone.e.LOCATION_1_OPPONENT_CAMP)
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([
+			runtime.combat._player_location_damage, runtime.combat._opponent_location_damage,
+			runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false), drawn.current_zone],
+			[2, 2, 0, 0, GameZone.e.DECK_PLAYER],
+			"Equal nonzero location combat damage is a tie with no draw")
+	runtime.shutdown()
+	return passed
+
+func test_fight_results_prevention_controller_and_cancellation_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var fighter: CardData = _runtime_creature(runtime, "Prevented fighter", GameZone.e.COMBAT_PLAYER_1, true, 3)
+	var replacement := _CancelLocationDamageReplacement.new(fighter, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	if not assert_test_equal([runtime.data.fights_won_this_turn(true), runtime.data.fight_result(0)], [0, 0],
+			"Prevented location damage produces a tie, not a win"):
+		runtime.shutdown()
+		return false
+	var controlled: CardData = _runtime_creature(runtime, "Changed controller", GameZone.e.COMBAT_PLAYER_2, true, 2)
+	controlled.playerControlled = false
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	if not assert_test_equal([runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false),
+			runtime.data.get_combat_location(1).opponent_life.value],
+			[1, 0, 8], "Damage and the fight result follow the combat row even if the fighter's controller changes"):
+		runtime.shutdown()
+		return false
+	var copy: GameData = runtime.data.duplicate_state()
+	var serialized: Dictionary = runtime.data.serialize()
+	var state: Dictionary = runtime.data.get_game_state()
+	if not assert_test_equal([copy.fights_won_this_turn(true), copy.fights_won_this_turn(false),
+			serialized["fight_results"], state["fight_results"]],
+			[1, 0, {0: 0, 1: 1}, {0: 0, 1: 1}],
+			"Copied and serialized game state must retain the fight results"):
+		runtime.shutdown()
+		return false
+	runtime.data.start_new_turn()
+	if not assert_test_equal([copy.fights_won_this_turn(true), serialized["fight_results"], state["fight_results"]],
+			[1, {0: 0, 1: 1}, {0: 0, 1: 1}], "Fight result snapshots must not share the live results dictionary"):
+		runtime.shutdown()
+		return false
+	runtime.shutdown()
+	var cancelled := MatchRuntime.new(_RuntimePresentation.new())
+	_runtime_creature(cancelled, "Cancelled fighter", GameZone.e.COMBAT_PLAYER_1, true, 2)
+	var cancel_on_strike: Callable = func(_card: CardData) -> void: cancelled.shutdown()
+	cancelled.strike.connect(cancel_on_strike)
+	await cancelled.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	cancelled.strike.disconnect(cancel_on_strike)
+	var passed: bool = assert_test_equal([cancelled.data.fights_won_this_turn(true), cancelled.data.fights_won_this_turn(false)],
+		[0, 0], "Cancelled combat must not award a fight win")
+	cancelled.shutdown()
+	return passed
+
+func _recycle_x_fixture() -> CardData:
+	return CardLoaderAL.parse_card_data(
+		"Name:Recycle X fixture\nManaCost:X\nMaxX:3\nPower:2X\nToughness:2X\nTypes:Creature\n" +
+		"AC:$ Recycle | Amount$ 5X")
+
+func test_recycle_x_cost_preflight_replacement_and_selection() -> bool:
+	var template: CardData = _ritualist_template()
+	if not assert_test_not_null(template, "Recycle X syntax must parse"):
+		return false
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.player_gold.value = 5
+	var caster: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var cards: Array[CardData] = []
+	for index: int in range(5):
+		cards.append(_runtime_creature(runtime, "Recycle payment %d" % index, GameZone.e.GRAVEYARD_PLAYER, true))
+	port.records.clear()
+	var changes: Array[String] = []
+	var dirty_observer: Callable = func() -> void: changes.append("card")
+	var zone_observer: Callable = func(_card: CardData, _origin: GameZone.e, _destination: GameZone.e) -> void:
+		changes.append("zone")
+	var gold_observer: Callable = func(_value: float, _old: float) -> void: changes.append("gold")
+	caster.dirty_data.connect(dirty_observer)
+	runtime.card_changed_zones.connect(zone_observer)
+	runtime.data.player_gold.value_changed.connect(gold_observer)
+	var invalid := MatchSelections.CardPlaySelections.new()
+	invalid.x_value = 2
+	var played: bool = await runtime.tryPlayCard(caster, GameZone.e.LOCATION_1_PLAYER_CAMP, invalid)
+	if not assert_test_equal([played, caster.x_value, caster.current_zone, runtime.data.player_gold.value,
+			runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).duplicate(), port.records.size(), changes],
+			[false, 0, GameZone.e.HAND_PLAYER, 5, cards, 0, []],
+			"Ten required cards with only five available must reject before any payment event"):
+		runtime.shutdown()
+		return false
+	port.selected_x = -1
+	if not assert_test_false(await runtime.tryPlayCard(caster, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Cancelling X must leave the payment unstarted"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([port.maximum_seen, runtime.data.player_gold.value, caster.current_zone,
+			caster.x_value, runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).duplicate(),
+			port.records.size(), changes],
+			[1, 5, GameZone.e.HAND_PLAYER, 0, cards, 0, []],
+			"The X prompt is capped by recyclable cards and cancellation must not mutate payment state"):
+		runtime.shutdown()
+		return false
+	caster.dirty_data.disconnect(dirty_observer)
+	runtime.card_changed_zones.disconnect(zone_observer)
+	runtime.data.player_gold.value_changed.disconnect(gold_observer)
+	var redirect := _RedirectMoveReplacementEffect.new(cards[0], {"EventType": EffectType.Type.MOVE_CARD}, {})
+	var prevent := _CancelHealReplacementEffect.new(cards[1], {"EventType": EffectType.Type.RECYCLE_CARD}, {})
+	runtime.replacements.register_replacement_effect(redirect)
+	runtime.replacements.register_replacement_effect(prevent)
+	port.selected_x = 1
+	played = await runtime.tryPlayCard(caster, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	runtime.replacements.unregister_replacement_effect(redirect)
+	runtime.replacements.unregister_replacement_effect(prevent)
+	var recycle_records: int = 0
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.RECYCLE_CARD:
+			recycle_records += 1
+	var passed: bool = assert_test_equal([played, caster.x_value, caster.power, caster.toughness,
+			runtime.data.player_gold.value, cards[0].current_zone, cards[1].current_zone,
+			runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size(), recycle_records],
+			[true, 1, 2, 2, 4, GameZone.e.HAND_PLAYER, GameZone.e.GRAVEYARD_PLAYER, 3, 4],
+			"Redirected and prevented payment events count as paid; remaining events use normal resolution")
+	runtime.shutdown()
+	return passed
+
+func test_recycle_x_cost_general_tracked_exile_scope() -> bool:
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	var tracker: CardData = runtime.createCardData(_graveyard_template(), GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	for index: int in range(5):
+		var tracked: CardData = _runtime_creature(runtime, "Tracked payment %d" % index, GameZone.e.EXILE_OPPONENT, false)
+		runtime.data.track_exiled_card(tracked, tracker)
+	var card: CardData = runtime.createCardData(_ritualist_template(), GameZone.e.HAND_COMMANDER, false)
+	_set_lieutenant_budgets(runtime, [1, 1, 1])
+	var other_location: GameZone.e = GameZone.e.COMBAT_OPPONENT_2
+	if not assert_test_equal([
+			runtime.payment.maximum_affordable_x(card, 3, [], other_location, false),
+			runtime.payment.maximum_affordable_x(card, 3, [], other_location, true)
+		], [-1, 1], "Only a General may use another location's tracked exiles"):
+		runtime.shutdown()
+		return false
+	var played: bool = await runtime.casting.play_general(card, other_location)
+	var passed: bool = assert_test_equal([played, card.x_value, card.power,
+			_tracked_exile_count(runtime, tracker), runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size(),
+			runtime.data.lieutenant_datas[0].gold.value], [true, 1, 2, 0, 5, 0],
+			"General chooses the shared-budget and tracked-card maximum, untracking without moving exile cards")
+	runtime.shutdown()
+	return passed
+
+func test_recycle_x_cost_zero_free_and_ai_failure() -> bool:
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Zero recycle fixture\nManaCost:X\nMaxX:3\nPower:1\nToughness:1\nTypes:Creature\n" +
+		"AC:$ Recycle | Amount$ 5X")
+	runtime.data.player_gold.value = 4
+	var zero: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	port.selected_x = 0
+	if not assert_test_true(await runtime.tryPlayCard(zero, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"X=0 must be castable with no graveyard cards"):
+		runtime.shutdown()
+		return false
+	var free: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_true(await runtime.tryPlayCard(free, GameZone.e.LOCATION_1_PLAYER_CAMP, null, false),
+			"A free cast must bypass Recycle"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([port.maximum_seen, zero.x_value, free.x_value, runtime.data.player_gold.value],
+			[0, 0, 0, 4], "Zero and free casts cost no cards or gold"):
+		runtime.shutdown()
+		return false
+	var admin: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	admin.x_value = 2
+	if not assert_test_true(await runtime.casting.play_admin(admin, GameZone.e.LOCATION_1_PLAYER_CAMP, false),
+			"Admin casts must bypass the Recycle cost"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([admin.x_value, runtime.data.player_gold.value], [0, 4],
+			"Admin casting sets X to zero without spending gold"):
+		runtime.shutdown()
+		return false
+	var blocked_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Blocked recycle fixture\nManaCost:X\nPower:1\nToughness:1\nTypes:Creature\n" +
+		"AC:$ Recycle | Amount$ X\nAC:$ SacrificePermanent | ValidCard$ Relic | Count 1")
+	var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+	lieutenant.gold.value = 1
+	var blocked: CardData = runtime.createCardData(blocked_template, lieutenant.hand_zone, false)
+	blocked.lieutenant_role = lieutenant.role
+	await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	if not assert_test_equal([blocked.current_zone, lieutenant.gold.value,
+			runtime.opponent_ai._get_castable_cards([blocked], GameZone.e.COMBAT_OPPONENT_1).size()],
+			[lieutenant.hand_zone, 1, 0], "A failed payment is excluded for the current turn"):
+		runtime.shutdown()
+		return false
+	runtime.data.start_new_turn()
+	var passed: bool = assert_test_equal(
+		runtime.opponent_ai._get_castable_cards([blocked], GameZone.e.COMBAT_OPPONENT_1).size(),
+		1, "The failure exclusion expires at the next turn")
+	runtime.shutdown()
+	return passed
+
+func test_recycle_x_cost_lieutenant_uses_legal_maximum() -> bool:
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+	lieutenant.gold.value = 4
+	var caster: CardData = runtime.createCardData(_recycle_x_fixture(), lieutenant.hand_zone, false)
+	caster.lieutenant_role = lieutenant.role
+	for index: int in range(10):
+		_runtime_creature(runtime, "Lieutenant recycle %d" % index, GameZone.e.GRAVEYARD_OPPONENT, false)
+	await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	var passed: bool = assert_test_equal([caster.current_zone, caster.x_value, caster.power, caster.toughness,
+			lieutenant.gold.value, runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size()],
+			[GameZone.e.LOCATION_1_OPPONENT_CAMP, 2, 4, 4, 2, 10],
+			"Lieutenant X is capped by available Recycle cards even with more gold")
+	runtime.shutdown()
+	return passed
+
+func test_recycle_x_cost_stacks_with_x_and_reductions() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Stacked recycle fixture\nManaCost:1XX\nMaxX:5\nPower:1\nToughness:1\nTypes:Creature\n" +
+		"AC:$ Recycle | Amount$ 2X\nAC:$ Recycle | Amount$ X\nAC:$ CostReduction | Amount$ FightsWonThisTurn")
+	if not assert_test_not_null(template, "Stacked Recycle and X costs must parse"):
+		return false
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	runtime.data.player_gold.value = 10
+	var caster: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	for index: int in range(7):
+		_runtime_creature(runtime, "Stacked recycle %d" % index, GameZone.e.GRAVEYARD_PLAYER, true)
+	var destination: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	if not assert_test_equal([runtime.payment.recycle_x_multiplier(caster),
+			runtime.payment.maximum_affordable_x(caster, 10, [], destination),
+			runtime.payment.calculateActualCost(caster, [], destination, 2)],
+			[3, 2, 5], "Recycle coefficients add while XX and fixed gold retain their own formula"):
+		runtime.shutdown()
+		return false
+	var selected := MatchSelections.CardPlaySelections.new()
+	selected.x_value = 2
+	var played: bool = await runtime.tryPlayCard(caster, destination, selected)
+	var passed: bool = assert_test_equal([played, caster.x_value, runtime.data.player_gold.value,
+			runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size(),
+			runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size()],
+			[true, 2, 5, 1, 6], "A composed cost pays six cards and five gold")
+	runtime.shutdown()
+	return passed
+
+func test_ritualist_real_x_casts_and_ai_limits() -> bool:
+	for x: int in range(1, 4):
+		var runtime := MatchRuntime.new(_XCostPresentation.new())
+		runtime.data.player_gold.value = 6
+		var caster: CardData = runtime.createCardData(_ritualist_template(), GameZone.e.HAND_PLAYER, true)
+		# Two extra cards ensure the payment selects a subset rather than all candidates.
+		for index: int in range(5 * x + 2):
+			_runtime_creature(runtime, "Real Ritualist payment %d" % index, GameZone.e.GRAVEYARD_PLAYER, true)
+		var selections := MatchSelections.CardPlaySelections.new()
+		selections.x_value = x
+		var played: bool = await runtime.tryPlayCard(caster, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
+		var ok: bool = assert_test_equal([played, caster.x_value, caster.power, caster.toughness,
+				runtime.data.player_gold.value, runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size(),
+				runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size()],
+				[true, x, 2 * x, 2 * x, 6 - x, 2, 5 * x],
+				"Real Ritualist X=%d must pay exactly 5X cards and X gold for 2X/2X" % x)
+		runtime.shutdown()
+		if not ok:
+			return false
+	var capped_port := _XCostPresentation.new()
+	var capped_runtime := MatchRuntime.new(capped_port)
+	capped_runtime.data.player_gold.value = 10
+	var capped: CardData = capped_runtime.createCardData(_ritualist_template(), GameZone.e.HAND_PLAYER, true)
+	for index: int in range(20):
+		_runtime_creature(capped_runtime, "Cap payment %d" % index, GameZone.e.GRAVEYARD_PLAYER, true)
+	capped_port.records.clear()
+	var over_cap := MatchSelections.CardPlaySelections.new()
+	over_cap.x_value = 4
+	var over_cap_played: bool = await capped_runtime.tryPlayCard(capped, GameZone.e.LOCATION_1_PLAYER_CAMP, over_cap)
+	var cap_ok: bool = assert_test_equal([over_cap_played, capped.x_value, capped.current_zone,
+			capped_runtime.data.player_gold.value, capped_runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size(),
+			capped_port.records.size(), capped_runtime.payment.maximum_affordable_x(capped, 10, [],
+				GameZone.e.LOCATION_1_PLAYER_CAMP)],
+			[false, 0, GameZone.e.HAND_PLAYER, 10, 20, 0, 3],
+			"X=4 must be rejected without payment even with enough gold and cards; the prompt cap is 3")
+	capped_runtime.shutdown()
+	if not cap_ok:
+		return false
+	# Test each independent AI bound: gold, available cards, and the printed cap.
+	for scenario: Array in [[0, 20, -1], [4, 4, -1], [1, 20, 1], [6, 14, 2], [6, 20, 3]]:
+		var runtime := MatchRuntime.new(_XCostPresentation.new())
+		var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+		lieutenant.gold.value = scenario[0]
+		var caster: CardData = runtime.createCardData(_ritualist_template(), lieutenant.hand_zone, false)
+		caster.lieutenant_role = lieutenant.role
+		for index: int in range(scenario[1]):
+			_runtime_creature(runtime, "AI Ritualist payment %d" % index, GameZone.e.GRAVEYARD_OPPONENT, false)
+		var castable_before: int = runtime.opponent_ai._get_castable_cards([caster], GameZone.e.COMBAT_OPPONENT_1).size()
+		await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+		var expected: int = scenario[2]
+		var paid_x: int = maxi(0, expected)
+		var ok: bool = assert_test_equal([castable_before, caster.current_zone, caster.x_value,
+				caster.power, caster.toughness, lieutenant.gold.value,
+				runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size()],
+				[0 if expected < 0 else 1,
+				lieutenant.hand_zone if expected < 0 else GameZone.e.LOCATION_1_OPPONENT_CAMP,
+				paid_x, 2 * paid_x, 2 * paid_x, scenario[0] - paid_x, 5 * paid_x],
+				"AI must choose the minimum of gold, eligible-card and printed X limits: %s" % str(scenario))
+		runtime.shutdown()
+		if not ok:
+			return false
+	return true
+
+func test_ritualist_minimum_rejection_and_free_casts() -> bool:
+	for scenario: Array in [[5, 5, 0], [0, 5, 1], [5, 4, 1]]:
+		var port := _XCostPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		runtime.data.player_gold.value = scenario[0]
+		var caster: CardData = runtime.createCardData(_ritualist_template(), GameZone.e.HAND_PLAYER, true)
+		var cards: Array[CardData] = []
+		for index: int in range(scenario[1]):
+			cards.append(_runtime_creature(runtime, "MinX payment %d" % index, GameZone.e.GRAVEYARD_PLAYER, true))
+		port.records.clear()
+		var changes: Array[String] = []
+		var zone_observer: Callable = func(_card: CardData, _origin: GameZone.e, _destination: GameZone.e) -> void:
+			changes.append("zone")
+		var gold_observer: Callable = func(_value: float, _old: float) -> void: changes.append("gold")
+		var dirty_observer: Callable = func() -> void: changes.append("card")
+		runtime.card_changed_zones.connect(zone_observer)
+		runtime.data.player_gold.value_changed.connect(gold_observer)
+		caster.dirty_data.connect(dirty_observer)
+		var selections := MatchSelections.CardPlaySelections.new()
+		selections.x_value = scenario[2]
+		var destination: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+		var maximum: int = runtime.payment.maximum_affordable_x(caster, scenario[0], [], destination)
+		var castable: bool = runtime.payment.canPayCard(caster, destination)
+		var played: bool = await runtime.tryPlayCard(caster, GameZone.e.LOCATION_2_PLAYER_CAMP, selections)
+		var ok: bool = assert_test_equal([maximum, castable, played, caster.x_value, caster.current_zone,
+				runtime.data.player_gold.value, runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).duplicate(),
+				runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size(), port.records.size(), changes],
+				[1 if scenario[2] == 0 else -1, scenario[2] == 0,
+				false, 0, GameZone.e.HAND_PLAYER, scenario[0], cards, 0, 0, []],
+				"Invalid X or insufficient gold/cards must reject atomically: %s" % str(scenario))
+		caster.dirty_data.disconnect(dirty_observer)
+		runtime.card_changed_zones.disconnect(zone_observer)
+		runtime.data.player_gold.value_changed.disconnect(gold_observer)
+		runtime.shutdown()
+		if not ok:
+			return false
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	runtime.data.player_gold.value = 0
+	var free: CardData = runtime.createCardData(_ritualist_template(), GameZone.e.HAND_PLAYER, true)
+	free.x_value = 2
+	var free_played: bool = await runtime.tryPlayCard(free, GameZone.e.LOCATION_1_PLAYER_CAMP, null, false)
+	var admin: CardData = runtime.createCardData(_ritualist_template(), GameZone.e.HAND_PLAYER, true)
+	admin.x_value = 3
+	var admin_played: bool = await runtime.casting.play_admin(admin, GameZone.e.LOCATION_2_PLAYER_CAMP, false)
+	var ok: bool = assert_test_equal([free_played, free.x_value, free.current_zone, admin_played, admin.x_value,
+			admin.current_zone, runtime.data.player_gold.value, runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size()],
+			[true, 0, GameZone.e.LOCATION_1_PLAYER_CAMP, true, 0, GameZone.e.LOCATION_2_PLAYER_CAMP, 0, 0],
+			"Free and admin casts ignore MinX and additional costs and reset stale X")
+	runtime.shutdown()
+	return ok
+
+func test_ritualist_minimum_general_and_failed_cast_retry() -> bool:
+	for scenario: Array in [[[0, 0, 0], 5, false, [0, 0, 0]],
+			[[1, 0, 0], 4, false, [1, 0, 0]], [[0, 1, 0], 5, true, [0, 0, 0]]]:
+		var port := _XCostPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var template: CardData = _ritualist_template()
+		runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
+		_set_lieutenant_budgets(runtime, scenario[0])
+		for index: int in range(scenario[1]):
+			_runtime_creature(runtime, "General minimum %d" % index, GameZone.e.GRAVEYARD_OPPONENT, false)
+		await runtime.opponent_ai._execute_general_responses()
+		await runtime.opponent_ai._execute_general_responses()
+		var found: Array[CardData] = []
+		for card: CardData in runtime.data.get_cards_in_play():
+			if card.cardName == template.cardName:
+				found.append(card)
+		var budgets: Array[int] = []
+		for lieutenant: LieutenantData in runtime.data.lieutenant_datas:
+			budgets.append(lieutenant.gold.value)
+		var ok: bool = assert_test_equal([found.size(), port.cast_preparations, budgets,
+				runtime.data.get_cards_in_zone(GameZone.e.HAND_COMMANDER).size(),
+				runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).size(),
+				runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size()],
+				[1 if scenario[2] else 0, 0, scenario[3], 0,
+				0 if scenario[2] else scenario[1], 5 if scenario[2] else 0],
+				"General checks both costs and does not repeat a response: %s" % str(scenario))
+		if ok and scenario[2]:
+			ok = assert_test_equal([found[0].x_value, found[0].power, found[0].played_by_general],
+				[1, 2, true], "A legal General response pays at least X=1")
+		runtime.shutdown()
+		if not ok:
+			return false
+	# Force a post-legality failure by adding a separate, unpayable sacrifice.
+	# This exercises the retry guard without changing the real card definition.
+	for general: bool in [false, true]:
+		var port := _XCostPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var template: CardData = _ritualist_template()
+		template.additionalCosts.append({"cost_type": "SacrificePermanent", "valid_card": "Relic", "count": 1})
+		_set_lieutenant_budgets(runtime, [1, 0, 0])
+		for index: int in range(5):
+			_runtime_creature(runtime, "Retry payment %d" % index, GameZone.e.GRAVEYARD_OPPONENT, false)
+		var caster: CardData
+		var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+		if general:
+			runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
+			await runtime.opponent_ai._execute_general_responses()
+			await runtime.opponent_ai._execute_general_responses()
+		else:
+			caster = runtime.createCardData(template, lieutenant.hand_zone, false)
+			caster.lieutenant_role = lieutenant.role
+			await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+			await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+		var excluded: bool = runtime.opponent_ai._recycle_general_failures.has(template.cardName) if general \
+			else runtime.opponent_ai._recycle_failures.has(caster)
+		var ok: bool = assert_test_equal([excluded, port.cast_preparations, lieutenant.gold.value,
+				runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).size(),
+				runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size()],
+				[true, 0, 1, 5, 0], "A failed MinX payment is excluded without staging or spending")
+		runtime.shutdown()
+		if not ok:
+			return false
+	return true
+
+func test_ritualist_recycle_local_tracked_scope() -> bool:
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	var local_tracker: CardData = runtime.createCardData(_graveyard_template(), GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var remote_tracker: CardData = runtime.createCardData(_graveyard_template(), GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var local: Array[CardData] = []
+	for index: int in range(4):
+		var tracked: CardData = _runtime_creature(runtime, "Local tracked %d" % index, GameZone.e.EXILE_OPPONENT, false)
+		runtime.data.track_exiled_card(tracked, local_tracker)
+		local.append(tracked)
+	var relic_template := CardData.new()
+	relic_template.cardName = "Ordinary graveyard relic"
+	relic_template.addType(CardData.CardType.RELIC)
+	var relic: CardData = runtime.createCardData(relic_template, GameZone.e.GRAVEYARD_OPPONENT, false)
+	var remote: CardData = _runtime_creature(runtime, "Remote tracked", GameZone.e.EXILE_OPPONENT, false)
+	runtime.data.track_exiled_card(remote, remote_tracker)
+	var untracked: CardData = _runtime_creature(runtime, "Untracked exile", GameZone.e.EXILE_OPPONENT, false)
+	var opposing: CardData = _runtime_creature(runtime, "Other controller graveyard", GameZone.e.GRAVEYARD_PLAYER, true)
+	var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+	lieutenant.gold.value = 1
+	var caster: CardData = runtime.createCardData(_ritualist_template(), lieutenant.hand_zone, false)
+	caster.lieutenant_role = lieutenant.role
+	var candidates: Array[CardData] = runtime.payment.recycle_candidates(caster, GameZone.e.COMBAT_OPPONENT_1)
+	var eligible: bool = candidates.size() == 5 and relic in candidates \
+		and remote not in candidates and untracked not in candidates and opposing not in candidates
+	for tracked: CardData in local:
+		eligible = eligible and tracked in candidates
+	if not assert_test_true(eligible, "Lieutenant payment must include local tracked exiles but not remote tracked exiles"):
+		runtime.shutdown()
+		return false
+	await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	var passed: bool = assert_test_equal([caster.x_value, caster.power, _tracked_exile_count(runtime, local_tracker),
+			_tracked_exile_count(runtime, remote_tracker), remote.current_zone, relic.current_zone,
+			runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size()],
+			[1, 2, 0, 1, GameZone.e.EXILE_OPPONENT, GameZone.e.EXILE_OPPONENT, 7],
+			"Local tracked payment untracks the selected exiles without moving them or consuming remote cards")
+	runtime.shutdown()
+	return passed
+
+func test_ritualist_recycle_payment_trigger_batch() -> bool:
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.player_gold.value = 3
+	var watcher: CardData = _runtime_creature(runtime, "Payment movement watcher", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var trigger := TriggeredAbility.new(watcher, TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, EffectType.Type.ADD_GOLD)
+	trigger.trigger_conditions = {TriggeredAbility.TriggerCondition.ORIGIN: "Graveyard",
+		TriggeredAbility.TriggerCondition.DESTINATION: "Exile"}
+	trigger.effect_parameters = {"Amount": 1}
+	trigger.exhausts_on_use = false
+	watcher.triggered_abilities.append(trigger)
+	trigger.register_to_game(runtime)
+	for index: int in range(5):
+		_runtime_creature(runtime, "Batch payment %d" % index, GameZone.e.GRAVEYARD_PLAYER, true)
+	var caster: CardData = runtime.createCardData(_ritualist_template(), GameZone.e.HAND_PLAYER, true)
+	var gold_at_moves: Array[int] = []
+	var zones_at_trigger: Array[GameZone.e] = []
+	var observer: Callable = func(_card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if origin == GameZone.e.GRAVEYARD_PLAYER and destination == GameZone.e.EXILE_PLAYER:
+			gold_at_moves.append(runtime.data.player_gold.value)
+	runtime.card_changed_zones.connect(observer)
+	var gold_observer: Callable = func(value: float, old: float) -> void:
+		if value > old:
+			zones_at_trigger.append(caster.current_zone)
+	runtime.data.player_gold.value_changed.connect(gold_observer)
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.x_value = 1
+	var played: bool = await runtime.tryPlayCard(caster, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
+	runtime.card_changed_zones.disconnect(observer)
+	runtime.data.player_gold.value_changed.disconnect(gold_observer)
+	var passed: bool = assert_test_equal([played, gold_at_moves, runtime.data.player_gold.value,
+			zones_at_trigger, runtime.trigger_queue.has_resolvables()],
+			[true, [2, 2, 2, 2, 2], 7, [GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER,
+				GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER], false],
+			"Movement triggers resolve after all five payment events and before the cast enters play")
+	runtime.shutdown()
+	return passed
+
+func test_coefficient_x_stats_parse_copy_and_display() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Coefficient fixture\nManaCost:X\nPower:2X\nToughness:3X\nTypes:Creature")
+	if not assert_test_not_null(template, "Coefficient X stats must parse"):
+		return false
+	var card: CardData = CardLoaderAL.duplicateCardScript(template)
+	if not assert_test_equal([card.get_printed_stat_text("power"), card.get_printed_stat_text("toughness")],
+			["2X", "3X"], "Copies display the printed coefficients outside play"):
+		return false
+	card.x_value = 3
+	card.current_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
+	if not assert_test_equal([card.power, card.toughness, card.get_stat_display_reference("power"),
+			card.get_printed_stat_text("power")], [6, 9, 6, "6"],
+			"Coefficients multiply X for base stats and display"):
+		return false
+	card.x_value = 0
+	return assert_test_equal([card.power, card.toughness], [0, 0], "X=0 gives zero coefficient stats")
+
+func test_fight_win_reduction_and_x_stats_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:X win fixture\nManaCost:X\nMaxX:5\nTypes:Creature\nPower:X\nToughness:X\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn")
+	if not assert_test_not_null(template, "X stat and fight reduction fixture parses"):
+		return false
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	for index: int in [0, 1]:
+		_runtime_creature(runtime, "Winning fighter", GameZone.combat_zone_for(index, true), true, 2)
+		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	var stacked_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Stacked X fixture\nManaCost:1XX\nMaxX:4\nTypes:Creature\nPower:X\nToughness:1\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn\nAC:$ CastDiscount | Amount$ 1")
+	var stacked: CardData = runtime.createCardData(stacked_template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_equal([stacked.additionalCosts.size(),
+			runtime.payment.calculateActualCost(stacked, [], GameZone.e.LOCATION_3_PLAYER_CAMP, 4),
+			runtime.payment.maximum_affordable_x(stacked, 5, [], GameZone.e.LOCATION_3_PLAYER_CAMP),
+			runtime.payment.calculateActualCost(stacked, [], GameZone.e.LOCATION_3_PLAYER_CAMP, 0)],
+			[2, 6, 3, 0], "XX, a fixed cost, stacked reductions, caps and zero-floor compose"):
+		runtime.shutdown()
+		return false
+	runtime.data.player_gold.value = 3
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_equal([card.power_is_x, card.toughness_is_x, card.get_printed_stat_text("power"),
+			runtime.payment.calculateActualCost(card, [], GameZone.e.LOCATION_3_PLAYER_CAMP, 5)],
+			[true, true, "X", 3], "Copies preserve X and two wins reduce five gold to three"):
+		runtime.shutdown()
+		return false
+	port.selected_x = -1
+	if not assert_test_false(await runtime.tryPlayCard(card, GameZone.e.LOCATION_3_PLAYER_CAMP),
+			"Cancelling X selection must reject the cast"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([card.x_value, card.current_zone, runtime.data.player_gold.value], [0, GameZone.e.HAND_PLAYER, 3],
+			"Cancellation leaves X and payment untouched"):
+		runtime.shutdown()
+		return false
+	port.selected_x = 5
+	if not assert_test_true(await runtime.tryPlayCard(card, GameZone.e.LOCATION_3_PLAYER_CAMP),
+			"The player may choose the discounted maximum X"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([port.maximum_seen, card.x_value, card.power, card.toughness, runtime.data.player_gold.value],
+			[5, 5, 5, 5, 0], "X=5 and two wins gives 5/5 for three gold"):
+		runtime.shutdown()
+		return false
+	await runtime.execute_move_card(card, GameZone.e.HAND_PLAYER)
+	var passed: bool = assert_test_equal([card.x_value, card.get_printed_stat_text("power")], [0, "X"],
+		"Leaving play clears the chosen X")
+	runtime.shutdown()
+	return passed
+
+func test_late_hero_fixture_fight_wins_and_x_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Late Hero X fixture\nManaCost:X\nMaxX:5\nTypes:Creature Punglynd\n" +
+		"Power:X\nToughness:X\nAC:$ CostReduction | Amount$ FightsWonThisTurn")
+	if not assert_test_not_null(template, "The test-owned Late Hero X fixture must parse"):
+		return false
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	for index: int in [0, 1]:
+		_runtime_creature(runtime, "Winning fighter", GameZone.combat_zone_for(index, true), true, 2)
+		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	if not assert_test_equal(runtime.data.fights_won_this_turn(true), 2, "Two actual fights must be won"):
+		runtime.shutdown()
+		return false
+	runtime.data.player_gold.value = 3
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_equal([card.cardName, card.power, card.toughness,
+			runtime.payment.calculateActualCost(card, [], GameZone.e.LOCATION_3_PLAYER_CAMP, 0),
+			runtime.payment.calculateActualCost(card, [], GameZone.e.LOCATION_3_PLAYER_CAMP, 5)],
+			["Late Hero X fixture", 0, 0, 0, 3], "X=0 has zero stats and cost; two wins reduce X=5 to three"):
+		runtime.shutdown()
+		return false
+	port.selected_x = 5
+	if not assert_test_true(await runtime.tryPlayCard(card, GameZone.e.LOCATION_3_PLAYER_CAMP),
+			"Late Hero X fixture must be castable with X=5 and three gold"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([port.maximum_seen, card.current_zone, card.x_value,
+			card.power, card.toughness, runtime.data.player_gold.value],
+			[5, GameZone.e.LOCATION_3_PLAYER_CAMP, 5, 5, 5, 0],
+			"Late Hero X fixture enters as a 5/5 after paying three gold"):
+		runtime.shutdown()
+		return false
+	var zero: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var entries: Array = []
+	var on_move: Callable = func(moved: CardData, _from: GameZone.e, to: GameZone.e) -> void:
+		if moved == zero and to == GameZone.e.LOCATION_3_PLAYER_CAMP:
+			entries.append([moved.x_value, moved.power, moved.toughness])
+	runtime.card_changed_zones.connect(on_move)
+	port.selected_x = 0
+	var zero_played: bool = await runtime.tryPlayCard(zero, GameZone.e.LOCATION_3_PLAYER_CAMP)
+	runtime.card_changed_zones.disconnect(on_move)
+	var passed: bool = assert_test_equal([zero_played, entries, runtime.data.player_gold.value],
+			[true, [[0, 0, 0]], 0], "X=0 must enter as 0/0 without spending gold")
+	runtime.shutdown()
+	return passed
+
+func test_lieutenant_ai_selects_discounted_fixed_cost_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Discounted lieutenant fixture\nManaCost:3\nTypes:Creature\nPower:2\nToughness:2\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn")
+	if not assert_test_not_null(template, "Fixed-cost discount fixture must parse"):
+		return false
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_AGGRO, false)
+	card.lieutenant_role = "aggro"
+	_set_lieutenant_budgets(runtime, [1, 0, 0])
+	var hand: Array[CardData] = [card]
+	var destination: GameZone.e = GameZone.e.COMBAT_OPPONENT_1
+	if not assert_test_true(runtime.opponent_ai._get_castable_cards(hand, destination).is_empty(),
+			"Three gold is unaffordable with one gold and no wins"):
+		runtime.shutdown()
+		return false
+	for index: int in [0, 1]:
+		_runtime_creature(runtime, "Opponent winner", GameZone.combat_zone_for(index, false), false, 2)
+		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	if not assert_test_equal([runtime.data.fights_won_this_turn(false),
+			runtime.payment.calculateActualCost(card, [], destination),
+			runtime.opponent_ai._get_castable_cards(hand, destination)], [2, 1, [card]],
+			"Two real opponent wins make the fixed-cost card selectable for one gold"):
+		runtime.shutdown()
+		return false
+	await runtime.opponent_ai._execute_lieutenant_main_phase(runtime.data.lieutenant_datas[0])
+	var passed: bool = assert_test_equal([card.current_zone, runtime.data.lieutenant_datas[0].gold.value],
+			[GameZone.e.LOCATION_1_OPPONENT_CAMP, 0], "The Lieutenant must cast the card and pay its discounted cost")
+	runtime.shutdown()
+	return passed
+
+func test_lieutenant_ai_zero_budget_fight_discount_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var discounted_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Free after win\nManaCost:1\nTypes:Creature\nPower:2\nToughness:2\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn")
+	var costly_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Still costs one\nManaCost:2\nTypes:Creature\nPower:2\nToughness:2\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn")
+	var x_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Zero budget X\nManaCost:X\nTypes:Creature\nPower:2\nToughness:2")
+	if not assert_test_true(discounted_template != null and costly_template != null and x_template != null,
+			"Zero-budget fixtures must parse"):
+		runtime.shutdown()
+		return false
+	var discounted: CardData = runtime.createCardData(discounted_template, GameZone.e.HAND_AGGRO, false)
+	var costly: CardData = runtime.createCardData(costly_template, GameZone.e.HAND_AGGRO, false)
+	var x_card: CardData = runtime.createCardData(x_template, GameZone.e.HAND_AGGRO, false)
+	var ordinary: CardData = _runtime_creature(runtime, "Ordinary zero-cost card", GameZone.e.HAND_AGGRO, false, 2, 0)
+	for card: CardData in [discounted, costly, x_card, ordinary]:
+		card.lieutenant_role = "aggro"
+	_set_lieutenant_budgets(runtime, [0, 0, 0])
+	if not assert_test_true(not runtime.opponent_ai._can_cast_without_budget(discounted),
+			"An unearned fight discount must not bypass the zero-budget filter"):
+		runtime.shutdown()
+		return false
+	_runtime_creature(runtime, "Opponent winner", GameZone.e.COMBAT_OPPONENT_1, false, 2)
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_OPPONENT_1)
+	var destination: GameZone.e = GameZone.e.COMBAT_OPPONENT_1
+	if not assert_test_equal([runtime.data.fights_won_this_turn(false),
+			runtime.payment.calculateActualCost(discounted, [], destination),
+			runtime.payment.calculateActualCost(costly, [], destination)], [1, 0, 1],
+			"One real win fully discounts only the one-gold fixture"):
+		runtime.shutdown()
+		return false
+	await runtime.opponent_ai._execute_lieutenant_main_phase(runtime.data.lieutenant_datas[0])
+	var passed: bool = assert_test_equal([discounted.current_zone, x_card.current_zone,
+			x_card.x_value, costly.current_zone, ordinary.current_zone, runtime.data.lieutenant_datas[0].gold.value],
+			[GameZone.e.LOCATION_1_OPPONENT_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP, 0,
+			 GameZone.e.HAND_AGGRO, GameZone.e.HAND_AGGRO, 0],
+			"Zero budget permits the fully discounted card and X=0, but not a partially discounted or ordinary zero-cost card")
+	runtime.shutdown()
+	return passed
+
+func test_fight_win_reduction_general_x_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Opponent X fixture\nManaCost:X\nMaxX:5\nTypes:Creature\nPower:X\nToughness:X\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn")
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	for index: int in [0, 1]:
+		_runtime_creature(runtime, "Opponent winner", GameZone.combat_zone_for(index, false), false, 2)
+		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	_set_lieutenant_budgets(runtime, [1, 1, 1])
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_COMMANDER, false)
+	var played: bool = await runtime.casting.play_general(card, GameZone.e.COMBAT_OPPONENT_3)
+	var passed: bool = assert_test_equal([played, card.x_value, card.power, card.toughness,
+			runtime.data.lieutenant_datas[0].gold.value, runtime.data.lieutenant_datas[1].gold.value,
+			runtime.data.lieutenant_datas[2].gold.value],
+		[true, 5, 5, 5, 0, 0, 0], "General X selection and payment use opponent wins and shared budgets")
+	runtime.shutdown()
+	return passed
+
+func test_fight_win_cost_dependencies_refresh_payment_and_card_views() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Fight-win cost dependency fixture\nManaCost:4\nTypes:Spell\n" +
+		"AC:$ CostReduction | Amount$ FightsWonThisTurn")
+	if not assert_test_not_null(template, "The synthetic fight-win cost fixture must parse"):
+		return false
+
+	var player_card: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var opponent_card: CardData = game.runtime.createCardData(template, GameZone.e.HAND_AGGRO, false)
+	opponent_card.lieutenant_role = "aggro"
+	game.game_data.player_gold.value = 3
+	game.game_data.lieutenant_datas[0].gold.value = 3
+
+	var card_scene: PackedScene = load("res://Game/scenes/Card.tscn")
+	var player_view: Card = card_scene.instantiate()
+	var player_card_2d: Card2D = player_view.find_child("Card2D", true, false) as Card2D
+	if not assert_test_not_null(player_card_2d, "The player card scene must contain its 2D face"):
+		return false
+	player_view.setData(player_card)
+	game.game_view.player_hand.add_child(player_view)
+	var opponent_view: Card = card_scene.instantiate()
+	var opponent_card_2d: Card2D = opponent_view.find_child("Card2D", true, false) as Card2D
+	if not assert_test_not_null(opponent_card_2d, "The opponent card scene must contain its 2D face"):
+		return false
+	opponent_view.setData(opponent_card)
+	game.add_child(opponent_view)
+	await game.get_tree().process_frame
+
+	if not assert_test_not_null(player_view.card_2d, "The player fixture must have its normal card view"):
+		return false
+	if not assert_test_not_null(opponent_view.card_2d, "The opponent fixture must have its normal card view"):
+		return false
+
+	game.highlightManager.onHighlight()
+	var player_payment: Dictionary = game.runtime.payment.tryPayCard(player_card)
+	var opponent_payment: Dictionary = game.runtime.payment.tryPayCard(opponent_card)
+	if not assert_test_equal([
+			game.runtime.payment.calculateActualCost(player_card),
+			game.runtime.payment.isCardCastable(player_card),
+			player_payment.get("success", false),
+			player_view.card_2d.get_display_cost(),
+			player_view.card_2d.cost_label.text,
+			game.highlightManager._highlight_states.get(player_view),
+			game.runtime.payment.calculateActualCost(opponent_card),
+			game.runtime.payment.isCardCastable(opponent_card),
+			opponent_payment.get("success", false),
+			opponent_view.card_2d.get_display_cost(),
+			opponent_view.card_2d.cost_label.text,
+		], [
+			4, false, false, 4, "4", HighlightManager.CardHighlightState.DIMMED,
+			4, false, false, 4, "4",
+		], "Without either side winning, each synthetic card remains unaffordable at four gold"):
+		return false
+
+	var opponent_result_revision: int = game.game_data.fight_results_revision
+	game.game_data.record_fight_result(1, 0, 2)
+	opponent_payment = game.runtime.payment.tryPayCard(opponent_card)
+	if not assert_test_equal([
+			game.runtime.payment.calculateActualCost(player_card),
+			game.runtime.payment.isCardCastable(player_card),
+			player_view.card_2d.get_display_cost(),
+			player_view.card_2d.cost_label.text,
+			game.highlightManager._highlight_states.get(player_view),
+			game.runtime.payment.calculateActualCost(opponent_card),
+			game.runtime.payment.isCardCastable(opponent_card),
+			opponent_payment.get("success", false),
+			opponent_payment.get("gold_cost", -1),
+			opponent_view.card_2d.get_display_cost(),
+			opponent_view.card_2d.cost_label.text,
+		], [
+			4, false, 4, "4", HighlightManager.CardHighlightState.DIMMED,
+			3, true, true, 3, 3, "3",
+		], "An opponent fight win discounts only its own card and makes normal payment affordable"):
+		return false
+
+	game.game_data.discard_fight_result(1, opponent_result_revision)
+	opponent_payment = game.runtime.payment.tryPayCard(opponent_card)
+	if not assert_test_equal([
+			game.runtime.payment.calculateActualCost(opponent_card),
+			game.runtime.payment.isCardCastable(opponent_card),
+			opponent_payment.get("success", false),
+			opponent_view.card_2d.get_display_cost(),
+			opponent_view.card_2d.cost_label.text,
+		], [4, false, false, 4, "4"],
+			"Discarding the opponent's fight result immediately restores its undiscounted cost and affordability"):
+		return false
+
+	game.game_data.record_fight_result(0, 2, 0)
+	player_payment = game.runtime.payment.tryPayCard(player_card)
+	if not assert_test_equal([
+			game.runtime.payment.calculateActualCost(player_card),
+			game.runtime.payment.isCardCastable(player_card),
+			player_payment.get("success", false),
+			player_payment.get("gold_cost", -1),
+			player_view.card_2d.get_display_cost(),
+			player_view.card_2d.cost_label.text,
+			player_view.cost_value.text,
+			game.highlightManager._highlight_states.get(player_view),
+			game.runtime.payment.calculateActualCost(opponent_card),
+			game.runtime.payment.isCardCastable(opponent_card),
+			opponent_view.card_2d.get_display_cost(),
+			opponent_view.card_2d.cost_label.text,
+			opponent_view.cost_value.text,
+		], [
+			3, true, true, 3, 3, "3", "3", HighlightManager.CardHighlightState.CASTABLE,
+			4, false, 4, "4", "4",
+		], "A player fight win discounts the player's card, refreshes its cost and cast highlight, but not the opponent's"):
+		return false
+
+	game.game_data.record_fight_result(1, 0, 2)
+	player_payment = game.runtime.payment.tryPayCard(player_card)
+	opponent_payment = game.runtime.payment.tryPayCard(opponent_card)
+	if not assert_test_equal([
+			player_payment.get("gold_cost", -1),
+			opponent_payment.get("gold_cost", -1),
+			player_view.card_2d.cost_label.text,
+			opponent_view.card_2d.cost_label.text,
+		], [3, 3, "3", "3"], "Each controller's own win independently enables the normal three-gold payment"):
+		return false
+
+	game.game_data.start_new_turn()
+	player_payment = game.runtime.payment.tryPayCard(player_card)
+	opponent_payment = game.runtime.payment.tryPayCard(opponent_card)
+	return assert_test_equal([
+			game.runtime.payment.calculateActualCost(player_card),
+			game.runtime.payment.isCardCastable(player_card),
+			player_payment.get("success", false),
+			player_view.card_2d.get_display_cost(),
+			player_view.card_2d.cost_label.text,
+			player_view.cost_value.text,
+			game.highlightManager._highlight_states.get(player_view),
+			game.runtime.payment.calculateActualCost(opponent_card),
+			game.runtime.payment.isCardCastable(opponent_card),
+			opponent_payment.get("success", false),
+			opponent_view.card_2d.get_display_cost(),
+			opponent_view.card_2d.cost_label.text,
+			opponent_view.cost_value.text,
+		], [
+			4, false, false, 4, "4", "4", HighlightManager.CardHighlightState.DIMMED,
+			4, false, false, 4, "4", "4",
+		], "Turn reset clears both controllers' discounts and refreshes the normal card costs and affordability")
+
+func test_generic_x_cost_calculation_player_selection_and_cancellation_without_scene() -> bool:
+	var one_x: CardData = CardLoaderAL.parse_card_data(
+		"Name:One X fixture\nManaCost:1X\nMaxX:2\nTypes:Creature\nPower:1\nToughness:1")
+	var two_x: CardData = CardLoaderAL.parse_card_data(
+		"Name:Two X fixture\nManaCost:XX\nTypes:Creature\nPower:1\nToughness:1")
+	if not assert_test_not_null(one_x, "The 1X fixture must parse"):
+		return false
+	if not assert_test_not_null(two_x, "The XX fixture must parse"):
+		return false
+	var copied_one_x: CardData = CardLoaderAL.duplicateCardScript(one_x)
+	if not assert_test_equal([
+			one_x.goldCost, one_x.x_cost_count, one_x.max_x, one_x.get_cost_text(),
+			two_x.goldCost, two_x.x_cost_count, two_x.get_cost_text(),
+			copied_one_x.x_cost_count, copied_one_x.max_x,
+		], [1, 1, 2, "1X", 0, 2, "XX", 1, 2],
+			"Printed base cost, X count, cap, display, and copies must preserve the DSL definition"):
+		return false
+
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.player_gold.value = 5
+	port.selected_x = 2
+	var one_x_card: CardData = runtime.createCardData(one_x, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(one_x_card, "The 1X card must be created in hand"):
+		runtime.shutdown()
+		return false
+	var one_x_played: bool = await runtime.tryPlayCard(one_x_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(one_x_played, "Player selection must resolve the 1X card"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([
+			one_x_card.x_value, port.maximum_seen, runtime.data.player_gold.value,
+			one_x_card.current_zone,
+		], [2, 2, 2, GameZone.e.LOCATION_1_PLAYER_CAMP],
+			"1X costs 1+X, the player may choose X, and MaxX caps affordability"):
+		runtime.shutdown()
+		return false
+
+	runtime.data.player_gold.value = 5
+	var two_x_card: CardData = runtime.createCardData(two_x, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(two_x_card, "The XX card must be created in hand"):
+		runtime.shutdown()
+		return false
+	var two_x_played: bool = await runtime.tryPlayCard(two_x_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(two_x_played, "Player selection must resolve the XX card"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([
+			two_x_card.x_value, port.maximum_seen, runtime.data.player_gold.value,
+		], [2, 2, 1], "XX costs 2*X and chooses the maximum affordable X"):
+		runtime.shutdown()
+		return false
+
+	runtime.data.player_gold.value = 5
+	port.selected_x = -1
+	var cancelled_card: CardData = runtime.createCardData(one_x, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(cancelled_card, "The cancellation fixture must be created in hand"):
+		runtime.shutdown()
+		return false
+	var cancelled_play: bool = await runtime.tryPlayCard(cancelled_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_false(cancelled_play, "Cancelling X selection must reject the cast"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([
+			cancelled_card.current_zone, runtime.data.player_gold.value, cancelled_card.x_value,
+			runtime.interactions.is_busy(), port.visible,
+		], [GameZone.e.HAND_PLAYER, 5, 0, false, false],
+			"Cancellation must leave the card and gold untouched and release its prompt"):
+		runtime.shutdown()
+		return false
+
+	runtime.shutdown()
+	return true
+
+func test_generic_x_free_cast_resets_stale_x_to_zero_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Free X stale fixture\nManaCost:1X\nMaxX:2\nTypes:Creature\nPower:1\nToughness:1")
+	if not assert_test_not_null(template, "The free X fixture must parse"):
+		return false
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.player_gold.value = 7
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(card, "The free X fixture must enter the hand"):
+		runtime.shutdown()
+		return false
+	card.x_value = 5
+	var x_prompts_before: int = port.calls.count("x")
+	var played: bool = await runtime.tryPlayCard(card, GameZone.e.LOCATION_1_PLAYER_CAMP, null, false)
+	if not assert_test_true(played, "Free cast must resolve without asking the player to choose X"):
+		runtime.shutdown()
+		return false
+	var passed: bool = assert_test_equal([
+			card.x_value, runtime.data.player_gold.value, card.current_zone,
+			port.calls.count("x"),
+		], [0, 7, GameZone.e.LOCATION_1_PLAYER_CAMP, x_prompts_before],
+			"Free casting must reset stale X to zero, skip selection, and leave gold untouched")
+	runtime.shutdown()
+	return passed
+
+func test_generic_x_lieutenant_casts_zero_x_with_no_budget_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Zero budget Lieutenant X fixture\nManaCost:X\nTypes:Creature\nPower:1\nToughness:1")
+	if not assert_test_not_null(template, "The zero-budget X fixture must parse"):
+		return false
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+	lieutenant.gold.setValue(0)
+	var card: CardData = runtime.createCardData(template, lieutenant.hand_zone, false)
+	if not assert_test_not_null(card, "The X-cost card must enter the Lieutenant's hand"):
+		runtime.shutdown()
+		return false
+	card.lieutenant_role = lieutenant.role
+	await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	var passed: bool = assert_test_equal([
+			card.x_value, card.current_zone, lieutenant.gold.getValue(),
+			port.calls.count("x"),
+		], [0, GameZone.e.LOCATION_1_OPPONENT_CAMP, 0, 0],
+			"A Lieutenant with zero gold must cast X=0 for a zero-base-cost X card without prompting")
+	runtime.shutdown()
+	return passed
+
+func test_generic_x_preselected_invalid_values_reject_without_payment_without_scene() -> bool:
+	var capped_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Capped invalid X fixture\nManaCost:1X\nMaxX:2\nTypes:Creature\nPower:1\nToughness:1")
+	var affordable_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Unaffordable X fixture\nManaCost:1X\nTypes:Creature\nPower:1\nToughness:1")
+	if not assert_test_not_null(capped_template, "The capped X fixture must parse"):
+		return false
+	if not assert_test_not_null(affordable_template, "The uncapped X fixture must parse"):
+		return false
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	runtime.data.player_gold.value = 10
+	var capped: CardData = runtime.createCardData(capped_template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(capped, "The capped fixture must enter the player's hand"):
+		runtime.shutdown()
+		return false
+	var over_cap := MatchSelections.CardPlaySelections.new()
+	over_cap.x_value = 3
+	var over_cap_played: bool = await runtime.tryPlayCard(
+		capped, GameZone.e.LOCATION_1_PLAYER_CAMP, over_cap)
+	if not assert_test_false(over_cap_played, "A preselected X above MaxX must be rejected"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([
+			capped.current_zone, runtime.data.player_gold.value, capped.x_value,
+		], [GameZone.e.HAND_PLAYER, 10, 0],
+			"MaxX rejection must not move the card or spend gold"):
+		runtime.shutdown()
+		return false
+
+	runtime.data.player_gold.value = 2
+	var unaffordable: CardData = runtime.createCardData(
+		affordable_template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(unaffordable, "The uncapped fixture must enter the player's hand"):
+		runtime.shutdown()
+		return false
+	var over_budget := MatchSelections.CardPlaySelections.new()
+	over_budget.x_value = 2
+	var over_budget_played: bool = await runtime.tryPlayCard(
+		unaffordable, GameZone.e.LOCATION_1_PLAYER_CAMP, over_budget)
+	if not assert_test_false(over_budget_played,
+			"A preselected X whose 1+X cost exceeds available gold must be rejected"):
+		runtime.shutdown()
+		return false
+	var passed: bool = assert_test_equal([
+			unaffordable.current_zone, runtime.data.player_gold.value, unaffordable.x_value,
+		], [GameZone.e.HAND_PLAYER, 2, 0],
+			"Unaffordable-X rejection must leave the card and gold unchanged")
+	runtime.shutdown()
+	return passed
+
+func test_generic_x_opponent_uses_maximum_shared_general_budget_without_scene() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:General X fixture\nManaCost:1X\nTypes:Creature\nPower:1\nToughness:1")
+	if not assert_test_not_null(template, "The General X fixture must parse"):
+		return false
+	var runtime := MatchRuntime.new(_XCostPresentation.new())
+	var initial_budgets: Array[int] = [2, 3, 1]
+	for index: int in range(runtime.data.lieutenant_datas.size()):
+		runtime.data.lieutenant_datas[index].gold.setValue(initial_budgets[index])
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_COMMANDER, false)
+	if not assert_test_not_null(card, "The General X card must be created in the General hand"):
+		runtime.shutdown()
+		return false
+	var played: bool = await runtime.casting.play_general(card, GameZone.e.COMBAT_OPPONENT_1)
+	if not assert_test_true(played, "The General must cast its affordable X-cost card"):
+		runtime.shutdown()
+		return false
+	var budgets_after: Array[int] = []
+	for lieutenant: LieutenantData in runtime.data.lieutenant_datas:
+		budgets_after.append(lieutenant.gold.getValue())
+	var passed: bool = assert_test_equal([
+			card.x_value, card.current_zone, budgets_after,
+		], [5, GameZone.e.LOCATION_1_OPPONENT_CAMP, [0, 0, 0]],
+			"The opponent must choose maximum X from the total General budget and allocate its full 1+X cost across Lieutenants; got %s" % str([
+				card.x_value, card.current_zone, budgets_after,
+			]))
+	runtime.shutdown()
+	return passed
 
 func _runtime_cast_and_record(runtime: MatchRuntime, card: CardData, results: Array[bool]) -> void:
 	results.append(await runtime.tryPlayCard(card))
@@ -3245,10 +5735,9 @@ func _check_target_revalidation_graveyard_sacrifice(runtime: MatchRuntime) -> bo
 			[GameZone.e.EXILE_PLAYER, 1], "The creature must be physically exiled and tracked"):
 		return false
 
-	# Use the real reanimation spell, adding a test-only sacrifice cost and a
+	# Use the reanimation fixture, adding a test-only sacrifice cost and a
 	# later gold effect to observe continuation independently of its optional target.
-	var template: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
-		"res://Cards/Cards/Neutral/Death from the Grave.txt"))
+	var template: CardData = get_test_card_template("Death from the Grave")
 	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
 	spell.additionalCosts = [{"cost_type": "SacrificePermanent", "valid_card": "Relic", "count": 1}]
 	spell.spell_effects.append({"effect_type": EffectType.Type.ADD_GOLD,
@@ -3395,6 +5884,9 @@ func test_match_runtime_outcome_rules_capture_without_scene() -> bool:
 	var lieutenant: LieutenantData = data.get_lieutenant_data_by_role("combo")
 	lieutenant.record_refill()
 	var notices: Array = []
+	var danger_changes: Array[int] = []
+	location.base_danger.value_changed.connect(func(value: int, _old_value: int) -> void:
+		danger_changes.append(value))
 	runtime.outcomes.location_capturing.connect(func(index: int, by_player: bool) -> void:
 		notices.append([index, by_player, data.player_points.value, location.player_life.value, location.opponent_life.value]))
 	runtime.outcomes.apply_location_damage(2, 0, true)
@@ -3413,7 +5905,9 @@ func test_match_runtime_outcome_rules_capture_without_scene() -> bool:
 		return false
 	if not assert_test_equal([data.player_gold.value, data.player_shield.value, data.player_life.value], [gold + 1, 2, 3], "Opponent conquest must grant gold and deal shield-first damage"):
 		return false
-	if not assert_test_equal([data.player_points.value, location.base_danger.value, lieutenant.player_wins], [1, 1, 1], "Tie must also award the player point, base danger and Lieutenant win"):
+	if not assert_test_equal([data.player_points.value, location.base_danger.value, lieutenant.player_wins], [1, 0, 1], "Tie must award the player point and Lieutenant win while both danger effects cancel"):
+		return false
+	if not assert_test_equal(danger_changes, [1, 0], "Tie must apply both danger effects separately, player increase first"):
 		return false
 	if not assert_test_equal([location.player_life.value, location.opponent_life.value], [10, 10], "Conquest must reset both life totals"):
 		return false
@@ -3464,6 +5958,191 @@ class _CaptureMovementObserver extends ReplacementEffect:
 		events.append([context.get("Targets", [])[0], context.get("OriginZone"), context.get("eventOwner"), context.get("eventOwnerRole")])
 		return context
 
+func test_capture_threshold_waits_for_post_combat() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_capture_threshold_waits(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_capture_threshold_waits(runtime: MatchRuntime) -> bool:
+	var victim: CardData = _runtime_creature(runtime, "Threshold victim", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var neighbor: CardData = _runtime_creature(runtime, "Nonlethal neighbor", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var first: CombatLocationData = runtime.data.get_combat_location(0)
+	var second: CombatLocationData = runtime.data.get_combat_location(1)
+	runtime.outcomes.apply_location_damage(0, 10, true)
+	runtime.outcomes.apply_location_damage(1, 9, true)
+	await runtime.resolveStateBasedAction()
+	await runtime.resolve_queue()
+	if not assert_test_equal([first.opponent_life.value, second.opponent_life.value,
+			victim.current_zone, runtime.data.player_points.value],
+			[0, 1, GameZone.e.LOCATION_1_PLAYER_CAMP, 0],
+			"Ordinary state checks must not capture a lethal location"):
+		return false
+	var snapshots: Array = []
+	var on_capture: Callable = func(index: int, _side: bool) -> void:
+		snapshots.append([index, runtime.data.combatLocationDatas.map(
+			func(location: CombatLocationData) -> bool: return location.isCombatResolved.value)])
+	runtime.outcomes.location_capturing.connect(on_capture)
+	for location: CombatLocationData in runtime.data.combatLocationDatas:
+		location.isCombatResolved.value = true
+	await runtime.turns.start_turn(false)
+	if not assert_test_equal([snapshots, victim.current_zone, first.opponent_life.value],
+			[[], GameZone.e.LOCATION_1_PLAYER_CAMP, 0],
+			"End turn with no unresolved combat must not open a capture window"):
+		runtime.outcomes.location_capturing.disconnect(on_capture)
+		return false
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_3)
+	runtime.outcomes.location_capturing.disconnect(on_capture)
+	if not assert_test_equal(snapshots.size(), 1,
+			"A subsequent combat must capture the already-lethal location"):
+		return false
+	return assert_test_equal([victim.current_zone, neighbor.current_zone,
+			first.opponent_life.value, second.opponent_life.value, runtime.data.player_points.value],
+			[GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_2_PLAYER_CAMP, 10, 1, 1],
+			"Post-combat capture affects only the lethal location and preserves nonlethal progress")
+
+class _CaptureWaveGoldObserver extends ReplacementEffect:
+	var victims: Array[CardData] = []
+	var snapshots: Array = []
+
+	func apply_modification(context: Dictionary, runtime: MatchRuntime) -> Dictionary:
+		snapshots.append([context.get("Amount"), runtime.data.player_points.value,
+			victims.map(func(card: CardData) -> GameZone.e: return card.current_zone)])
+		return context
+
+class _CaptureWaveDamageObserver extends ReplacementEffect:
+	var victims: Array[CardData] = []
+	var snapshots: Array = []
+
+	func apply_modification(context: Dictionary, runtime: MatchRuntime) -> Dictionary:
+		snapshots.append([runtime.data.player_points.value,
+			victims.map(func(card: CardData) -> GameZone.e: return card.current_zone)])
+		return context
+
+func test_post_combat_deaths_draw_and_capture_waves() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_post_combat_deaths_draw_and_capture_waves(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_post_combat_deaths_draw_and_capture_waves(runtime: MatchRuntime) -> bool:
+	var dead: CardData = _runtime_creature(runtime, "Combat death trigger",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	_runtime_creature(runtime, "Combat blocker", GameZone.e.COMBAT_OPPONENT_1, false, 1)
+	var survivor: CardData = _runtime_creature(runtime, "Unblocked survivor",
+		GameZone.e.COMBAT_PLAYER_1, true, 4)
+	var drawn: CardData = _runtime_creature(runtime, "Combat draw", GameZone.e.DECK_PLAYER, true, 1)
+	var wave_one: CardData = _runtime_creature(runtime, "Wave one trigger",
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true, 2)
+	var wave_two: CardData = _runtime_creature(runtime, "Wave two trigger",
+		GameZone.e.LOCATION_3_PLAYER_CAMP, true, 2)
+	_runtime_capture_permanent(runtime, "Opponent relic", GameZone.e.LOCATION_2_OPPONENT_CAMP,
+		false, false, false, CardData.CardType.RELIC, "control")
+	var combat_death := TriggeredAbility.new(dead, TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+	combat_death.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	combat_death.effect_parameters = {"Amount": 2}
+	dead.triggered_abilities.append(combat_death)
+	combat_death.register_to_game(runtime)
+	var end_combat := TriggeredAbility.new(survivor, TriggeredAbility.GameEventType.END_OF_COMBAT, EffectType.Type.ADD_GOLD)
+	end_combat.effect_parameters = {"Amount": 3}
+	survivor.triggered_abilities.append(end_combat)
+	end_combat.register_to_game(runtime)
+	var wave_damage := TriggeredAbility.new(wave_one, TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.DEAL_DAMAGE)
+	wave_damage.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	wave_damage.effect_parameters = {"Targets": [wave_two], "LocationIndex": 2, "NumDamage": 1, "PlayerDamage": true}
+	wave_one.triggered_abilities.append(wave_damage)
+	wave_damage.register_to_game(runtime)
+	var wave_gold := TriggeredAbility.new(wave_two, TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+	wave_gold.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	wave_gold.effect_parameters = {"Amount": 4}
+	wave_two.triggered_abilities.append(wave_gold)
+	wave_gold.register_to_game(runtime)
+	var observer := _CaptureWaveGoldObserver.new(wave_two, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.victims = [dead, survivor, wave_one, wave_two]
+	runtime.replacements.register_replacement_effect(observer)
+	var captures: Array = []
+	var on_capture: Callable = func(index: int, by_player: bool) -> void:
+		captures.append([index, by_player, drawn.current_zone, observer.snapshots.size()])
+	runtime.outcomes.location_capturing.connect(on_capture)
+	runtime.data.get_combat_location(0).opponent_life.value = 4
+	runtime.data.get_combat_location(1).player_life.value = 0
+	runtime.data.get_combat_location(2).opponent_life.value = 1
+	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	runtime.outcomes.location_capturing.disconnect(on_capture)
+	runtime.replacements.unregister_replacement_effect(observer)
+	wave_damage.effect_parameters.erase("Targets")
+	if not assert_test_equal(observer.snapshots, [
+			[2, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.COMBAT_PLAYER_1,
+				GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP]],
+			[3, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP,
+				GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP]],
+			[4, 2, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER,
+				GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER]],
+		], "Combat death and end-of-combat effects resolve while the survivor is alive; second-wave death follows first-wave rewards"):
+		return false
+	if not assert_test_equal(captures, [
+			[0, true, GameZone.e.HAND_PLAYER, 2],
+			[1, false, GameZone.e.HAND_PLAYER, 2],
+			[2, true, GameZone.e.HAND_PLAYER, 2]],
+			"Draw, combat death and end-of-combat effects precede captures; a capture death creates the next wave"):
+		return false
+	return assert_test_equal([runtime.data.player_gold.value, runtime.data.player_points.value,
+			runtime.data.get_lieutenant_data_by_role("control").gold.value],
+		[13, 2, 0], "Only triggered effects and the opponent-capture bonus award gold")
+
+func test_capture_waves_finish_before_triggers_and_end_turn() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_capture_waves(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_capture_waves(runtime: MatchRuntime) -> bool:
+	var victims: Array[CardData] = []
+	for index: int in range(3):
+		victims.append(_runtime_creature(runtime, "Wave victim %d" % index,
+			GameZone.camp_zone_for(index, true), true))
+	var damage := TriggeredAbility.new(victims[0], TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.DEAL_DAMAGE)
+	damage.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	damage.effect_parameters = {"Targets": [victims[2]], "LocationIndex": 2, "NumDamage": 1, "PlayerDamage": true}
+	victims[0].triggered_abilities.append(damage)
+	damage.register_to_game(runtime)
+	for index: int in [1, 2]:
+		var death := TriggeredAbility.new(victims[index], TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+		death.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+		death.effect_parameters = {"Amount": index}
+		victims[index].triggered_abilities.append(death)
+		death.register_to_game(runtime)
+	var phase_source: CardData = _runtime_creature(runtime, "End turn marker", GameZone.e.HAND_PLAYER, true)
+	var phase := TriggeredAbility.new(phase_source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	phase.effect_parameters = {"Amount": 7}
+	runtime.register_orphaned_ability(phase)
+	var observer := _CaptureWaveGoldObserver.new(phase_source, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.victims = victims
+	runtime.replacements.register_replacement_effect(observer)
+	var damage_observer := _CaptureWaveDamageObserver.new(phase_source, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
+	damage_observer.victims = victims
+	runtime.replacements.register_replacement_effect(damage_observer)
+	var captures: Array[int] = []
+	runtime.outcomes.location_capturing.connect(func(index: int, _side: bool) -> void: captures.append(index))
+	runtime.outcomes.apply_location_damage(0, 10, true)
+	runtime.outcomes.apply_location_damage(1, 10, true)
+	runtime.outcomes.apply_location_damage(2, 9, true)
+	await runtime.turns.start_turn(false)
+	damage.effect_parameters.erase("Targets")
+	runtime.replacements.unregister_replacement_effect(observer)
+	runtime.replacements.unregister_replacement_effect(damage_observer)
+	if not assert_test_equal(captures, [0, 1, 2], "Trigger damage must capture the third location in a subsequent wave"):
+		return false
+	if not assert_test_equal(damage_observer.snapshots,
+			[[2, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_3_PLAYER_CAMP]]],
+			"The damage trigger must also wait for both first-wave cleanups and rewards"):
+		return false
+	return assert_test_equal(observer.snapshots, [
+		[1, 2, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_3_PLAYER_CAMP]],
+		[2, 3, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER]],
+		[7, 3, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER]],
+	], "All first-wave rewards and cleanup must precede death triggers; next wave must precede ordinary end-turn abilities")
+
 func test_location_capture_sacrifices_and_settles_triggers() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var zones: Array[GameZone.e] = [GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_1_PLAYER_CAMP,
@@ -3509,7 +6188,9 @@ func test_location_capture_sacrifices_and_settles_triggers() -> bool:
 			return false
 	if not assert_test_equal(outside.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Other locations must remain untouched"):
 		return false
-	if not assert_test_equal(snapshots, [[5, 0, 0]], "Death triggers must settle before notification, rewards and life reset"):
+	if not assert_test_equal(snapshots, [[3, 0, 0]], "No sacrifice gold precedes capture notification or queued death triggers"):
+		return false
+	if not assert_test_equal(data.player_gold.value, 5, "The queued death trigger must still resolve after capture rewards"):
 		return false
 	runtime.shutdown()
 	return true
@@ -3531,6 +6212,259 @@ func test_location_capture_respects_movement_replacement() -> bool:
 	if not assert_test_equal(protected.current_zone, GameZone.e.COMBAT_PLAYER_1, "A prevented sacrifice must leave the permanent in play"):
 		return false
 	if not assert_test_equal(runtime.data.player_points.value, 1, "A redirected sacrifice must not prevent capture rewards"):
+		return false
+	if not assert_test_equal(runtime.data.player_gold.value, 3,
+			"Redirected and prevented sacrifices must not award gold"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_capture_sacrifices_never_award_permanent_gold() -> bool:
+	for by_player: bool in [true, false]:
+		for owner: bool in [true, false]:
+			for controller: bool in [true, false]:
+				for card_type: String in ["Creature", "Relic", "Artifact"]:
+					for token: bool in [true, false]:
+						var runtime := MatchRuntime.new(_RuntimePresentation.new())
+						var passed: bool = await _check_capture_permanent_no_gold(runtime,
+							by_player, owner, controller, card_type, token)
+						runtime.shutdown()
+						if not passed:
+							return false
+	return true
+
+func _check_capture_permanent_no_gold(runtime: MatchRuntime, by_player: bool,
+		owner: bool, controller: bool, card_type: String, token: bool) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Synthetic permanent\nTypes:%s\nPower:2\nToughness:2" % card_type)
+	var card: CardData = runtime.createCardData(template, GameZone.camp_zone_for(0, controller), owner)
+	card.playerControlled = controller
+	card.isToken = token
+	card.lieutenant_role = "aggro"
+	var before: int = runtime.data.player_gold.value
+	await runtime.outcomes.capture(0, by_player)
+	var label: String = "%s owner=%s controller=%s token=%s winner=%s" % [
+		card_type, owner, controller, token, by_player]
+	if not assert_test_equal(card.current_zone,
+			GameZone.e.GRAVEYARD_PLAYER if owner else GameZone.e.GRAVEYARD_OPPONENT,
+			"Capture sacrifices to the owner's graveyard: " + label):
+		return false
+	var lieutenant: LieutenantData = runtime.data.get_lieutenant_data_by_role("aggro")
+	return assert_test_equal([runtime.data.player_gold.value, lieutenant.gold.value],
+			[before + (0 if by_player else 1), 0],
+			"Only an opponent capture awards its separate player gold: " + label)
+
+func test_capture_review_created_opponent_role_and_hand() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _capture_review_created_opponent_role(runtime)
+	runtime.shutdown()
+	return passed
+
+func _capture_review_created_opponent_role(runtime: MatchRuntime) -> bool:
+	var template := CardLoaderAL.parse_card_data(
+		"Name:Capture review creation\nTypes:Creature\nPower:2\nToughness:2")
+	var observed: Array = []
+	var observer: Callable = func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if added and card.cardName == "Capture review creation":
+			observed.append([zone, card.lieutenant_role, card.playerOwned, card.playerControlled])
+	runtime.data.zone_card_changed.connect(observer)
+	var battlefield := Effect.GameEventScript.new(EffectType.Type.CREATE_CARD, {
+		"CardPool": [template], "NumCard": 1, "DestinationZone": GameZone.e.LOCATION_2_OPPONENT_CAMP,
+		"eventOwner": Effect.GameEventScript.Owner.OPPONENT, "eventOwnerRole": "control"
+	}, null)
+	await runtime.event_resolver.resolve(battlefield, runtime)
+	var hand := Effect.GameEventScript.new(EffectType.Type.CREATE_CARD, {
+		"CardPool": [template], "NumCard": 1, "DestinationZone": GameZone.e.HAND_COMBO,
+		"eventOwner": Effect.GameEventScript.Owner.OPPONENT, "eventOwnerRole": "aggro"
+	}, null)
+	await runtime.event_resolver.resolve(hand, runtime)
+	runtime.data.zone_card_changed.disconnect(observer)
+	if not assert_test_equal(observed, [
+			[GameZone.e.LOCATION_2_OPPONENT_CAMP, "control", false, false],
+			[GameZone.e.HAND_COMBO, "combo", false, false]],
+			"Creation must publish the assigned role before zone observers; Lieutenant hand overrides the event role"):
+		return false
+	var created: CardData = runtime.data.get_cards_in_zone(GameZone.e.LOCATION_2_OPPONENT_CAMP)[0]
+	await runtime.outcomes.capture(1, true)
+	var control: LieutenantData = runtime.data.get_lieutenant_data_by_role("control")
+	if not assert_test_equal([created.current_zone, control.gold.value],
+			[GameZone.e.GRAVEYARD_OPPONENT, 0],
+			"The directly created permanent is sacrificed without awarding gold"):
+		return false
+	return assert_test_equal([runtime.data.lieutenant_datas[0].gold.value,
+			runtime.data.lieutenant_datas[2].gold.value], [0, 0],
+			"Neither other Lieutenant receives gold")
+
+func test_capture_review_fallback_continuations_and_records() -> bool:
+	for mode: String in ["always", "if_success", "if_failure", "when_success"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _capture_review_fallback(runtime, mode, false)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_capture_review_fallback_cancellation() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _capture_review_fallback(runtime, "always", true)
+	runtime.shutdown()
+	return passed
+
+func _capture_review_fallback(runtime: MatchRuntime, mode: String, cancel: bool) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Fallback review", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	source.damage = 2
+	runtime.data.player_gold.value = 0
+	var prevention := _CancelHealReplacementEffect.new(source, {"EventType": EffectType.Type.HEAL}, {})
+	runtime.replacements.register_replacement_effect(prevention)
+	if cancel:
+		runtime.data.player_gold.value_changed.connect(
+			func(_new: int, _old: int) -> void: runtime.interactions.shutdown(), CONNECT_ONE_SHOT)
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.HEAL, {
+		"Targets": [source], "Amount": 1,
+		"alternativeResolve_effect_type": "AddGold",
+		"alternativeResolve_parameters": {
+			"Amount": 2, "subAbility_effect_type": "AddGold",
+			"subAbility_parameters": {"Amount": 3}
+		},
+		"subAbility_mode": mode, "subAbility_effect_type": "AddGold",
+		"subAbility_parameters": {"Amount": 5}
+	}, source, runtime)
+	runtime.replacements.unregister_replacement_effect(prevention)
+	if cancel:
+		if not assert_test_equal(result.status, OperationResult.Status.CANCELLED,
+				"Cancellation during the fallback must propagate"):
+			return false
+		return assert_test_equal([runtime.data.player_gold.value, source.damage], [2, 2],
+			"Cancellation must stop both nested and original follow-ups")
+	var amounts: Array = result.events.map(func(record: Dictionary) -> int:
+		return int(record.get("data", {}).get("amount", -1)))
+	var expected: Array = [2, 3, 5] if mode == "always" else [2, 3]
+	if not assert_test_equal(result.status, OperationResult.Status.COMPLETED, "The fallback must succeed"):
+		return false
+	if not assert_test_equal(amounts, expected,
+			"Result records must retain fallback nesting and only the unconditional original continuation: " + mode):
+		return false
+	return assert_test_equal([runtime.data.player_gold.value, source.damage],
+		[10 if mode == "always" else 5, 2], "Prevention and follow-up effects must match their records: " + mode)
+
+func test_capture_review_permanent_types() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _capture_review_permanent_types(runtime)
+	runtime.shutdown()
+	return passed
+
+class _CaptureReviewRewardObserver extends ReplacementEffect:
+	var rewarded: Array[CardData] = []
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		var card: CardData = context.get("dying_card")
+		if card:
+			rewarded.append(card)
+		return context
+
+func _capture_review_permanent_types(runtime: MatchRuntime) -> bool:
+	var definitions: Array[String] = [
+		"Name:Review spell\nTypes:Spell",
+		"Name:Review artifact\nTypes:Artifact",
+		"Name:Review relic\nTypes:Relic",
+		"Name:Review creature\nTypes:Creature\nPower:2\nToughness:2"
+	]
+	var cards: Array[CardData] = []
+	for definition: String in definitions:
+		cards.append(runtime.createCardData(CardLoaderAL.parse_card_data(definition),
+			GameZone.e.LOCATION_1_PLAYER_CAMP, true))
+	if not assert_test_true(cards[1].hasSubtype("Artifact") and not cards[1].hasType(CardData.CardType.RELIC),
+			"The artifact-only fixture must use the production Artifact subtype representation"):
+		return false
+	var source: CardData = _runtime_creature(runtime, "Review reward observer",
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var observer := _CaptureReviewRewardObserver.new(source, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	runtime.replacements.register_replacement_effect(observer)
+	var before: int = runtime.data.player_gold.value
+	await runtime.outcomes.capture(0, true)
+	runtime.replacements.unregister_replacement_effect(observer)
+	if not assert_test_equal(runtime.data.player_gold.value, before,
+			"Capture cleanup awards no gold for any card type"):
+		return false
+	for index: int in range(cards.size()):
+		if not assert_test_equal(observer.rewarded.count(cards[index]), 0,
+				"Capture must emit no sacrifice-gold event for " + cards[index].cardName):
+			return false
+	for card: CardData in cards:
+		if not assert_test_equal(card.current_zone, GameZone.e.GRAVEYARD_PLAYER,
+				"Capture cleanup still sacrifices each card regardless of reward eligibility"):
+			return false
+	return true
+
+func test_capture_review_untyped_card_no_reward() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data("Name:Review untyped")
+	var card: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var before: int = runtime.data.player_gold.value
+	await runtime.outcomes.capture(0, true)
+	var passed: bool = assert_test_equal(card.current_zone, GameZone.e.GRAVEYARD_PLAYER,
+		"Untyped cards still undergo capture cleanup")
+	if passed:
+		passed = assert_test_equal(runtime.data.player_gold.value, before,
+			"An untyped card is not a permanent and must not award capture gold")
+	runtime.shutdown()
+	return passed
+
+class _CaptureGoldOrderingObserver extends ReplacementEffect:
+	var watched_cards: Array[CardData] = []
+	var snapshots: Array = []
+
+	func apply_modification(context: Dictionary, runtime: MatchRuntime) -> Dictionary:
+		snapshots.append([context.get("Amount"), runtime.data.player_gold.value,
+			runtime.data.player_points.value,
+			watched_cards.map(func(card: CardData) -> GameZone.e: return card.current_zone)])
+		return context
+
+func test_capture_gold_multiple_locations_precedes_queued_triggers() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var player_victim: CardData = _runtime_capture_permanent(runtime, "Player capture victim",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, true)
+	var opponent_victims: Array[CardData] = [
+		_runtime_capture_permanent(runtime, "First opponent victim",
+			GameZone.e.LOCATION_2_OPPONENT_CAMP, false, false, false, CardData.CardType.CREATURE, "control"),
+		_runtime_capture_permanent(runtime, "Second opponent victim",
+			GameZone.e.COMBAT_OPPONENT_2, false, false, false, CardData.CardType.CREATURE, "control"),
+	]
+	var death_trigger := TriggeredAbility.new(player_victim,
+		TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.ADD_GOLD)
+	death_trigger.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	death_trigger.effect_parameters = {"Amount": 2}
+	player_victim.triggered_abilities.append(death_trigger)
+	death_trigger.register_to_game(runtime)
+	var outside: CardData = _runtime_creature(runtime, "Capture gold observer",
+		GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	var observer := _CaptureGoldOrderingObserver.new(outside, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.watched_cards = [player_victim, opponent_victims[0], opponent_victims[1]]
+	runtime.replacements.register_replacement_effect(observer)
+	runtime.outcomes.apply_location_damage(0, 10, true)
+	runtime.outcomes.apply_location_damage(1, 10, false)
+	await runtime.outcomes.check_captures()
+	runtime.replacements.unregister_replacement_effect(observer)
+	if not assert_test_equal([player_victim.current_zone, opponent_victims[0].current_zone,
+			opponent_victims[1].current_zone],
+			[GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.GRAVEYARD_OPPONENT],
+			"Both locations must complete their sacrifice cleanup"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(runtime.data.player_gold.value, 6,
+			"Only the opponent capture reward and queued death trigger award gold"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(runtime.data.get_lieutenant_data_by_role("control").gold.value, 0,
+			"Opponent sacrifices must not award gold to their Lieutenant"):
+		runtime.shutdown()
+		return false
+	var queued_trigger: Array = observer.snapshots.filter(
+		func(snapshot: Array) -> bool: return snapshot[0] == 2)
+	if not assert_test_equal(queued_trigger, [[2, 4, 1,
+			[GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.GRAVEYARD_OPPONENT]]],
+			"The queued death trigger must resolve after capture rewards and both locations' cleanup"):
+		runtime.shutdown()
 		return false
 	runtime.shutdown()
 	return true
@@ -3642,6 +6576,92 @@ class _RuntimePresentation extends MatchPresentation:
 	func flush_resolved_events() -> void:
 		calls.append("flush")
 
+class _XCostPresentation extends _RuntimePresentation:
+	var selected_x: int = 0
+	var maximum_seen: int = -1
+	var cast_preparations: int = 0
+
+	func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _origin: GameZone.e) -> bool:
+		cast_preparations += 1
+		return true
+
+	func choose_x(session: InteractionCoordinator.Session, _card: CardData, maximum: int) -> int:
+		calls.append("x")
+		maximum_seen = maximum
+		_show(session)
+		return selected_x
+
+class _CastPreparationPresentation extends _RuntimePresentation:
+	var prepare_succeeds: bool = true
+	var prepare_calls: int = 0
+
+	func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _origin: GameZone.e) -> bool:
+		prepare_calls += 1
+		return prepare_succeeds
+
+func test_effect_cast_before_prompt_failure_vs_decline_and_shutdown_without_scene() -> bool:
+	for scenario: String in ["hook_failure", "player_decline", "shutdown"]:
+		var port := _CastPreparationPresentation.new()
+		port.prepare_succeeds = scenario != "hook_failure"
+		port.suspended = scenario == "shutdown"
+		if scenario == "player_decline":
+			port.selected_cards = null
+		var runtime := MatchRuntime.new(port)
+		runtime.data.player_gold.value = 0
+		var first_target: CardData = _runtime_creature(runtime, "Prompt failure target one",
+			GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 10)
+		_runtime_creature(runtime, "Prompt failure target two",
+			GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 10)
+		var template := CardData.new()
+		template.cardName = "Before-prompt failure spell"
+		template.addType(CardData.CardType.SPELL)
+		template.goldCost = 8
+		template.spell_effects = [{"effect_type": EffectType.Type.DEAL_DAMAGE,
+			"effect_parameters": {"ValidTargets": "Creature", "NumDamage": 2}}]
+		var spell: CardData = runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+		var results: Array[OperationResult] = []
+		if scenario == "shutdown":
+			_capture_effect_cast_result(runtime, spell, results)
+			if not assert_test_true(port.visible and runtime.interactions.is_busy(),
+					"Shutdown case must suspend at the real target prompt"):
+				runtime.shutdown()
+				return false
+			runtime.shutdown()
+		else:
+			results.append(await EffectFactory.execute_effect(
+				EffectType.Type.CAST, {"Target": "Self"}, spell, runtime))
+		if results.is_empty() and scenario == "shutdown":
+			for _frame: int in range(10):
+				await get_tree().process_frame
+				if not results.is_empty():
+					break
+		if not assert_test_equal(results.size(), 1, "Each cast outcome must settle exactly once"):
+			runtime.shutdown()
+			return false
+		var expected_status: OperationResult.Status
+		if scenario == "hook_failure":
+			expected_status = OperationResult.Status.FAILED
+		elif scenario == "player_decline":
+			expected_status = OperationResult.Status.DECLINED
+		else:
+			expected_status = OperationResult.Status.CANCELLED
+		var expected_selection_calls: int = 0 if scenario == "hook_failure" else 1
+		var passed: bool = assert_test_equal([
+			results[0].status, spell.current_zone, first_target.damage,
+			port.prepare_calls, port.calls.count("selection"),
+			runtime.interactions.is_busy(),
+		], [
+			expected_status, GameZone.e.DECK_PLAYER, 0,
+			1, expected_selection_calls, false,
+		], "Preparation failure is FAILED; genuine decline and shutdown retain distinct outcomes: " + scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _capture_effect_cast_result(runtime: MatchRuntime, spell: CardData, results: Array[OperationResult]) -> void:
+	results.append(await EffectFactory.execute_effect(EffectType.Type.CAST, {"Target": "Self"}, spell, runtime))
+
 func test_card_choice_skips_forced_and_empty_but_preserves_decline() -> bool:
 	var port := _RuntimePresentation.new()
 	var runtime := MatchRuntime.new(port)
@@ -3731,6 +6751,84 @@ func test_match_runtime_selection_preserves_results_and_nested_sessions() -> boo
 
 func _runtime_select_in_cast(_session: InteractionCoordinator.Session, runtime: MatchRuntime, request: SelectionRequest) -> Variant:
 	return await runtime.select_cards(request)
+
+func test_match_runtime_before_prompt_hook_is_shared_and_one_shot() -> bool:
+	for first_prompt: String in ["selection", "choice", "x", "placement"]:
+		var port := _XCostPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var result: Variant = await runtime.interactions.run(InteractionCoordinator.Kind.CAST,
+			_runtime_check_prompt_hook.bind(runtime, port, first_prompt))
+		runtime.shutdown()
+		if result != true:
+			return false
+	return true
+
+func _runtime_check_prompt_hook(session: InteractionCoordinator.Session, runtime: MatchRuntime, port: _XCostPresentation, first_prompt: String) -> bool:
+	var card := CardData.new()
+	session.before_prompt = func() -> bool:
+		port.calls.append("before")
+		return true
+	await runtime.choose_card([], true, card)
+	await runtime.choose_card([card], false, card)
+	await runtime.select_cards(SelectionRequest.new().with_pool([card]).with_preselected([card]))
+	await runtime.select_cards(SelectionRequest.new().optional())
+	await runtime.select_cards(SelectionRequest.new().with_pool([card]).with_count(2))
+	if not assert_test_true(session.before_prompt.is_valid() and not port.calls.has("before"),
+			"Forced, preselected, empty and impossible choices must leave the hook armed"):
+		return false
+	var request: SelectionRequest = SelectionRequest.new().with_pool([card]).optional()
+	await runtime.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_runtime_select_in_cast.bind(runtime, request), card, session)
+	if not assert_test_true(session.before_prompt.is_valid() and not port.calls.has("before"),
+			"A nested ability's prompt must not consume its enclosing cast's hook"):
+		return false
+	port.calls.clear()
+	match first_prompt:
+		"selection":
+			await runtime.select_cards(request)
+		"choice":
+			await runtime.choose_card([card], true, card)
+		"x":
+			await runtime.choose_x(card, 0)
+		"placement":
+			await runtime.choose_combat_column(card, GameZone.e.COMBAT_PLAYER_1, [0, 1], true)
+	if not assert_test_true(not session.before_prompt.is_valid() and port.calls.count("before") == 1,
+			"Each real prompt entry must consume the shared hook: " + first_prompt):
+		return false
+	if first_prompt != "placement":
+		if not assert_test_true(port.calls.find("before") < port.calls.find(first_prompt),
+				"The shared hook must finish before the prompt is shown"):
+			return false
+	await runtime.select_cards(request)
+	await runtime.choose_card([card], true, card)
+	await runtime.choose_x(card, 0)
+	return assert_test_equal(port.calls.count("before"), 1, "Later prompts must not repeat preparation")
+
+func test_match_runtime_shutdown_during_before_prompt_hook() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var results: Array = []
+	_runtime_wait_with_prompt_hook(runtime, port, results)
+	if not assert_test_true(runtime.interactions.is_busy() and not port.visible,
+			"The before-prompt hook must suspend before any UI is shown"):
+		runtime.shutdown()
+		return false
+	runtime.shutdown()
+	return assert_test_equal([results, port.calls, runtime.interactions.is_busy()],
+		[[null], [], false], "Shutdown during the hook must settle without opening a stale prompt")
+
+func _runtime_wait_with_prompt_hook(runtime: MatchRuntime, port: _RuntimePresentation, results: Array) -> void:
+	results.append(await runtime.interactions.run(InteractionCoordinator.Kind.CAST,
+		_runtime_prompt_with_waiting_hook.bind(runtime, port)))
+
+func _runtime_prompt_with_waiting_hook(session: InteractionCoordinator.Session, runtime: MatchRuntime, port: _RuntimePresentation) -> Variant:
+	session.before_prompt = _runtime_waiting_prompt_hook.bind(session, port)
+	return await runtime.choose_card([CardData.new()], true, null)
+
+func _runtime_waiting_prompt_hook(session: InteractionCoordinator.Session, port: _RuntimePresentation) -> bool:
+	session.add_cleanup(port.response.emit.bind(-1))
+	await port.response
+	return true
 
 func test_match_runtime_shutdown_settles_suspended_prompt_without_scene() -> bool:
 	var port := _RuntimePresentation.new()
@@ -3832,6 +6930,20 @@ func test_combat_controller_preserves_raw_and_completed_resolution_contracts() -
 	if not assert_test_equal(completed, [GameZone.e.COMBAT_OPPONENT_2, GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_3], "Remaining locations must resolve in order without replaying completed ones"):
 		return false
 	return assert_test_false(game.playerControlLock.isLocked(), "All controller entry points must unwind their combat locks")
+
+func test_raw_combat_does_not_capture_before_completion() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var fighter: CardData = _runtime_creature(runtime, "Raw lethal fighter",
+		GameZone.e.COMBAT_PLAYER_1, true, 10)
+	var drawn: CardData = _runtime_creature(runtime, "Undrawn card", GameZone.e.DECK_PLAYER, true, 1)
+	await runtime.combat.resolve_encounter(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([
+		runtime.data.get_combat_location(0).opponent_life.value, runtime.data.player_points.value,
+		fighter.current_zone, drawn.current_zone],
+		[0, 0, GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.DECK_PLAYER],
+		"Raw mechanics alone must not capture before combat completion and its draw")
+	runtime.shutdown()
+	return passed
 
 func test_combat_controller_resolve_all_preserves_raw_batch_contract() -> bool:
 	var completed: Array[GameZone.e] = []
@@ -3989,9 +7101,16 @@ func test_danger_increases_only_on_player_conquest() -> bool:
 	if not assert_test_equal(first.base_danger.value, 3, "Rechecking a captured location must not duplicate base danger"):
 		return false
 	var second: CombatLocationData = data.get_combat_location(1)
+	second.base_danger.value = 2
 	game.runtime.outcomes.apply_location_damage(1, second.player_life.value, false)
 	await game.runtime.outcomes.check_captures()
-	if not assert_test_equal([first.base_danger.value, second.base_danger.value], [3, 0], "Opponent conquest must not raise base danger"):
+	if not assert_test_equal([first.base_danger.value, second.base_danger.value], [3, 1], "Opponent conquest must reduce only its own base danger"):
+		return false
+	game.runtime.outcomes.apply_location_damage(1, second.player_life.value, false)
+	await game.runtime.outcomes.check_captures()
+	game.runtime.outcomes.apply_location_damage(1, second.player_life.value, false)
+	await game.runtime.outcomes.check_captures()
+	if not assert_test_equal([first.base_danger.value, second.base_danger.value], [3, 0], "Repeated opponent conquest must not reduce danger below zero"):
 		return false
 	game.runtime.outcomes.apply_location_damage(0, first.opponent_life.value, true)
 	await game.runtime.outcomes.check_captures()
@@ -5201,26 +8320,37 @@ func test_goblin_pair():
 		return false
 
 func test_card_loader():
-	var card = CardLoaderAL.getCardByName("Goblin Kid")
+	var loader := CardLoader.new()
+	for fixture_name: String in ["Goblin Kid", "Goblin pair", "Growth", "Eyepatch the Pirate", "Goblin Emblem", "Bolt"]:
+		loader.cardData.append(get_test_card_template(fixture_name))
+	loader.extraDeckCardData.append(get_test_card_template("Goblin Boss"))
+	loader.tokensData.append(get_test_card_template("goblin"))
+	loader.opponentCards.append(get_test_card_template("Opp1"))
+	var passed: bool = _check_card_loader_fixtures(loader)
+	loader.free()
+	return passed
+
+func _check_card_loader_fixtures(loader: CardLoader) -> bool:
+	var card: CardData = loader.getCardByName("Goblin Kid")
 	if not assert_test_not_null(card, "Synthetic Goblin Kid fixture should resolve through CardLoaderAL"):
 		return false
 	if not assert_test_equal(card.cardName, "Goblin Kid", "Card load issue"):
 		return false
 	if not assert_test_equal(card.power, 1, "Goblin Kid fixture should preserve its card properties"):
 		return false
-	card = CardLoaderAL.getCardByName("Goblin pair")
+	card = loader.getCardByName("Goblin pair")
 	if not assert_test_not_null(card, "Synthetic Goblin pair fixture should resolve through CardLoaderAL"):
 		return false
 	if not assert_test_true(card.triggered_abilities.any(
 			func(ability: TriggeredAbility) -> bool: return ability.effect_type == EffectType.Type.CREATE_TOKEN),
 			"Goblin pair fixture should parse its token-creation trigger"):
 		return false
-	card = CardLoaderAL.getCardByName("goblin")
-	if not assert_test_not_null(card, "Goblin token should load from the retained token file"):
+	card = loader.getCardByName("goblin")
+	if not assert_test_not_null(card, "Goblin token fixture should resolve from the token pool"):
 		return false
 	if not assert_test_equal(card.cardName, "goblin", "Token load issue"):
 		return false
-	card = CardLoaderAL.getCardByName("Goblin Boss")
+	card = loader.getCardByName("Goblin Boss")
 	if not assert_test_not_null(card, "Synthetic Goblin Boss fixture should resolve through CardLoaderAL"):
 		return false
 	if not assert_test_equal(card.cardName, "Goblin Boss", "Legendary load issue"):
@@ -5229,35 +8359,36 @@ func test_card_loader():
 		return false
 	if not assert_test_equal(card.additionalCosts.size(), 1, "Goblin Boss fixture should retain its sacrifice cost"):
 		return false
-	card = CardLoaderAL.getCardByName("Growth")
+	card = loader.getCardByName("Growth")
 	if not assert_test_not_null(card, "Synthetic Growth fixture should resolve through CardLoaderAL"):
 		return false
 	if not assert_test_equal(card.spell_effects.size(), 1, "Growth fixture should parse its pump effect"):
 		return false
-	card = CardLoaderAL.getCardByName("Eyepatch the Pirate")
+	card = loader.getCardByName("Eyepatch the Pirate")
 	if not assert_test_not_null(card, "Synthetic Eyepatch fixture should resolve through CardLoaderAL"):
 		return false
 	if not assert_test_true(card.triggered_abilities.any(
 			func(ability: TriggeredAbility) -> bool: return ability.effect_type == EffectType.Type.CAST),
 			"Eyepatch fixture should parse its deck-casting trigger"):
 		return false
-	card = CardLoaderAL.getCardByName("Goblin Emblem")
+	card = loader.getCardByName("Goblin Emblem")
 	if not assert_test_not_null(card, "Synthetic Goblin Emblem fixture should resolve through CardLoaderAL"):
 		return false
 	if not assert_test_equal(card.replacement_abilities.size(), 1, "Goblin Emblem fixture should parse its token replacement"):
 		return false
-	card = CardLoaderAL.getCardByName("Bolt")
-	if not assert_test_not_null(card, "Bolt should resolve from its retained Neutral card file"):
+	card = loader.getCardByName("Bolt")
+	if not assert_test_not_null(card, "Bolt fixture should resolve from the regular pool"):
 		return false
 	if not assert_test_true(card.hasType(CardData.CardType.SPELL), "Bolt should remain a spell"):
 		return false
 	if not assert_test_equal(card.spell_effects.size(), 1, "Bolt should retain its parsed damage effect"):
 		return false
-	card = CardLoaderAL.getCardByName("Opp1")
-	if not assert_test_not_null(card, "Opponent card should load from the retained opponent card files"):
+	card = loader.getCardByName("Opp1")
+	if not assert_test_not_null(card, "Opponent fixture should load from the opponent pool"):
 		return false
 	if not assert_test_equal(card.cardName, "Opp1", "Opponent card load issue"):
 		return false
+	return true
 
 func test_original_stats_survive_modification_and_copying() -> bool:
 	var card: CardData = createCardFromName("Punglynd Pointholder", GameZone.e.HAND_PLAYER)
@@ -5272,8 +8403,11 @@ func test_original_stats_survive_modification_and_copying() -> bool:
 	return assert_test_equal([copy.get_original_stat("power"), copy.get_original_stat("goldCost"), copy.get_original_stat("durability")], [2, 1, 3], "Copies must preserve original stats rather than snapshotting modified values")
 
 func test_card_creation_isolated_scripts():
-	var gob1 = CardLoaderAL.getCardByName("Goblin Kid")
-	var gob2 = CardLoaderAL.getCardByName("Goblin Kid")
+	var loader := CardLoader.new()
+	loader.cardData.append(get_test_card_template("Goblin Kid"))
+	var gob1: CardData = loader.getCardByName("Goblin Kid")
+	var gob2: CardData = loader.getCardByName("Goblin Kid")
+	loader.free()
 	if not assert_test_not_null(gob1, "First synthetic Goblin Kid fixture should load"):
 		return false
 	if not assert_test_not_null(gob2, "Second synthetic Goblin Kid fixture should load"):
@@ -5287,61 +8421,112 @@ func test_card_creation_isolated_scripts():
 		return false
 	return true
 
+func test_card_loader_recursive_synthetic_directory() -> bool:
+	var root: String = "user://controller_loader_%d_%d" % [get_instance_id(), Time.get_ticks_usec()]
+	var nested: String = root.path_join("Neutral")
+	var card_path: String = nested.path_join("bolt.txt")
+	if not assert_test_false(DirAccess.dir_exists_absolute(root), "Synthetic loader directory must be new"):
+		return false
+	var root_error: Error = DirAccess.make_dir_absolute(root)
+	if not assert_test_equal(root_error, OK, "Synthetic loader root must be created"):
+		return false
+	var nested_error: Error = DirAccess.make_dir_absolute(nested)
+	var wrote_file: bool = false
+	if assert_test_equal(nested_error, OK, "Synthetic nested directory must be created"):
+		if assert_test_false(FileAccess.file_exists(card_path), "Synthetic card must not overwrite an existing file"):
+			var file: FileAccess = FileAccess.open(card_path, FileAccess.WRITE)
+			if assert_test_not_null(file, "Synthetic card file must be writable"):
+				wrote_file = true
+				file.store_string(TestCardFixtures.DEFINITIONS["bolt"])
+				assert_test_equal(file.get_error(), OK, "Synthetic card file must be written")
+				file.close()
+				var loader := CardLoader.new()
+				var dir: DirAccess = DirAccess.open(root)
+				if assert_test_not_null(dir, "Synthetic root must be readable"):
+					loader._load_cards_from_directory_recursive(root, dir, false, root)
+					var card: CardData = loader.getCardByName("BOLT")
+					if assert_test_not_null(card, "Recursive loading must find the nested card case-insensitively"):
+						assert_test_true(card.hasType(CardData.CardType.SPELL), "Loaded fixture must remain a spell")
+						assert_test_equal(card.spell_effects.size(), 1, "Loaded fixture must retain its parsed effect")
+					assert_test_equal(loader.cardData.size(), 1, "Recursive loading must register the card once")
+					assert_test_false(FileAccess.file_exists(root.path_join("bolt.txt")), "Nested card must not be at the root")
+				loader.free()
+	if wrote_file:
+		assert_test_equal(DirAccess.remove_absolute(card_path), OK, "Synthetic card must be removed")
+	if nested_error == OK:
+		assert_test_equal(DirAccess.remove_absolute(nested), OK, "Synthetic nested directory must be removed")
+	assert_test_equal(DirAccess.remove_absolute(root), OK, "Synthetic root must be removed")
+	return not current_test_failed
+
 func test_punglynd_default_deck_lists_available_cards() -> bool:
-	var deck_file := FileAccess.open("res://DeckData/Punglynd.json", FileAccess.READ)
-	if not assert_test_not_null(deck_file, "Punglynd default deck definition should be available"):
-		return false
-	var json := JSON.new()
-	var parse_result: Error = json.parse(deck_file.get_as_text())
-	deck_file.close()
-	if not assert_test_equal(parse_result, OK, "Punglynd default deck definition should be valid JSON"):
-		return false
-
-	var deck_data: Dictionary = json.data
-	var card_names: Array[String] = []
-	for entry: Variant in deck_data.get("cards", []):
-		if not assert_test_equal(typeof(entry), TYPE_DICTIONARY, "Configured cards must be objects, not legacy strings"):
-			return false
-		if not assert_test_equal(typeof(entry.get("card")), TYPE_STRING, "Configured card objects must name a card"):
-			return false
-		var count: Variant = entry.get("count")
-		if not assert_test_true((typeof(count) == TYPE_INT or typeof(count) == TYPE_FLOAT) and count >= 0 and floor(count) == count, "Configured cards must specify a nonnegative integer count"):
-			return false
-		card_names.append(entry["card"])
-	if not assert_test_true("Warflag" not in card_names, "Removed Warflag must not remain in the Punglynd deck list"):
-		return false
-	if not assert_test_true("For those who come after" not in card_names, "Removed For those who come after must not remain in the Punglynd deck list"):
-		return false
-	if not assert_test_true("Bolt" in card_names, "Bolt should remain in the Punglynd deck after moving to Neutral"):
-		return false
-
-	for card_name: String in card_names:
-		if not assert_test_not_null(CardLoaderAL.getCardByName(card_name),
-				"Punglynd deck card must resolve from the available card files: " + card_name):
-			return false
-	if not assert_test_true(FileAccess.file_exists("res://Cards/Cards/Neutral/bolt.txt"),
-			"Bolt should be stored in the Neutral card directory"):
-		return false
-	return assert_test_false(FileAccess.file_exists("res://Cards/Cards/bolt.txt"),
-			"Bolt should no longer be stored at the Cards/Cards root")
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var loaded: bool = _load_synthetic_deck_config(config, _synthetic_player_deck_definition())
+	if assert_test_true(loaded, "Synthetic player deck JSON must load"):
+		var builder: PlayerDeckBuildingData = config.player_deck_building_data
+		assert_test_equal(builder.owned_card_names, ["Bolt", "Goblin Kid", "Punglynd Childbearer"],
+			"Configured card membership and order must be preserved")
+		assert_test_equal(builder.configured_card_counts,
+			{"Bolt": 1, "Goblin Kid": 2, "Punglynd Childbearer": 1},
+			"Configured counts must remain attached to their names")
+		var built: DeckList = builder.build_deck_list()
+		assert_test_equal(_card_names(built.deck_cards),
+			["Bolt", "Goblin Kid", "Goblin Kid", "Punglynd Childbearer"],
+			"Building must resolve test fixtures and expand counts in order")
+		assert_test_equal(built.extra_deck_cards.size(), 0, "The fixture contains no legendary cards")
+	config.free()
+	return not current_test_failed
 
 const DECK_COUNT_CONFIG_SCRIPT = preload("res://Shared/scripts/DeckConfig.gd")
 
-func _read_punglynd_count_definition() -> Dictionary:
-	var file: FileAccess = FileAccess.open("res://DeckData/Punglynd.json", FileAccess.READ)
-	if not assert_test_not_null(file, "Actual Punglynd configuration must be readable"):
-		return {}
-	var json: JSON = JSON.new()
-	var error: Error = json.parse(file.get_as_text())
+func _synthetic_player_deck_definition() -> Dictionary:
+	return {
+		"name": "Punglynd",
+		"limits": [
+			{"color": "Red", "rarity": "Common", "count": 3},
+			{"color": "Red", "rarity": "Uncommon", "count": 2},
+			{"color": "Red", "rarity": "Rare", "count": 1},
+			{"color": "Red", "rarity": "Mythic", "count": 1},
+		],
+		"cards": [
+			{"card": "Bolt", "count": 1},
+			{"card": "Goblin Kid", "count": 2},
+			{"card": "Punglynd Childbearer", "count": 1},
+		],
+	}
+
+func _write_unique_test_json(label: String, definition: Dictionary) -> String:
+	var path: String = "user://controller_%s_%d_%d.json" % [label, get_instance_id(), Time.get_ticks_usec()]
+	if not assert_test_false(FileAccess.file_exists(path), "Synthetic JSON must not overwrite an existing file"):
+		return ""
+	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if not assert_test_not_null(file, "Synthetic JSON must be writable"):
+		return ""
+	file.store_string(JSON.stringify(definition))
+	var write_error: Error = file.get_error()
 	file.close()
-	if not assert_test_equal(error, OK, "Actual Punglynd configuration must parse"):
-		return {}
-	return json.data
+	if not assert_test_equal(write_error, OK, "Synthetic JSON must be written"):
+		_remove_test_json(path)
+		return ""
+	return path
+
+func _remove_test_json(path: String) -> void:
+	assert_test_equal(DirAccess.remove_absolute(path), OK, "Synthetic JSON must be removed")
+	assert_test_false(FileAccess.file_exists(path), "Synthetic JSON must not survive the test")
+
+func _load_synthetic_deck_config(config: Node, definition: Dictionary) -> bool:
+	var path: String = _write_unique_test_json("deck", definition)
+	if path.is_empty():
+		return false
+	var loaded: bool = config.load_deck_from_file(path)
+	_remove_test_json(path)
+	return loaded
 
 # Use a private loader instance, never the scene-persistent DeckConfigAL.
 # The fixture exists only in user:// during this call and is removed even on rejection.
 func _load_deck_count_fixture(config: Node, definition: Dictionary) -> bool:
 	var path: String = "user://player_deck_count_regression.json"
+	if not assert_test_false(FileAccess.file_exists(path), "Deck count fixture must not overwrite an existing file"):
+		return false
 	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
 	if not assert_test_not_null(file, "Deck count fixture must be writable"):
 		return false
@@ -5368,28 +8553,28 @@ func _deck_count_fixture_definition() -> Dictionary:
 
 func test_player_deck_config_counts_load_punglynd() -> bool:
 	var config := DECK_COUNT_CONFIG_SCRIPT.new()
-	var loaded: bool = config.load_deck_from_file("res://DeckData/Punglynd.json")
-	assert_test_true(loaded, "The actual Punglynd file must load through DeckConfig")
+	var definition: Dictionary = _synthetic_player_deck_definition()
+	var loaded: bool = _load_synthetic_deck_config(config, definition)
+	assert_test_true(loaded, "The synthetic deck file must load through DeckConfig")
 	if loaded:
 		var builder: PlayerDeckBuildingData = config.player_deck_building_data
 		assert_test_equal(config.current_archetype_id, "punglynd", "Loader must select the archetype")
-		var definition: Dictionary = _read_punglynd_count_definition()
 		var names: Array[String] = []
 		var expected_total: int = 0
 		for entry: Dictionary in definition.get("cards", []):
 			names.append(entry["card"])
 			expected_total += int(entry["count"])
-			assert_test_equal(builder.configured_card_counts.get(entry["card"]), int(entry["count"]), "Loader must preserve the actual file's explicit count")
+			assert_test_equal(builder.configured_card_counts.get(entry["card"]), int(entry["count"]), "Loader must preserve the fixture's explicit count")
 		assert_test_equal(builder.owned_card_names, names, "Loader must own the configured names exactly once")
 		var limits: Array[int] = []
 		for rarity: CardData.Rarity in [CardData.Rarity.COMMON, CardData.Rarity.UNCOMMON, CardData.Rarity.RARE, CardData.Rarity.MYTHIC]:
 			limits.append(builder.get_limit(CardData.CardColor.RED, rarity))
-		assert_test_equal(limits, [3, 2, 1, 1], "Existing Punglynd limits must remain unchanged")
+		assert_test_equal(limits, [3, 2, 1, 1], "Synthetic limits must load unchanged")
 		var built: DeckList = builder.build_deck_list()
 		assert_test_equal(built.deck_cards.size(), expected_total, "Explicit file counts, not rarity limits, define one batch")
-		assert_test_equal(built.extra_deck_cards.size(), 0, "Current default Punglynd cards are not legendary")
+		assert_test_equal(built.extra_deck_cards.size(), 0, "The fixture contains no legendary cards")
 		for entry: Dictionary in definition.get("cards", []):
-			assert_test_equal(_count_cards_by_name(built.deck_cards, entry["card"]), int(entry["count"]), "Built list must reflect the actual configured count: " + entry["card"])
+			assert_test_equal(_count_cards_by_name(built.deck_cards, entry["card"]), int(entry["count"]), "Built list must reflect the configured count: " + entry["card"])
 	config.free()
 	return not current_test_failed
 
@@ -5466,7 +8651,10 @@ func test_player_deck_config_counts_limits_overrides_and_copies() -> bool:
 			assert_test_true(built.deck_cards[0] != rebuilt.deck_cards[0] and built.extra_deck_cards[0] != rebuilt.extra_deck_cards[0], "Separate builds must create independent cards")
 			assert_test_equal(rebuilt.deck_cards[0].cardName, "Bolt", "Mutations must not leak across builds")
 			assert_test_equal(rebuilt.extra_deck_cards[0].cardName, "Punglynd Prince", "Extra-deck mutations must not leak across builds")
-			assert_test_equal(CardLoaderAL.getCardByName("Bolt").colors, [CardData.CardColor.RED], "Building/mutating copies must not alter the loader template")
+			var loader_templates: Array[CardData] = CardLoaderAL.cardData.filter(
+				func(card: CardData) -> bool: return card.cardName == "Bolt")
+			if assert_test_equal(loader_templates.size(), 1, "The fixture loader must contain one Bolt template"):
+				assert_test_equal(loader_templates[0].colors, [CardData.CardColor.RED], "Building/mutating copies must not alter the loader template")
 		builder.set_card_count_override("Bolt", 1)
 		assert_test_equal(builder.get_card_count_override("Bolt"), 1, "Override equal to maximum must not be erased when configured default is two")
 		assert_test_equal(_count_cards_by_name(builder.build_deck_list().deck_cards, "Bolt"), 1, "User override one must not silently revert to two")
@@ -5495,17 +8683,15 @@ func test_player_deck_config_counts_limits_overrides_and_copies() -> bool:
 
 func test_player_deck_config_counts_coordinator_initial_and_refill() -> bool:
 	var config := DECK_COUNT_CONFIG_SCRIPT.new()
-	var definition: Dictionary = _read_punglynd_count_definition()
-	# Keep the requested count-two scenario stable if a user edits their default
-	# quantities. This fixture still passes through the actual file loader/builder.
+	var definition: Dictionary = _synthetic_player_deck_definition()
+	# Exercise the file loader and builder with two of each fixture.
 	for entry: Dictionary in definition.get("cards", []):
 		entry["count"] = 2
-	var loaded: bool = _load_deck_count_fixture(config, definition)
+	var loaded: bool = _load_synthetic_deck_config(config, definition)
 	assert_test_true(loaded, "Coordinator regression must load explicit count-two configuration")
 	if loaded:
 		var builder: PlayerDeckBuildingData = config.player_deck_building_data
-		# The default file has no legendary; use the real legendary card definition
-		# to exercise the unchanged extra-deck one-batch behavior too.
+		# Also exercise the legendary fixture's extra-deck one-batch behavior.
 		builder.add_configured_card("Punglynd Prince", 2)
 		var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
 		runtime.game_data.playerDeckList = builder.build_deck_list()
@@ -6024,7 +9210,7 @@ func test_bolt_spell_empty_board():
 func test_deck_card_player_control():
 	"""Test that cards drawn from deck have correct player control"""
 	# Add a card to player deck
-	var test_card_data = CardLoaderAL.getCardByName("Goblin")
+	var test_card_data = get_test_card_template("Goblin")
 	addCardToDeck(test_card_data, true)  # Add to player deck
 	
 	# Get initial hand count
@@ -6055,7 +9241,7 @@ func test_deck_card_player_control():
 func test_deck_card_opponent_control():
 	"""Test that cards drawn from opponent deck have correct opponent control"""
 	# Add a card to opponent deck
-	var test_card_data = CardLoaderAL.getCardByName("Goblin")
+	var test_card_data = get_test_card_template("Goblin")
 	addCardToDeck(test_card_data, false)  # Add to opponent deck
 	
 	# Get initial opponent hand count
@@ -6087,7 +9273,7 @@ func test_deck_card_opponent_control():
 func test_player_card_payment():
 	"""Test that player controlled cards use player gold for payment"""
 	# Add a card to player deck and draw it
-	var test_card_data = CardLoaderAL.getCardByName("Goblin Pair")  # Costs 1 gold
+	var test_card_data = get_test_card_template("Goblin Pair")  # Costs 1 gold
 	addCardToDeck(test_card_data, true)
 	
 	# Set initial gold
@@ -6125,9 +9311,9 @@ func test_deck_draw_order():
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	
 	# Add three different cards to deck in specific order
-	var card1_data = CardLoaderAL.getCardByName("Goblin")
-	var card2_data = CardLoaderAL.getCardByName("Goblin Pair") 
-	var card3_data = CardLoaderAL.getCardByName("Bolt")
+	var card1_data = get_test_card_template("Goblin")
+	var card2_data = get_test_card_template("Goblin Pair")
+	var card3_data = get_test_card_template("Bolt")
 	
 	# Add cards to deck using helper method - card1 should be at index 0 (top), card3 at index 2 (bottom)
 	addCardToDeck(card1_data, true)  # Index 0 - should be drawn first
@@ -8217,15 +11403,19 @@ func test_player_deck_building_data() -> bool:
 	var blue_common       = _make_raw_card("TestBlueCommon",     [CardData.CardColor.BLUE],                          CardData.Rarity.COMMON,   [CardData.CardType.CREATURE])
 	var black_blue_common = _make_raw_card("TestBlackBlueCommon",[CardData.CardColor.BLACK, CardData.CardColor.BLUE],CardData.Rarity.COMMON,   [CardData.CardType.CREATURE])
 	
-	# --- Register in CardLoader so getCardByName can resolve them by name ---
+	# PlayerDeckBuildingData uses the autoload, so replace its lookup pools for
+	# this scenario and restore their exact contents after the assertions.
+	var saved_regular: Array[CardData] = CardLoaderAL.cardData.duplicate()
+	var saved_legendary: Array[CardData] = CardLoaderAL.extraDeckCardData.duplicate()
+	var saved_tokens: Array[CardData] = CardLoaderAL.tokensData.duplicate()
+	var saved_opponents: Array[CardData] = CardLoaderAL.opponentCards.duplicate()
 	var regular_cards: Array[CardData]  = [red_common_a, red_common_b, red_uncommon, red_rare,
 											red_blue_common, blue_common, black_blue_common, red_leg_mythic_1]
 	var legendary_cards: Array[CardData] = [red_leg_mythic_2]
-	
-	for card in regular_cards:
-		CardLoaderAL.cardData.push_back(card)
-	for card in legendary_cards:
-		CardLoaderAL.extraDeckCardData.push_back(card)
+	CardLoaderAL.cardData.assign(regular_cards)
+	CardLoaderAL.extraDeckCardData.assign(legendary_cards)
+	CardLoaderAL.tokensData.clear()
+	CardLoaderAL.opponentCards.clear()
 	
 	# --- Build PlayerDeckBuildingData ---
 	var builder = PlayerDeckBuildingData.new()
@@ -8284,8 +11474,11 @@ func test_player_deck_building_data() -> bool:
 	assert_test_equal(_count_cards_by_name(deck_list.extra_deck_cards, "TestRedLegMythic2"), 4,
 		"TestRedLegMythic2: Red Common limit=4 → 4 copies in extra deck")
 	
-	# --- Cleanup: reload CardLoader to remove test cards ---
-	CardLoaderAL.load_all_cards()
+	# Restore the snapshot rather than reloading editable production files.
+	CardLoaderAL.cardData.assign(saved_regular)
+	CardLoaderAL.extraDeckCardData.assign(saved_legendary)
+	CardLoaderAL.tokensData.assign(saved_tokens)
+	CardLoaderAL.opponentCards.assign(saved_opponents)
 	
 	return not current_test_failed
 
@@ -9129,11 +12322,11 @@ func test_player_deck_refill_end_of_turn() -> bool:
 	await game.onTurnStart()
 	await test_runner.get_tree().process_frame
 
-	# Three combat draws happen before refill; the next turn draws three more.
+	# Empty tied combats draw nothing; the next turn draws three after refill.
 	var deck_size_after_turn = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
-	var expected_deck_size = deck_size_after_draw - 3 + full_deck_size - 3
+	var expected_deck_size = deck_size_after_draw + full_deck_size - 3
 	if not assert_test_equal(deck_size_after_turn, expected_deck_size,
-			"Deck must account for combat draws before refill and turn-start draws afterward"):
+			"Deck must account for tied combats, refill, and the turn-start draws"):
 		return false
 	print("  ✅ Deck refilled: ", deck_size_after_turn, " cards")
 
@@ -9238,10 +12431,10 @@ func test_consumable_cards_match_start_and_refill() -> bool:
 	await test_runner.get_tree().process_frame
 
 	# Step 6: Verify refill occurred with regular cards only
-	# Four remaining - three combat draws + four refilled cards - three turn draws.
+	# Four remaining + four refilled cards - three turn draws; tied combats draw nothing.
 	var deck_size_after_turn = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size()
-	if not assert_test_equal(deck_size_after_turn, 2,
-			"Deck must account for three combat draws and three turn draws around the regular-card refill"):
+	if not assert_test_equal(deck_size_after_turn, 5,
+			"Deck must account for tied combats and turn draws around the regular-card refill"):
 		return false
 	print("  ✅ Deck refilled to expected size without re-adding consumables")
 
@@ -10287,7 +13480,7 @@ func test_in_place_replacement_changes_token_event_owner() -> bool:
 
 func test_turn_draw_owner_is_explicit_and_source_free() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
 	var deck_card: CardData = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)[0]
 	deck_card.playerControlled = false
 	var provider: CardData = _rest_scenario_creature("Draw Replacement", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
@@ -10309,7 +13502,7 @@ func test_source_free_replacement_retains_lieutenant_resources() -> bool:
 	target.receiveDamage(1)
 	var provider: CardData = _rest_scenario_creature("Player Replacement", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(lieutenant.deck_zone).clear()
-	var drawn_card: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), lieutenant.deck_zone, false)
+	var drawn_card: CardData = game.createCardData(get_test_card_template("Goblin"), lieutenant.deck_zone, false)
 	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(
 		provider, {"EventType": EffectType.Type.HEAL},
 		{"svar_data": {"effect_type": "AddGold", "parameters": {
@@ -10332,7 +13525,7 @@ func test_draw_owner_change_preserves_trigger_ability_ownership() -> bool:
 	var source: CardData = _rest_scenario_creature("Player Draw Source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var provider: CardData = _rest_scenario_creature("Opponent Draw Owner", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).clear()
-	var drawn_card: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_OPPONENT, false)
+	var drawn_card: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_OPPONENT, false)
 	var takeover: _TakeEventOwnershipReplacement = _TakeEventOwnershipReplacement.new(
 		provider, {"EventType": EffectType.Type.DRAW}, {})
 	var capture: _CaptureTriggerContextReplacement = _CaptureTriggerContextReplacement.new(
@@ -10361,7 +13554,7 @@ func test_turn_draw_movement_can_change_owner_and_notify_once() -> bool:
 	var provider: CardData = _rest_scenario_creature("Draw Movement Owner", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var observer: CardData = _rest_scenario_creature("Player Draw Observer", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	var drawn_card: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var drawn_card: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
 	var takeover: _TakeEventOwnershipReplacement = _TakeEventOwnershipReplacement.new(
 		provider, {"EventType": EffectType.Type.MOVE_CARD}, {})
 	var capture: _CaptureTriggerContextReplacement = _CaptureTriggerContextReplacement.new(
@@ -10465,7 +13658,7 @@ func test_replacement_lineage_forks_for_each_event() -> bool:
 
 func test_successful_damage_to_draw_replacement_runs_if_you_do() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
 	var source: CardData = _rest_scenario_creature("Replacement Followup", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var target: CardData = _rest_scenario_creature("Replacement Target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(
@@ -10484,7 +13677,7 @@ func test_successful_damage_to_draw_replacement_runs_if_you_do() -> bool:
 
 func test_replacement_lineage_is_inherited_by_draw_movement() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
 	var source: CardData = _rest_scenario_creature("Movement Lineage", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(
 		source, {"EventType": EffectType.Type.MOVE_CARD},
@@ -10599,8 +13792,8 @@ func test_when_you_do_continuation_is_queued() -> bool:
 
 func test_draw_trigger_context_distinguishes_turn_and_effect() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
-	addCardToDeck(CardLoaderAL.getCardByName("Bolt"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
+	addCardToDeck(get_test_card_template("Bolt"), true)
 	var owner: CardData = _rest_scenario_creature("Draw Context", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var capture: _CaptureTriggerContextReplacement = _CaptureTriggerContextReplacement.new(
 		owner, {"EventType": EffectType.Type.ADD_GOLD}, {})
@@ -10611,7 +13804,7 @@ func test_draw_trigger_context_distinguishes_turn_and_effect() -> bool:
 	ability.register_to_game(game)
 	await game.drawCard(1, true, "TurnStart")
 	await EffectFactory.execute_effect(EffectType.Type.DRAW, {"Amount": 1}, owner, game)
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
 	var moved_card: CardData = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)[0]
 	await game.execute_move_card(moved_card, GameZone.e.HAND_PLAYER, GameZone.e.DECK_PLAYER, -1, "Move", owner)
 	game.runtime.replacements.unregister_replacement_effect(capture)
@@ -10687,8 +13880,8 @@ func test_weaken_event_replacement_is_per_card() -> bool:
 
 func test_draw_effect_queues_each_draw_trigger_until_complete() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
-	addCardToDeck(CardLoaderAL.getCardByName("Bolt"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
+	addCardToDeck(get_test_card_template("Bolt"), true)
 	var owner: CardData = _rest_scenario_creature("Draw Trigger", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var ability: TriggeredAbility = TriggeredAbility.new(owner, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
 	ability.exhausts_on_use = false
@@ -10709,8 +13902,8 @@ func test_draw_effect_queues_each_draw_trigger_until_complete() -> bool:
 
 func test_system_draw_queues_each_draw_trigger_until_batch_complete() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
-	addCardToDeck(CardLoaderAL.getCardByName("Bolt"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
+	addCardToDeck(get_test_card_template("Bolt"), true)
 	var owner: CardData = _rest_scenario_creature("System Draw Trigger", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var ability: TriggeredAbility = TriggeredAbility.new(owner, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
 	ability.exhausts_on_use = false
@@ -10851,7 +14044,7 @@ func test_draw_quantity_modifiers_compose_and_preserve_notifications() -> bool:
 	var provider: CardData = _rest_scenario_creature("Composed Quantity", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	for i in range(6):
-		addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+		addCardToDeck(get_test_card_template("Goblin"), true)
 	var count_script = preload("res://Shared/scripts/Abilities/ReplacementEffects/ReplaceNumericParameterEffect.gd")
 	var add: ReplacementEffect = count_script.new(provider,
 		{"EventType": EffectType.Type.DRAW, "DrawStage": "Instruction"}, {"Type": "Add", "Amount": 1})
@@ -10895,7 +14088,7 @@ func test_top_card_movement_is_replaceable_draw_for_all_decks() -> bool:
 	var hands: Array[GameZone.e] = [GameZone.e.HAND_PLAYER, GameZone.e.HAND_COMMANDER, GameZone.e.HAND_COMMANDER, GameZone.e.HAND_AGGRO, GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO]
 	for i in range(decks.size()):
 		game.game_data.get_cards_in_zone(decks[i]).clear()
-		var top: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), decks[i], i == 0)
+		var top: CardData = game.createCardData(get_test_card_template("Goblin"), decks[i], i == 0)
 		var moved: bool = await game.execute_move_card(top, hands[i], decks[i])
 		if not assert_test_false(moved, "Draw prevention/substitution must intercept top-card movement before the move"):
 			return false
@@ -10919,8 +14112,8 @@ func test_search_moves_never_trigger_or_use_draw_replacements() -> bool:
 		var deck_zone: GameZone.e = GameZone.e.DECK_PLAYER if side else GameZone.e.DECK_OPPONENT
 		var hand_zone: GameZone.e = GameZone.e.HAND_PLAYER if side else GameZone.e.HAND_COMMANDER
 		game.game_data.get_cards_in_zone(deck_zone).clear()
-		var top: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), deck_zone, side)
-		var next: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), deck_zone, side)
+		var top: CardData = game.createCardData(get_test_card_template("Goblin"), deck_zone, side)
+		var next: CardData = game.createCardData(get_test_card_template("Bolt"), deck_zone, side)
 		await game.execute_move_card(next, hand_zone, deck_zone, -1, "Search", provider)
 		await game.execute_move_card(top, hand_zone, deck_zone, -1, "Search", provider)
 		if not assert_test_equal(game.game_data.get_card_zone(top), hand_zone, "Searching for the top card must still bypass draw prevention"):
@@ -10944,13 +14137,13 @@ func test_search_move_effect_and_dsl_preserve_search_classification() -> bool:
 	if not assert_test_equal(parsed["effect_parameters"].get("Cause"), "Search", "The card DSL must expose search classification"):
 		return false
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	var top: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var top: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
 	var params: Dictionary = parsed["effect_parameters"].duplicate()
 	params["Targets"] = [top]
 	await EffectFactory.execute_effect(EffectType.Type.MOVE_CARD, params, source, game)
 	if not assert_test_equal(game.game_data.get_card_zone(top), GameZone.e.HAND_PLAYER, "An explicitly classified search effect must not be prevented as a draw"):
 		return false
-	var next: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var next: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
 	params.erase("Cause")
 	params["Targets"] = [next]
 	await EffectFactory.execute_effect(EffectType.Type.MOVE_CARD, params, source, game)
@@ -10962,8 +14155,8 @@ func test_search_move_effect_and_dsl_preserve_search_classification() -> bool:
 func test_non_top_movement_is_not_regular_draw() -> bool:
 	var source: CardData = _rest_scenario_creature("Non-top Movement", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
-	var selected: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var selected: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(
 		source, {"EventType": EffectType.Type.DRAW}, {})
 	game.runtime.replacements.register_replacement_effect(replacement)
@@ -10986,8 +14179,8 @@ class _ReplaceFirstDraw extends _SubstituteEventReplacement:
 func test_draw_sequence_reads_current_top_after_each_replacement() -> bool:
 	var provider: CardData = _rest_scenario_creature("First Draw Replacement", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	var top: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
-	var next: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	var top: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var next: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var replacement: _ReplaceFirstDraw = _ReplaceFirstDraw.new(
 		provider, {"EventType": EffectType.Type.DRAW},
 		{"svar_data": {"effect_type": "AddGold", "parameters": {"Amount": 1}}})
@@ -11011,7 +14204,7 @@ func test_quantity_modified_ability_draw_and_lieutenant_draw() -> bool:
 	game.runtime.replacements.register_replacement_effect(replacement)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	for i in range(4):
-		addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+		addCardToDeck(get_test_card_template("Goblin"), true)
 	await EffectFactory.execute_effect(EffectType.Type.DRAW, {"Amount": 2}, source, game)
 	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size(), 0, "Ability draw quantities should be modified before individual draws"):
 		return false
@@ -11019,7 +14212,7 @@ func test_quantity_modified_ability_draw_and_lieutenant_draw() -> bool:
 	game.game_data.get_cards_in_zone(lieutenant.deck_zone).clear()
 	var cards: Array[CardData] = []
 	for i in range(4):
-		cards.append(game.createCardData(CardLoaderAL.getCardByName("Goblin"), lieutenant.deck_zone, false))
+		cards.append(game.createCardData(get_test_card_template("Goblin"), lieutenant.deck_zone, false))
 	await game.drawLieutenantCards(lieutenant, 2)
 	game.runtime.replacements.unregister_replacement_effect(replacement)
 	for card: CardData in cards:
@@ -11033,8 +14226,8 @@ func test_top_movement_draw_replacement_can_change_resolving_owner() -> bool:
 	var provider: CardData = _rest_scenario_creature("Top Draw Takeover", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).clear()
-	var original: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
-	var stolen_draw: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_OPPONENT, false)
+	var original: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var stolen_draw: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_OPPONENT, false)
 	var replacement: _TakeEventOwnershipReplacement = _TakeEventOwnershipReplacement.new(
 		provider, {"EventType": EffectType.Type.DRAW}, {})
 	game.runtime.replacements.register_replacement_effect(replacement)
@@ -11046,7 +14239,7 @@ func test_top_movement_draw_replacement_can_change_resolving_owner() -> bool:
 
 func test_short_deck_and_zero_draw_outcomes() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
 	var result: Dictionary = await game.drawCard(2, true)
 	if not assert_test_equal(result["cards"].size(), 1, "Drawing from a short deck must report only actual draws"):
 		return false
@@ -11060,7 +14253,7 @@ func test_short_deck_and_zero_draw_outcomes() -> bool:
 func test_search_moves_still_allow_movement_replacements() -> bool:
 	var source: CardData = _rest_scenario_creature("Search Movement Provider", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	var top: CardData = game.createCardData(CardLoaderAL.getCardByName("Goblin"), GameZone.e.DECK_PLAYER, true)
+	var top: CardData = game.createCardData(get_test_card_template("Goblin"), GameZone.e.DECK_PLAYER, true)
 	var replacement: _SubstituteEventReplacement = _SubstituteEventReplacement.new(
 		source, {"EventType": EffectType.Type.MOVE_CARD}, {})
 	game.runtime.replacements.register_replacement_effect(replacement)
@@ -11074,7 +14267,7 @@ func test_replacing_individual_draw_with_more_draws_preserves_lineage() -> bool:
 	var source: CardData = _rest_scenario_creature("Nested Draw Quantity", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	for i in range(8):
-		addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
+		addCardToDeck(get_test_card_template("Goblin"), true)
 	var count_script = preload("res://Shared/scripts/Abilities/ReplacementEffects/ReplaceNumericParameterEffect.gd")
 	var quantity: ReplacementEffect = count_script.new(source,
 		{"EventType": EffectType.Type.DRAW, "DrawStage": "Instruction"}, {"Type": "Multiply", "Amount": 2})
@@ -11100,8 +14293,8 @@ func test_replacing_individual_draw_with_more_draws_preserves_lineage() -> bool:
 
 func test_cancelled_draw_retries_current_top_card() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
-	addCardToDeck(CardLoaderAL.getCardByName("Goblin"), true)
-	addCardToDeck(CardLoaderAL.getCardByName("Bolt"), true)
+	addCardToDeck(get_test_card_template("Goblin"), true)
+	addCardToDeck(get_test_card_template("Bolt"), true)
 	var deck: Array[CardData] = game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)
 	var cancelled: CardData = deck[0]
 	var drawn: CardData = deck[1]
@@ -11753,7 +14946,7 @@ func test_replacement_filters_reject_unsupported_syntax() -> bool:
 	return true
 
 func test_childbearer_redirects_damage_until_end_of_turn() -> bool:
-	var template: CardData = CardLoaderAL.getCardByName("Punglynd Childbearer")
+	var template: CardData = get_test_card_template("Punglynd Childbearer")
 	if not assert_test_not_null(template, "Childbearer must load"):
 		return false
 	if not assert_test_equal(template.activated_abilities.size(), 1, "Childbearer must have its damage redirection ability"):
@@ -11781,7 +14974,7 @@ func test_childbearer_redirects_damage_until_end_of_turn() -> bool:
 	return assert_test_equal(target.damage, 1, "The effect must expire at end of turn")
 
 func test_childbearer_redirection_ends_when_target_leaves_play() -> bool:
-	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var source: CardData = game.createCardData(get_test_card_template("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	source._power = 20
 	source._toughness = 20
 	var target: CardData = _rest_scenario_creature("Leaving Protected Creature", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -11797,7 +14990,7 @@ func test_childbearer_redirection_ends_when_target_leaves_play() -> bool:
 	return assert_test_equal(target.damage, 1, "A returned creature receives damage normally")
 
 func test_childbearer_rejects_invalid_ability_target() -> bool:
-	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var source: CardData = game.createCardData(get_test_card_template("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var target: CardData = _rest_scenario_creature("Invalid Target", GameZone.e.GRAVEYARD_PLAYER, true)
 	var selections := MatchSelections.CardPlaySelections.new()
 	selections.ability_targets.append(target)
@@ -11806,7 +14999,7 @@ func test_childbearer_rejects_invalid_ability_target() -> bool:
 	return assert_test_equal(game.runtime.replacements.get_effect_count(), 0, "Invalid targeting must not register an effect")
 
 func test_childbearer_redirection_ends_when_source_leaves_play() -> bool:
-	var source: CardData = game.createCardData(CardLoaderAL.getCardByName("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var source: CardData = game.createCardData(get_test_card_template("Punglynd Childbearer"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	source._power = 20
 	source._toughness = 20
 	var target: CardData = _rest_scenario_creature("Protected Target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -12019,7 +15212,7 @@ func test_cast_nested_movements_preserve_replacement_lineage() -> bool:
 
 func test_effect_cast_executes_preselected_spell_targets() -> bool:
 	var target: CardData = _rest_scenario_creature("Effect Cast Target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
-	var spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	var spell: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {
 		"Target": "Self", "SpellTargets": [target]
 	}, spell, game)
@@ -12130,7 +15323,7 @@ func test_nested_cast_damage_records_reach_enclosing_continuation() -> bool:
 
 func test_cast_success_is_independent_of_spell_instruction_failure() -> bool:
 	var target: CardData = _rest_scenario_creature("Prevented Spell Target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
-	var spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	var spell: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var cancellation: _CancelHealReplacementEffect = _CancelHealReplacementEffect.new(
 		target, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
 	game.runtime.replacements.register_replacement_effect(cancellation)
@@ -12150,7 +15343,7 @@ func test_cast_success_is_independent_of_spell_instruction_failure() -> bool:
 func test_invalid_preselected_spell_slots_fail_before_payment() -> bool:
 	var invalid_target: CardData = _rest_scenario_creature("Graveyard Slot Target", GameZone.e.GRAVEYARD_PLAYER, true)
 	for slot_case: int in range(2):
-		var spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.HAND_PLAYER, true)
+		var spell: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.HAND_PLAYER, true)
 		var selections: MatchSelections.CardPlaySelections = MatchSelections.CardPlaySelections.new()
 		match slot_case:
 			0:
@@ -12165,7 +15358,7 @@ func test_invalid_preselected_spell_slots_fail_before_payment() -> bool:
 			return false
 		if not assert_test_equal(spell.current_zone, GameZone.e.HAND_PLAYER, "An invalid target selection must leave the spell uncast"):
 			return false
-	var effect_spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	var effect_spell: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var effect_result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {
 		"Target": "Self", "SpellTargets": [null]
 	}, effect_spell, game)
@@ -12204,7 +15397,7 @@ func test_queued_cast_snapshots_target_slots_and_excludes_deferred_records() -> 
 func test_effect_cast_decline_leaves_spell_uncast() -> bool:
 	_rest_scenario_creature("Declined Spell Target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	_rest_scenario_creature("Alternative Spell Target", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
-	var spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	var spell: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var cancel: Callable = func(): game.selection_manager.call_deferred("cancel_selection")
 	game.selection_manager.selection_started.connect(cancel, CONNECT_ONE_SHOT)
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {"Target": "Self"}, spell, game)
@@ -12213,7 +15406,7 @@ func test_effect_cast_decline_leaves_spell_uncast() -> bool:
 	return assert_test_equal(spell.current_zone, GameZone.e.DECK_PLAYER, "A cancelled effect cast must not consume the spell")
 
 func test_effect_cast_missing_mandatory_target_reports_failure() -> bool:
-	var spell: CardData = game.createCardData(CardLoaderAL.getCardByName("Bolt"), GameZone.e.DECK_PLAYER, true)
+	var spell: CardData = game.createCardData(get_test_card_template("Bolt"), GameZone.e.DECK_PLAYER, true)
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {"Target": "Self"}, spell, game)
 	if not assert_test_equal(result.status, OperationResult.Status.FAILED, "A mandatory spell with no eligible targets must fail rather than report a completed cast"):
 		return false
@@ -13096,6 +16289,61 @@ func test_custom_countdown_zero_trigger_resolves_before_sacrifice() -> bool:
 
 	return true
 
+func test_bookkeeping_no_effect_event_leaves_no_internal_stack_entries() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Inactive bookkeeping\nTypes:Relic\nCardText:No countdown or artifact.")
+	var source: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var before: int = game.game_data.player_gold.value
+	game.runtime.event_batch_depth += 1
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.BEGINNING_OF_TURN, null)
+	game.runtime.event_batch_depth -= 1
+	if not assert_test_equal([source.countdown, game.trigger_queue.size(), game.game_data.player_gold.value],
+			[0, 0, before], "An inactive countdown and non-artifact must create no stack work"):
+		return false
+	await game.resolve_queue()
+	return assert_test_equal([source.current_zone, game.trigger_queue.size()],
+			[GameZone.e.LOCATION_1_PLAYER_CAMP, 0], "A no-effect event must not sacrifice its source")
+
+func test_bookkeeping_replaced_and_prevented_ticks_across_events() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data("Name:Replacement clock\nTypes:Relic")
+	var zero := TriggeredAbility.new(template, TriggeredAbility.GameEventType.COUNTDOWN_REACHED_ZERO, EffectType.Type.ADD_GOLD)
+	zero.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	zero.effect_parameters = {"Amount": 7}
+	template.triggered_abilities.append(zero)
+	var modified: CardData = game.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var prevented: CardData = game.createCardData(template, GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	modified.countdown = 3
+	prevented.countdown = 1
+	var doubled := _SelfHealReplacementEffect.new(modified, {"EventType": EffectType.Type.COUNTDOWN_TICK}, {})
+	var blocked := _TargetedSubstituteReplacement.new(prevented, {"EventType": EffectType.Type.COUNTDOWN_TICK}, {})
+	blocked.target = prevented
+	game.runtime.replacements.register_replacement_effect(doubled)
+	game.runtime.replacements.register_replacement_effect(blocked)
+	var observer: CardData = game.createCardData(
+		CardLoaderAL.parse_card_data("Name:Two event observer\nTypes:Relic"),
+		GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	var ordinary := TriggeredAbility.new(observer, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.ADD_GOLD)
+	ordinary.effect_parameters = {"Amount": 1}
+	ordinary.exhausts_on_use = false
+	observer.triggered_abilities.append(ordinary)
+	ordinary.register_to_game(game)
+	var before: int = game.game_data.player_gold.value
+	game.runtime.event_batch_depth += 1
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.BEGINNING_OF_TURN, null)
+	var first_state: Array = [modified.countdown, prevented.countdown, blocked.count, game.game_data.player_gold.value]
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.BEGINNING_OF_TURN, null)
+	game.runtime.event_batch_depth -= 1
+	if not assert_test_equal(first_state, [1, 1, 1, before],
+			"First event applies the modified tick and prevents the other without resolving normal triggers"):
+		return false
+	if not assert_test_equal([modified.countdown, prevented.countdown, blocked.count, game.game_data.player_gold.value],
+			[0, 1, 2, before], "Second event independently applies replacements and caches its zero trigger"):
+		return false
+	await game.resolve_queue()
+	return assert_test_equal([game.game_data.player_gold.value, modified.current_zone, prevented.current_zone],
+			[before + 9, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_2_PLAYER_CAMP],
+			"Two ordinary firings and one zero firing resolve once; only the zero source is sacrificed")
+
 func createCardDataForTest(card_name: String, power: int, zone: GameZone.e) -> CardData:
 	var template := CardData.new()
 	template.cardName = card_name
@@ -13126,7 +16374,7 @@ func test_doom_sacrifice_covers_all_local_zones() -> bool:
 	return assert_test_equal(remote.current_zone, GameZone.e.LOCATION_3_PLAYER_CAMP, "Rejected remote creature stays put")
 
 func test_countdown_copy_has_single_automatic_tick() -> bool:
-	var template: CardData = CardLoaderAL.getCardByName("Inevitable Doom")
+	var template: CardData = get_test_card_template("Inevitable Doom")
 	var card: CardData = game.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	card.countdown = 3
 	var tick_count: int = 0
@@ -13201,11 +16449,11 @@ func test_lieutenant_budgets_and_commander_leftovers() -> bool:
 	var budgets: Array[int] = []
 	for lieutenant: LieutenantData in game.game_data.lieutenant_datas:
 		budgets.append(lieutenant.gold.getValue())
-	if not assert_test_equal(budgets, [5, 3, 3], "Each budget uses its location's danger, not capture counts"):
+	if not assert_test_equal(budgets, [4, 2, 2], "Each budget uses its location's danger, not capture counts"):
 		return false
 	game.game_data.reset_game()
 	for reset_lieutenant: LieutenantData in game.game_data.lieutenant_datas:
-		if not assert_test_equal(reset_lieutenant.get_turn_budget(), 3, "New games clear capture history"):
+		if not assert_test_equal(reset_lieutenant.get_turn_budget(), 2, "New games clear capture history"):
 			return false
 	return assert_test_equal(game.game_data.commander_gold.getValue(), 0, "New games clear the leftmost budget")
 
@@ -13237,17 +16485,17 @@ func test_location_capture_updates_only_own_lieutenant_budget() -> bool:
 	other.reset_accumulated_danger()
 	await game._handle_location_captured(zones[1], true)
 	game.game_data.setOpponentGold()
-	if not assert_test_equal(lieutenant.gold.getValue(), 4, "Player conquest raises the defending Lieutenant's base budget"):
+	if not assert_test_equal(lieutenant.gold.getValue(), 3, "Player conquest raises the defending Lieutenant's base budget"):
 		return false
 	await game._handle_location_captured(zones[1], false)
 	game.game_data.setOpponentGold()
-	if not assert_test_equal(lieutenant.gold.getValue(), 4, "Lieutenant conquest resets accumulated danger without removing the player's base bonus"):
+	if not assert_test_equal(lieutenant.gold.getValue(), 2, "Lieutenant conquest resets accumulated danger and reduces the base budget"):
 		return false
 	if not assert_test_equal(lieutenant.player_wins, 1, "Player wins are counted"):
 		return false
 	if not assert_test_equal(lieutenant.lieutenant_wins, 1, "Lieutenant wins are counted"):
 		return false
-	return assert_test_equal(game.game_data.get_lieutenant_data_by_role("aggro").gold.getValue(), 4, "Other locations continue accumulating danger independently")
+	return assert_test_equal(game.game_data.get_lieutenant_data_by_role("aggro").gold.getValue(), 3, "Other locations continue accumulating danger independently")
 
 func test_player_command_queue_owns_pending_state_and_forwards_settlement() -> bool:
 	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
@@ -13351,11 +16599,13 @@ func test_turn_coordinator_preserves_phase_order_and_lock_scope() -> bool:
 func test_combat_completion_draws_once_before_end_of_combat() -> bool:
 	var drawn: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
 	var second: CardData = createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var observations: Array[bool] = []
 	game.end_of_combat.connect(func(_card: CardData, _zone: GameZone.e) -> void:
 		observations.append(drawn.current_zone == GameZone.e.HAND_PLAYER))
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
-	if not assert_test_equal(drawn.current_zone, GameZone.e.HAND_PLAYER, "An empty completed combat must draw one player card"):
+	if not assert_test_equal(drawn.current_zone, GameZone.e.HAND_PLAYER, "A player combat win must draw one card"):
 		return false
 	if not assert_test_equal(observations, [true], "Combat draw must finish before end-of-combat abilities"):
 		return false
@@ -13368,11 +16618,17 @@ func test_combat_completion_draws_once_before_end_of_combat() -> bool:
 func test_combat_draw_is_additional_to_turn_draw() -> bool:
 	for index: int in range(6):
 		createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	for index: int in range(3):
+		var zone: GameZone.e = GameZone.combat_zone_for(index, true)
+		createCardFromName("Goblin", zone)
+		await game.resolve_combat_for_zone(zone)
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 3, "Three fight wins must draw three cards before the turn starts"):
+		return false
 	var before: int = game.game_data.current_turn.value
 	await game.onTurnStart()
-	if not assert_test_equal(game.game_data.current_turn.value, before + 1, "Resolving empty combats must not interrupt the next turn"):
+	if not assert_test_equal(game.game_data.current_turn.value, before + 1, "Resolved combats must not interrupt the next turn"):
 		return false
-	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 6, "Three empty combat draws must be additional to the three turn-start draws"):
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 6, "Three combat-win draws must be additional to the three turn-start draws"):
 		return false
 	return assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).is_empty(), "Every draw must use the normal player deck")
 
@@ -13385,12 +16641,14 @@ func test_combat_draw_uses_draw_event_and_survives_empty_deck() -> bool:
 	observer.triggered_abilities.append(ability)
 	ability.register_to_game(game)
 	createCardFromName("Goblin", GameZone.e.DECK_PLAYER)
+	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_true(capture.contexts.size() == 1 and capture.contexts[0].get("cause") == "Combat", "Combat draw must fire ordinary draw triggers with its own cause"):
 		return false
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	game.runtime.replacements.unregister_replacement_effect(capture)
-	return assert_test_true(game.game_data.get_combat_location(1).isCombatResolved.value and capture.contexts.size() == 1, "An empty deck must still complete combat without a spurious card-drawn trigger")
+	return assert_test_true(game.game_data.get_combat_location(1).isCombatResolved.value and game.game_data.fight_result(1) == 1 and capture.contexts.size() == 1, "A win with an empty deck must still complete combat without a spurious card-drawn trigger")
 
 func test_combat_flow_resolution_is_idempotent_for_both_sides() -> bool:
 	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)

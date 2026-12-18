@@ -7,6 +7,7 @@ applyTo: "Test/**/*.gd"
 
 ## Philosophy
 - **Cards are Source of Truth**: When test assertions conflict with card definitions in `Cards/`, the card definition is considered correct. Ask the user if clarification is needed, but never silently downgrade a card definition to match a broken test.
+- Create test-owned card fixtures rather than depending on editable card definitions in `Cards/`. Tests must remain valid when real cards change.
 - Tests inherit from `BaseTestManager.gd` or work within `TestGameRunner.gd`.
 
 ## Assertion Guidelines
