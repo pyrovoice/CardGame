@@ -43,6 +43,15 @@ func requires_game(test_method: String) -> bool:
 		"test_player_deck_config_counts_reject_invalid_atomically",
 		"test_player_deck_config_counts_limits_overrides_and_copies",
 		"test_player_deck_config_counts_coordinator_initial_and_refill",
+		"test_player_data_default_unlock",
+		"test_player_data_duplicate_unlock_and_change_notification",
+		"test_player_data_storage_round_trip",
+		"test_meta_progression_legacy_save_and_purchases",
+		"test_meta_progression_storage_round_trip_unknown_ids",
+		"test_meta_progression_failed_save_rolls_back",
+		"test_adventure_run_meta_snapshot_isolated",
+		"test_progression_location_bonus_components",
+		"test_progression_combat_setup_carry_and_reset",
 		"test_model_zone_notifications_are_committed_once",
 		"test_intrinsic_zone_cleanup_is_instance_local"
 	]
@@ -80,6 +89,403 @@ func runTests():
 	return {"passed": passed, "failed": failed, "results": test_results}
 
 # === CONTROLLER TESTS (All logic/state tests) ===
+
+var _player_data_test_change_count: int = 0
+var _meta_progression_created_fixtures: Dictionary = {}
+
+class RejectingMetaProgressionStorage extends PlayerDataStorage:
+	func save_current_data() -> bool:
+		return false
+
+func _on_player_data_test_changed() -> void:
+	_player_data_test_change_count += 1
+
+func test_player_data_default_unlock() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	var passed: bool = assert_test_equal(player_data.unlocked_archetypes, ["punglynd"],
+			"A fresh player data instance must retain the default Punglynd unlock")
+	if passed:
+		passed = assert_test_true(player_data.is_archetype_unlocked("punglynd"),
+				"The default archetype must be reported as unlocked")
+	if passed:
+		passed = assert_test_false(player_data.is_archetype_unlocked("not_unlocked"),
+				"An unlisted archetype must not be reported as unlocked")
+	player_data.free()
+	return passed
+
+func test_player_data_duplicate_unlock_and_change_notification() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_archetypes = ["punglynd"]
+	_player_data_test_change_count = 0
+	var changed_callback: Callable = Callable(self, "_on_player_data_test_changed")
+	player_data.changed.connect(changed_callback)
+
+	player_data.unlock_archetype("punglynd")
+	var passed: bool = assert_test_equal(player_data.unlocked_archetypes, ["punglynd"],
+			"Unlocking an already-unlocked archetype must not add a duplicate")
+	if passed:
+		passed = assert_test_equal(_player_data_test_change_count, 0,
+				"A duplicate unlock must not emit the change signal used to request persistence")
+
+	player_data.unlock_archetype("new_archetype")
+	if passed:
+		passed = assert_test_equal(player_data.unlocked_archetypes,
+				["punglynd", "new_archetype"], "A new archetype must be appended once")
+	if passed:
+		passed = assert_test_equal(_player_data_test_change_count, 1,
+				"A real unlock must emit exactly one persistence change notification")
+
+	player_data.changed.disconnect(changed_callback)
+	player_data.free()
+	_player_data_test_change_count = 0
+	return passed
+
+func test_player_data_storage_round_trip() -> bool:
+	var path: String = "user://player_data_test_%d_%d.json" % [OS.get_process_id(), Time.get_ticks_usec()]
+	if not assert_test_false(FileAccess.file_exists(path) or FileAccess.file_exists(path + ".tmp"),
+			"Player data test fixture must not overwrite an existing file"):
+		return false
+	var fixture: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if not assert_test_not_null(fixture, "Player data test fixture must be writable"):
+		return false
+	fixture.store_string('{"unlocked_archetypes":["punglynd","legacy"]}')
+	fixture.close()
+
+	var storage := PlayerDataStorage.new()
+	var player_data := PlayerData.new()
+	var restored := PlayerData.new()
+	storage.player_data = player_data
+	storage.save_path = path
+	test_runner.add_child(storage)
+	var passed: bool = assert_test_true(storage._can_save, "Existing saves must load")
+	if passed:
+		passed = assert_test_equal(player_data.unlocked_archetypes, ["punglynd", "legacy"],
+				"Existing archetype unlocks must be preserved")
+	player_data.unlock_archetype("new_archetype")
+	storage.free()
+	storage = PlayerDataStorage.new()
+	storage.player_data = restored
+	storage.save_path = path
+	test_runner.add_child(storage)
+	if passed:
+		passed = assert_test_true(storage._can_save, "Saved player data must reload")
+	if passed:
+		passed = assert_test_equal(restored.unlocked_archetypes, ["punglynd", "legacy", "new_archetype"],
+				"Reloading must preserve old and new unlocks")
+	var cleanup_error: Error = DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if not assert_test_equal(cleanup_error, OK, "Player data test fixture must be removed"):
+		passed = false
+	if FileAccess.file_exists(path + ".tmp"):
+		cleanup_error = DirAccess.remove_absolute(ProjectSettings.globalize_path(path + ".tmp"))
+		if not assert_test_equal(cleanup_error, OK, "Temporary player data file must be removed"):
+			passed = false
+	storage.free()
+	player_data.free()
+	restored.free()
+	return passed
+
+func _meta_progression_fixture_path() -> String:
+	return "user://meta_progression_test_%d_%d.json" % [OS.get_process_id(), Time.get_ticks_usec()]
+
+func _meta_progression_fixture_is_clear(path: String) -> bool:
+	return assert_test_false(FileAccess.file_exists(path) or FileAccess.file_exists(path + ".tmp"),
+			"Meta-progression tests must use a new isolated fixture path")
+
+func _write_meta_progression_fixture(path: String, contents: String) -> bool:
+	if not _meta_progression_fixture_is_clear(path):
+		return false
+	var fixture: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if not assert_test_not_null(fixture, "Isolated meta-progression fixture must be writable"):
+		return false
+	fixture.store_string(contents)
+	fixture.close()
+	_meta_progression_created_fixtures[path] = true
+	return true
+
+func _new_meta_progression_storage(player_data: PlayerData, path: String) -> PlayerDataStorage:
+	var storage: PlayerDataStorage = PlayerDataStorage.new()
+	storage.player_data = player_data
+	storage.save_path = path
+	test_runner.add_child(storage)
+	return storage
+
+func _remove_meta_progression_fixture(path: String) -> bool:
+	if not _meta_progression_created_fixtures.has(path):
+		return true
+	var passed: bool = true
+	for fixture_path: String in [path, path + ".tmp"]:
+		if FileAccess.file_exists(fixture_path):
+			var error: Error = DirAccess.remove_absolute(ProjectSettings.globalize_path(fixture_path))
+			if not assert_test_equal(error, OK, "Only the isolated meta-progression fixture may be removed"):
+				passed = false
+	_meta_progression_created_fixtures.erase(path)
+	return passed
+
+func test_meta_progression_legacy_save_and_purchases() -> bool:
+	var path: String = _meta_progression_fixture_path()
+	var passed: bool = _write_meta_progression_fixture(path,
+			'{"unlocked_archetypes":["punglynd","legacy_archetype"]}')
+	var player_data: PlayerData = PlayerData.new()
+	var storage: PlayerDataStorage = null
+	if passed:
+		storage = _new_meta_progression_storage(player_data, path)
+		passed = assert_test_true(storage._can_save, "A legacy save without resource fields must load")
+	if passed:
+		passed = assert_test_equal(
+				[player_data.metadataResource, player_data.metadata_resource_spent,
+					player_data.unlocked_archetypes],
+				[5, 0, ["punglynd", "legacy_archetype"]],
+				"Legacy saves default to five earned resource and retain archetype unlocks")
+	if passed:
+		passed = assert_test_true(MetaTrees.can_unlock_node(player_data, "common", "root")
+				and not MetaTrees.can_unlock_node(player_data, "common", "a1"),
+				"Only each tree root is available before its parent is unlocked")
+
+	if passed:
+		passed = assert_test_equal(MetaTrees.unlock_node(player_data, storage, "common", "root"), "",
+				"Common root purchase must succeed")
+	if passed:
+		passed = assert_test_equal(MetaTrees.unlock_node(player_data, storage, "common", "root") != "",
+				true, "A duplicate purchase must be rejected")
+	if passed:
+		passed = assert_test_equal(
+				[player_data.metadata_resource_spent, player_data.available_metadata_resource(),
+					player_data.unlocked_nodes["common"]],
+				[1, 4, ["root"]],
+				"Rejected duplicate purchases must neither add a duplicate nor spend twice")
+	if passed:
+		passed = assert_test_true(MetaTrees.can_unlock_node(player_data, "common", "a1")
+				and MetaTrees.can_unlock_node(player_data, "common", "b1")
+				and not MetaTrees.can_unlock_node(player_data, "common", "a2"),
+				"Both root branches require the root, and a deeper node requires its own parent")
+	if passed:
+		passed = assert_test_equal(MetaTrees.unlock_node(player_data, storage, "common", "a1"), "",
+				"An available child node must be purchasable")
+	if passed:
+		passed = assert_test_false(MetaTrees.can_unlock_node(player_data, "punglynd", "a1"),
+				"Unlocking common root must not satisfy the independent archetype tree")
+	if passed:
+		passed = assert_test_equal(MetaTrees.unlock_node(player_data, storage, "punglynd", "root"), "",
+				"The unlocked Punglynd tree must have its own purchasable root")
+	if passed:
+		passed = assert_test_true(
+				[player_data.unlocked_nodes["common"], player_data.unlocked_nodes["punglynd"]]
+						== [["root", "a1"], ["root"]]
+				and MetaTrees.can_unlock_node(player_data, "punglynd", "a1"),
+				"Tree unlocks and child prerequisites must remain independent")
+	if passed:
+		passed = assert_test_equal(MetaTrees.unlock_node(player_data, storage, "common", "b1"), "",
+				"A second common branch must remain independently purchasable")
+	if passed:
+		passed = assert_test_equal(MetaTrees.unlock_node(player_data, storage, "common", "b2"), "",
+				"Deeper branch purchase must succeed after its direct parent")
+	if passed:
+		passed = assert_test_false(MetaTrees.can_unlock_node(player_data, "punglynd", "a1"),
+				"Insufficient available resource must prevent a purchase")
+	if passed:
+		passed = assert_test_true(MetaTrees.unlock_node(player_data, storage, "punglynd", "a1") != ""
+				and player_data.metadata_resource_spent == 5
+				and player_data.available_metadata_resource() == 0
+				and not player_data.is_node_unlocked("punglynd", "a1"),
+				"An insufficient purchase must neither unlock the node nor spend resource")
+
+	if storage != null:
+		storage.free()
+	player_data.free()
+	var cleaned: bool = _remove_meta_progression_fixture(path)
+	return passed and cleaned
+
+func test_meta_progression_storage_round_trip_unknown_ids() -> bool:
+	var path: String = _meta_progression_fixture_path()
+	var passed: bool = _write_meta_progression_fixture(path,
+			'{"unlocked_archetypes":["punglynd","legacy_archetype"],'
+			+ '"metadataResource":8,"metadata_resource_spent":2,'
+			+ '"unlocked_nodes":{"common":["root","removed_node"],'
+			+ '"removed_tree":["removed_tree_node"]}}')
+	var first_data: PlayerData = PlayerData.new()
+	var first_storage: PlayerDataStorage = null
+	if passed:
+		first_storage = _new_meta_progression_storage(first_data, path)
+		passed = assert_test_true(first_storage._can_save, "A populated profile fixture must load")
+	if passed:
+		passed = assert_test_equal(first_data.unlocked_nodes,
+				{"common": ["root", "removed_node"], "removed_tree": ["removed_tree_node"]},
+				"Loading must retain unknown historical tree and node IDs")
+	if passed:
+		first_data.metadataResource = 9
+		first_data.metadata_resource_spent = 3
+		passed = assert_test_true(first_storage.save_current_data(),
+				"An isolated profile must save earned and spent totals")
+	if first_storage != null:
+		first_storage.free()
+
+	var restored_data: PlayerData = PlayerData.new()
+	var restored_storage: PlayerDataStorage = null
+	if passed:
+		restored_storage = _new_meta_progression_storage(restored_data, path)
+		passed = assert_test_true(restored_storage._can_save, "The saved isolated profile must reload")
+	if passed:
+		passed = assert_test_equal(
+				[restored_data.metadataResource, restored_data.metadata_resource_spent,
+					restored_data.available_metadata_resource(), restored_data.unlocked_archetypes,
+					restored_data.unlocked_nodes],
+				[9, 3, 6, ["punglynd", "legacy_archetype"],
+					{"common": ["root", "removed_node"], "removed_tree": ["removed_tree_node"]}],
+				"Round trip must preserve earned/spent totals, archetypes, and unknown IDs")
+
+	if restored_storage != null:
+		restored_storage.free()
+	first_data.free()
+	restored_data.free()
+	var cleaned: bool = _remove_meta_progression_fixture(path)
+	return passed and cleaned
+
+func test_meta_progression_failed_save_rolls_back() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_nodes = {"common": ["root"], "removed_tree": ["old"]}
+	player_data.metadata_resource_spent = 1
+	_player_data_test_change_count = 0
+	player_data.changed.connect(_on_player_data_test_changed)
+	var storage: RejectingMetaProgressionStorage = RejectingMetaProgressionStorage.new()
+	storage.player_data = player_data
+	var result: String = MetaTrees.unlock_node(player_data, storage, "common", "a1")
+	var passed: bool = assert_test_true(not result.is_empty()
+			and player_data.unlocked_nodes == {"common": ["root"], "removed_tree": ["old"]}
+			and player_data.metadata_resource_spent == 1
+			and _player_data_test_change_count == 0,
+			"A failed save must restore all unlocks and spending without notifying success")
+	storage.free()
+	player_data.free()
+	_player_data_test_change_count = 0
+	return passed
+
+func test_adventure_run_meta_snapshot_isolated() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_nodes = {"common": ["root"], "punglynd": ["root"]}
+	var adventure_run: Variant = load("res://adventure/adventure_run.gd").new()
+	adventure_run.player_data = player_data
+	var passed: bool = assert_test_true(adventure_run.start_run("punglynd"),
+			"An unlocked archetype must start a run")
+	if passed:
+		passed = assert_test_equal(
+				[adventure_run.state.soulfire, adventure_run.state.player_location_life_bonus,
+					adventure_run.state.meta_snapshot["archetype_id"],
+					adventure_run.state.meta_snapshot["common"]["node_ids"],
+					adventure_run.state.meta_snapshot["archetype"]["node_ids"]],
+				[3, 2, "punglynd", ["root"], ["root"]],
+				"Run start must snapshot both location-life bonuses separately from Soulfire")
+	if passed:
+		player_data.unlocked_nodes["common"].clear()
+		player_data.unlocked_nodes["punglynd"].clear()
+		player_data.unlock_archetype("later_archetype")
+		passed = assert_test_equal(
+				[adventure_run.state.soulfire, adventure_run.state.player_location_life_bonus,
+					adventure_run.state.meta_snapshot["common"]["node_ids"],
+					adventure_run.state.meta_snapshot["archetype"]["node_ids"],
+					adventure_run.state.meta_snapshot["archetype_id"]],
+				[3, 2, ["root"], ["root"], "punglynd"],
+				"Subsequent profile changes must not affect the snapshot, location bonus, or Soulfire")
+	adventure_run.clear_run()
+	adventure_run.free()
+	player_data.free()
+	return passed
+
+func test_progression_location_bonus_components() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	var isolated_run: Variant = load("res://adventure/adventure_run.gd").new()
+	isolated_run.player_data = player_data
+	var passed: bool = true
+	for fixture: Array in [
+		[{}, 0],
+		[{"common": ["root", "a1"]}, 2],
+		[{"punglynd": ["root"]}, 1],
+		[{"common": ["root"], "punglynd": ["root"], "other_tree": ["root"]}, 2],
+	]:
+		player_data.unlocked_nodes = fixture[0]
+		if assert_test_true(isolated_run.start_run("punglynd"), "Each isolated profile must start a run"):
+			passed = assert_test_equal([isolated_run.state.player_location_life_bonus,
+					isolated_run.state.soulfire], [fixture[1], 3],
+					"Common and selected tree bonuses add independently without changing Soulfire") and passed
+		else:
+			passed = false
+	isolated_run.clear_run()
+	isolated_run.free()
+	player_data.free()
+	return passed
+
+func test_progression_combat_setup_carry_and_reset() -> bool:
+	var previous_state: AdventureRunState = AdventureRunAL.state
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_nodes = {
+		"common": ["root", "a1"], "punglynd": ["root"], "other_tree": ["root"]
+	}
+	var isolated_run: Variant = load("res://adventure/adventure_run.gd").new()
+	isolated_run.player_data = player_data
+	var passed: bool = assert_test_true(isolated_run.start_run("punglynd"),
+			"An isolated progressed profile must start a run")
+	if passed:
+		var run: AdventureRunState = isolated_run.state
+		AdventureRunAL.state = run
+		# Mutating the isolated profile after start must not change actual combat setup.
+		player_data.unlocked_nodes["common"].clear()
+		player_data.unlocked_nodes["punglynd"].append("a1")
+		var opening: Game = await test_runner.ensure_game_loaded()
+		passed = assert_test_equal([run.player_location_life_bonus, opening.game_data.player_life.value],
+				[3, 3], "Only captured common and selected archetype bonuses apply; Soulfire starts at three") and passed
+		passed = assert_test_equal(opening.game_data.combatLocationDatas.size(), 3,
+				"The combat scene must initialize all three locations") and passed
+		for location: CombatLocationData in opening.game_data.combatLocationDatas:
+			passed = assert_test_equal([location.player_base_life, location.player_life.value,
+					location.opponent_life.value], [13, 13, 10],
+					"Every player location uses the snapshotted base; opponent locations remain at ten") and passed
+		var captured: CombatLocationData = opening.game_data.get_combat_location(0)
+		captured.player_life.value = 4
+		captured.opponent_life.value = 0
+		await opening.runtime.outcomes.check_captures()
+		passed = assert_test_equal([captured.player_life.value, captured.opponent_life.value],
+				[13, 10], "Resolving a capture restores each side's own baseline") and passed
+		opening.game_data.player_life.value = 2
+		passed = assert_test_equal(opening._record_combat_result(true),
+				"res://adventure/adventure_ui.tscn", "Opening combat reports its result to the run") and passed
+		passed = assert_test_equal(run.soulfire, 2, "Combat reports remaining Soulfire, not location life") and passed
+		await test_runner.cleanup_game()
+		passed = assert_test_true(run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT)),
+				"An offered later fight must begin") and passed
+		var later: Game = await test_runner.ensure_game_loaded()
+		passed = assert_test_equal(later.game_data.player_life.value, 2,
+				"Later combat starts with carried Soulfire") and passed
+		for location: CombatLocationData in later.game_data.combatLocationDatas:
+			passed = assert_test_equal([location.player_base_life, location.player_life.value,
+					location.opponent_life.value], [13, 13, 10],
+					"Later combat retains the original location bonus despite profile changes") and passed
+			location.player_life.value = 1
+			location.opponent_life.value = 2
+		later.game_data.reset_game()
+		for location: CombatLocationData in later.game_data.combatLocationDatas:
+			passed = assert_test_equal([location.player_life.value, location.opponent_life.value],
+					[13, 10], "Game reset restores the configured player and default opponent baselines") and passed
+		await test_runner.cleanup_game()
+		run.cancel_fight()
+		var exploring: Game = await test_runner.ensure_game_loaded()
+		for location: CombatLocationData in exploring.game_data.combatLocationDatas:
+			passed = assert_test_equal([location.player_base_life, location.player_life.value,
+					location.opponent_life.value], [10, 10, 10],
+					"An inactive exploring run must not modify standalone setup") and passed
+		await test_runner.cleanup_game()
+		AdventureRunAL.state = null
+		var standalone: Game = await test_runner.ensure_game_loaded()
+		passed = assert_test_equal(standalone.game_data.player_life.value, 3,
+				"Standalone combat starts with three Soulfire") and passed
+		for location: CombatLocationData in standalone.game_data.combatLocationDatas:
+			passed = assert_test_equal([location.player_base_life, location.player_life.value,
+					location.opponent_life.value], [10, 10, 10],
+					"Standalone combat does not inherit progression") and passed
+		await test_runner.cleanup_game()
+	AdventureRunAL.state = previous_state
+	isolated_run.clear_run()
+	isolated_run.free()
+	player_data.free()
+	return passed
 
 func test_card_text_small_parsing_and_copy() -> bool:
 	var elder: CardData = CardLoaderAL.parse_card_data(FileAccess.get_file_as_string(
@@ -10467,7 +10873,7 @@ func test_admin_win_fight_reports_adventure_victory_once() -> bool:
 		return false
 	if not assert_test_equal(run.phase, AdventureRunState.Phase.EXPLORING, "Admin win continues to exploration"):
 		return false
-	if not assert_test_equal(run.life, 2, "Admin win preserves remaining life"):
+	if not assert_test_equal(run.soulfire, 2, "Admin win preserves remaining Soulfire"):
 		return false
 	if not assert_test_equal(run.exploration_points, 1, "Repeated admin wins award EP only once"):
 		return false
@@ -10506,7 +10912,7 @@ func test_adventure_normal_fight_handoff_and_life() -> bool:
 		return false
 	if not assert_test_equal(run.phase, AdventureRunState.Phase.EXPLORING, "A normal victory continues the run"):
 		return false
-	if not assert_test_equal(run.life, 2, "Remaining life is carried across fights"):
+	if not assert_test_equal(run.soulfire, 2, "Remaining Soulfire is carried across fights"):
 		return false
 	if not assert_test_equal(run.exploration_points, 1, "A normal victory grants one EP"):
 		return false
@@ -10686,18 +11092,18 @@ func _adventure_mouse_button(position: Vector2, pressed: bool) -> void:
 
 func test_adventure_combat_restores_shield_and_carries_life() -> bool:
 	var run := AdventureRunState.new()
-	run.life = 2
+	run.soulfire = 2
 	run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT))
 	AdventureRunAL.state = run
 	var scene: PackedScene = load("res://Game/scenes/game_controller.tscn")
 	var next_game: Game = scene.instantiate()
 	next_game.doStartGame = false
 	test_runner.add_child(next_game)
-	var life: int = next_game.game_data.player_life.getValue()
+	var soulfire: int = next_game.game_data.player_life.getValue()
 	var shield: int = next_game.game_data.player_shield.getValue()
 	next_game.free()
 	AdventureRunAL.clear_run()
-	if not assert_test_equal(life, 2, "Combat starts with life remaining from the run"):
+	if not assert_test_equal(soulfire, 2, "Combat starts with Soulfire remaining from the run"):
 		return false
 	return assert_test_equal(shield, 3, "Shield is restored for each fight")
 
@@ -10714,4 +11120,4 @@ func test_adventure_combat_result_is_reported_once() -> bool:
 	AdventureRunAL.clear_run()
 	if not assert_test_equal(run.exploration_points, 1, "Repeated combat-end checks award the fight only once"):
 		return false
-	return assert_test_equal(run.life, 2, "Reported result preserves remaining life")
+	return assert_test_equal(run.soulfire, 2, "Reported result preserves remaining Soulfire")

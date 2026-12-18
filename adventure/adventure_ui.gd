@@ -24,8 +24,8 @@ func _ready() -> void:
 
 func _refresh() -> void:
 	var run: AdventureRunState = AdventureRunAL.state
-	status.text = "Life: %d    Exploration: %d    Boss meter: %d / 10    Bosses: %d / 6" % [
-		run.life, run.exploration_points, run.boss_meter, run.bosses_won]
+	status.text = "Soulfire: %d    Exploration: %d    Boss meter: %d / 10    Bosses: %d / 6" % [
+		run.soulfire, run.exploration_points, run.boss_meter, run.bosses_won]
 	for child in offer_container.get_children():
 		offer_container.remove_child(child)
 		child.queue_free()

@@ -40,7 +40,7 @@ func bind_location(data: CombatLocationData) -> void:
 	if location_data:
 		_unbind_location()
 	location_data = data
-	location_fill_player.setup_life_bar(data.player_life, CombatLocationData.STARTING_LIFE)
+	location_fill_player.setup_life_bar(data.player_life, data.player_base_life)
 	location_fill_opponent.setup_life_bar(data.opponent_life, CombatLocationData.STARTING_LIFE)
 	data.isCombatResolved.value_changed.connect(update_resolve_fight_display)
 	update_resolve_fight_display(data.isCombatResolved.value)
