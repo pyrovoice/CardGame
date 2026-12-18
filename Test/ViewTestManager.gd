@@ -691,6 +691,7 @@ func test_trigger_presentation_if_you_do_has_no_extra_pause() -> bool:
 func requires_game(test_method: String) -> bool:
 	return test_method not in [
 		"test_meta_tree_screen_hides_locked_nodes_and_selects_trees",
+		"test_meta_tree_screen_selected_reset_and_failure",
 		"test_progression_combat_bars_and_soulfire_labels",
 	]
 
@@ -1156,6 +1157,7 @@ func test_ritualist_minimum_x_prompt_and_selection() -> bool:
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
 
+<<<<<<< HEAD
 func test_location_background_tracks_real_runtime_transitions_and_reset() -> bool:
 	var runtime: MatchRuntime = game.runtime
 	var zones: Array[CombatZone] = game.game_view.combat_zones
@@ -1844,6 +1846,97 @@ func _create_view_graveyard_card(runtime: MatchRuntime, source: CardData,
 
 func _tracked_exile_display(runtime: MatchRuntime, source: CardData) -> String:
 	return runtime.data.resolve_display_value(source, {"Query": "TrackedExileCount"})
+=======
+class RejectingViewMetaStorage extends PlayerDataStorage:
+	func save_current_data() -> bool:
+		return false
+
+var _meta_view_change_count: int = 0
+
+func _on_meta_view_changed() -> void:
+	_meta_view_change_count += 1
+
+func test_meta_tree_screen_selected_reset_and_failure() -> bool:
+	var path: String = "user://meta_tree_reset_view_%d_%d.json" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var passed: bool = assert_test_true(not FileAccess.file_exists(path) and not FileAccess.file_exists(path + ".tmp"),
+			"View reset must use a new isolated fixture")
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_nodes = {"common": ["root", "old"], "punglynd": ["root"], "missing": ["old"]}
+	var storage: PlayerDataStorage = null
+	var rejecting: RejectingViewMetaStorage = RejectingViewMetaStorage.new()
+	rejecting.player_data = player_data
+	var screen: Control = null
+	var fixture_created: bool = false
+	_meta_view_change_count = 0
+	if passed:
+		storage = PlayerDataStorage.new()
+		storage.player_data = player_data
+		storage.save_path = path
+		test_runner.add_child(storage)
+		fixture_created = FileAccess.file_exists(path) or FileAccess.file_exists(path + ".tmp")
+		passed = assert_test_true(storage._can_save, "Isolated view storage must initialize")
+	if passed:
+		var packed: PackedScene = load("res://MetaProgression/meta_tree_screen.tscn") as PackedScene
+		passed = assert_test_not_null(packed, "Meta-tree screen must load")
+		if passed:
+			screen = packed.instantiate() as Control
+			screen.set("player_data", player_data)
+			screen.set("storage", storage)
+			test_runner.add_child(screen)
+			player_data.changed.connect(_on_meta_view_changed)
+	if passed:
+		var selector: OptionButton = screen.get_node("Layout/TreeSelector") as OptionButton
+		var reset: Button = screen.get_node("Layout/Reset") as Button
+		var balance: Label = screen.get_node("Layout/Balance") as Label
+		var message: Label = screen.get_node("Layout/Message") as Label
+		var graph: Control = screen.get_node("Layout/Scroll/Graph") as Control
+		passed = assert_test_true(not reset.disabled and balance.text.contains("Available: 3")
+				and balance.text.contains("Lifetime earned: 5") and balance.text.contains("Spent: 2"),
+				"Initial reset and balance must reflect the selected common tree")
+		selector.select(1)
+		selector.item_selected.emit(1)
+		if passed:
+			passed = assert_test_true(not reset.disabled and graph.get("_tree_id") == "punglynd",
+					"Selecting Punglynd must enable reset for that tree")
+		if passed:
+			screen.set("storage", rejecting)
+			reset.pressed.emit()
+			passed = assert_test_true(message.text.contains("Could not save")
+					and not reset.disabled and _meta_view_change_count == 0
+					and player_data.unlocked_nodes == {"common": ["root", "old"], "punglynd": ["root"], "missing": ["old"]}
+					and balance.text.contains("Available: 3"),
+					"Failed reset must report the error, keep the UI and profile unchanged, and not notify")
+		if passed:
+			screen.set("storage", storage)
+			reset.pressed.emit()
+			passed = assert_test_true(message.text.contains("Punglynd")
+					and message.text.contains("Resource returned: 1") and reset.disabled
+					and balance.text.contains("Available: 4") and balance.text.contains("Lifetime earned: 5")
+					and balance.text.contains("Spent: 1") and _meta_view_change_count == 1
+					and player_data.unlocked_nodes == {"common": ["root", "old"], "missing": ["old"]},
+					"Successful reset must refund only the selected tree and refresh its UI once")
+		if passed:
+			selector.select(0)
+			selector.item_selected.emit(0)
+			passed = assert_test_true(not reset.disabled and message.text.is_empty()
+					and graph.get("_tree_id") == "common",
+					"Selecting the still-unlocked tree must clear the message and enable reset")
+	if is_instance_valid(screen):
+		screen.free()
+	rejecting.free()
+	if storage != null:
+		storage.free()
+	player_data.free()
+	_meta_view_change_count = 0
+	var cleanup_passed: bool = true
+	if fixture_created:
+		for fixture_path: String in [path, path + ".tmp"]:
+			if FileAccess.file_exists(fixture_path):
+				var cleanup_error: Error = DirAccess.remove_absolute(ProjectSettings.globalize_path(fixture_path))
+				if not assert_test_equal(cleanup_error, OK, "Only the isolated view fixture may be removed"):
+					cleanup_passed = false
+	return passed and cleanup_passed
+>>>>>>> feat/adventure
 
 func test_meta_tree_screen_hides_locked_nodes_and_selects_trees() -> bool:
 	var path: String = "user://meta_tree_view_test_%d_%d.json" % [

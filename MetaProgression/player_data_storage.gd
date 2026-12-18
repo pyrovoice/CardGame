@@ -55,8 +55,9 @@ func load_data(player_data: PlayerData, path: String = SAVE_PATH) -> bool:
 		archetypes.append(id)
 
 	var earned: Variant = data.get("metadataResource", 5)
-	var spent: Variant = data.get("metadata_resource_spent", 0)
-	if not _is_nonnegative_integer(earned) or not _is_nonnegative_integer(spent) or int(spent) > int(earned):
+	# Legacy metadata_resource_spent is ignored: current node costs determine
+	# spending, which may exceed lifetime earnings after definition changes.
+	if not _is_nonnegative_integer(earned):
 		push_error("PlayerDataStorage: invalid resource totals in %s" % path)
 		return false
 	var saved_nodes: Variant = data.get("unlocked_nodes", {})
@@ -78,7 +79,6 @@ func load_data(player_data: PlayerData, path: String = SAVE_PATH) -> bool:
 
 	player_data.unlocked_archetypes = archetypes
 	player_data.metadataResource = int(earned)
-	player_data.metadata_resource_spent = int(spent)
 	player_data.unlocked_nodes = nodes
 	return true
 
@@ -121,7 +121,6 @@ func save_data(player_data: PlayerData, path: String = SAVE_PATH) -> bool:
 	var data: Dictionary = {
 		"unlocked_archetypes": player_data.unlocked_archetypes,
 		"metadataResource": player_data.metadataResource,
-		"metadata_resource_spent": player_data.metadata_resource_spent,
 		"unlocked_nodes": player_data.unlocked_nodes,
 	}
 	file.store_string(JSON.stringify(data, "\t"))

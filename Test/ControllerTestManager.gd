@@ -152,6 +152,10 @@ func requires_game(test_method: String) -> bool:
 		"test_meta_progression_legacy_save_and_purchases",
 		"test_meta_progression_storage_round_trip_unknown_ids",
 		"test_meta_progression_failed_save_rolls_back",
+		"test_meta_progression_reset_persists_selected_tree",
+		"test_meta_progression_reset_rejections_and_rollback",
+		"test_meta_progression_current_definition_costs",
+		"test_meta_progression_reset_preserves_run_snapshot",
 		"test_adventure_run_meta_snapshot_isolated",
 		"test_progression_location_bonus_components",
 		"test_progression_combat_setup_carry_and_reset",
@@ -437,10 +441,16 @@ func test_meta_progression_storage_round_trip_unknown_ids() -> bool:
 				{"common": ["root", "removed_node"], "removed_tree": ["removed_tree_node"]},
 				"Loading must retain unknown historical tree and node IDs")
 	if passed:
+		passed = assert_test_equal(first_data.metadata_resource_spent, 1,
+				"Legacy aggregate spending must be ignored in favor of defined unlocked nodes")
+	if passed:
 		first_data.metadataResource = 9
-		first_data.metadata_resource_spent = 3
 		passed = assert_test_true(first_storage.save_current_data(),
-				"An isolated profile must save earned and spent totals")
+				"An isolated profile must save earned resource and unlocked nodes")
+	if passed:
+		var saved: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		passed = assert_test_true(saved is Dictionary and not saved.has("metadata_resource_spent"),
+				"Saving a legacy profile must omit the obsolete aggregate")
 	if first_storage != null:
 		first_storage.free()
 
@@ -454,9 +464,9 @@ func test_meta_progression_storage_round_trip_unknown_ids() -> bool:
 				[restored_data.metadataResource, restored_data.metadata_resource_spent,
 					restored_data.available_metadata_resource(), restored_data.unlocked_archetypes,
 					restored_data.unlocked_nodes],
-				[9, 3, 6, ["punglynd", "legacy_archetype"],
+				[9, 1, 8, ["punglynd", "legacy_archetype"],
 					{"common": ["root", "removed_node"], "removed_tree": ["removed_tree_node"]}],
-				"Round trip must preserve earned/spent totals, archetypes, and unknown IDs")
+				"Round trip must derive spending and preserve earned resource, archetypes, and unknown IDs")
 
 	if restored_storage != null:
 		restored_storage.free()
@@ -468,7 +478,6 @@ func test_meta_progression_storage_round_trip_unknown_ids() -> bool:
 func test_meta_progression_failed_save_rolls_back() -> bool:
 	var player_data: PlayerData = PlayerData.new()
 	player_data.unlocked_nodes = {"common": ["root"], "removed_tree": ["old"]}
-	player_data.metadata_resource_spent = 1
 	_player_data_test_change_count = 0
 	player_data.changed.connect(_on_player_data_test_changed)
 	var storage: RejectingMetaProgressionStorage = RejectingMetaProgressionStorage.new()
@@ -483,6 +492,145 @@ func test_meta_progression_failed_save_rolls_back() -> bool:
 	player_data.free()
 	_player_data_test_change_count = 0
 	return passed
+
+func test_meta_progression_reset_persists_selected_tree() -> bool:
+	var path: String = _meta_progression_fixture_path()
+	var passed: bool = _write_meta_progression_fixture(path,
+			'{"unlocked_archetypes":["punglynd","legacy"],"metadataResource":1,'
+			+ '"metadata_resource_spent":999,"unlocked_nodes":'
+			+ '{"common":["root","a1","removed"],"punglynd":["root","old"],"missing":["old"]}}')
+	var player_data: PlayerData = PlayerData.new()
+	var storage: PlayerDataStorage = null
+	var restored: PlayerData = PlayerData.new()
+	var reload_storage: PlayerDataStorage = null
+	_player_data_test_change_count = 0
+	if passed:
+		storage = _new_meta_progression_storage(player_data, path)
+		passed = assert_test_true(storage._can_save, "Legacy overspent fixture must load")
+	if passed:
+		passed = assert_test_equal([player_data.metadata_resource_spent, player_data.available_metadata_resource()],
+				[3, -2], "Derived spending may exceed lifetime earnings without clamping")
+	if passed:
+		player_data.changed.connect(_on_player_data_test_changed)
+		passed = assert_test_equal(MetaTrees.reset_tree(player_data, storage, "common"), "",
+				"Resetting the selected registered tree must succeed")
+	if passed:
+		passed = assert_test_equal([player_data.metadataResource, player_data.metadata_resource_spent,
+				player_data.available_metadata_resource(), player_data.unlocked_nodes, _player_data_test_change_count],
+				[1, 1, 0, {"punglynd": ["root", "old"], "missing": ["old"]}, 1],
+				"Reset refunds current cost, retains lifetime and other IDs, and notifies once")
+	if passed:
+		reload_storage = _new_meta_progression_storage(restored, path)
+		passed = assert_test_true(reload_storage._can_save, "Committed reset must reload")
+	if passed:
+		passed = assert_test_equal([restored.metadataResource, restored.metadata_resource_spent,
+				restored.available_metadata_resource(), restored.unlocked_nodes, restored.unlocked_archetypes],
+				[1, 1, 0, {"punglynd": ["root", "old"], "missing": ["old"]}, ["punglynd", "legacy"]],
+				"Reload must preserve reset, derived balance, unrelated IDs and archetypes")
+	if passed:
+		var saved: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		passed = assert_test_true(saved is Dictionary and not saved.has("metadata_resource_spent"),
+				"Reset must migrate away from the legacy aggregate")
+	if reload_storage != null:
+		reload_storage.free()
+	if storage != null:
+		storage.free()
+	restored.free()
+	player_data.free()
+	_player_data_test_change_count = 0
+	var cleaned: bool = _remove_meta_progression_fixture(path)
+	return passed and cleaned
+
+func test_meta_progression_reset_rejections_and_rollback() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_nodes = {"common": ["root", "removed"], "punglynd": ["root"], "missing": ["old"]}
+	var original: Dictionary = player_data.unlocked_nodes.duplicate(true)
+	var other: PlayerData = PlayerData.new()
+	var storage: RejectingMetaProgressionStorage = RejectingMetaProgressionStorage.new()
+	storage.player_data = player_data
+	var mismatch: RejectingMetaProgressionStorage = RejectingMetaProgressionStorage.new()
+	mismatch.player_data = other
+	_player_data_test_change_count = 0
+	player_data.changed.connect(_on_player_data_test_changed)
+	var passed: bool = assert_test_true(not MetaTrees.reset_tree(player_data, storage, "missing").is_empty()
+			and not MetaTrees.reset_tree(player_data, null, "common").is_empty()
+			and not MetaTrees.reset_tree(player_data, mismatch, "common").is_empty()
+			and not MetaTrees.reset_tree(player_data, storage, "common").is_empty(),
+			"Unknown trees, missing or mismatched storage, and failed saves must reject reset")
+	if passed:
+		passed = assert_test_equal([player_data.unlocked_nodes, player_data.metadataResource,
+				player_data.metadata_resource_spent, player_data.available_metadata_resource(),
+				_player_data_test_change_count], [original, 5, 2, 3, 0],
+				"Rejected and failed resets must preserve all state and emit no change")
+	if passed:
+		player_data.unlocked_nodes.erase("common")
+		passed = assert_test_true(not MetaTrees.reset_tree(player_data, storage, "common").is_empty()
+				and _player_data_test_change_count == 0,
+				"An empty tree reset must be rejected without a notification")
+	mismatch.free()
+	storage.free()
+	other.free()
+	player_data.free()
+	_player_data_test_change_count = 0
+	return passed
+
+func test_meta_progression_current_definition_costs() -> bool:
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_archetypes = []
+	player_data.metadataResource = 1
+	player_data.unlocked_nodes = {"common": ["root", "removed"],
+			"punglynd": ["root"], "unknown": ["root"]}
+	var passed: bool = assert_test_equal([player_data.metadata_resource_spent,
+			player_data.available_metadata_resource()], [2, -1],
+			"Known nodes in unavailable archetypes count; unknown IDs do not")
+	player_data.unlocked_nodes["punglynd"].erase("root")
+	if passed:
+		passed = assert_test_equal([player_data.metadata_resource_spent, player_data.available_metadata_resource()],
+				[1, 0], "Spending must be recalculated from currently unlocked defined nodes")
+	player_data.unlocked_nodes["common"].erase("root")
+	if passed:
+		passed = assert_test_equal([player_data.metadata_resource_spent, player_data.available_metadata_resource(),
+				player_data.unlocked_nodes["common"], player_data.unlocked_nodes["unknown"]],
+				[0, 1, ["removed"], ["root"]],
+				"Unknown node and tree IDs must remain stored without contributing cost")
+	player_data.free()
+	return passed
+
+func test_meta_progression_reset_preserves_run_snapshot() -> bool:
+	var path: String = _meta_progression_fixture_path()
+	var passed: bool = _write_meta_progression_fixture(path,
+			'{"unlocked_archetypes":["punglynd"],"metadataResource":5,'
+			+ '"unlocked_nodes":{"common":["root"],"punglynd":["root"]}}')
+	var player_data: PlayerData = PlayerData.new()
+	var storage: PlayerDataStorage = null
+	var run: Variant = load("res://adventure/adventure_run.gd").new()
+	run.player_data = player_data
+	if passed:
+		storage = _new_meta_progression_storage(player_data, path)
+		passed = assert_test_true(storage._can_save and run.start_run("punglynd"),
+				"An isolated progressed profile must start a run")
+	if passed:
+		passed = assert_test_equal(MetaTrees.reset_tree(player_data, storage, "common"), "",
+				"Reset during a run must succeed")
+	if passed:
+		passed = assert_test_equal([run.state.meta_snapshot["common"]["node_ids"],
+				run.state.meta_snapshot["archetype"]["node_ids"], run.state.player_location_life_bonus,
+				run.state.soulfire, player_data.unlocked_nodes],
+				[["root"], ["root"], 2, 3, {"punglynd": ["root"]}],
+				"Reset must not alter an already-started run's snapshot or bonuses")
+	if passed:
+		passed = assert_test_true(run.start_run("punglynd"), "A subsequent run must start")
+	if passed:
+		passed = assert_test_equal([run.state.meta_snapshot["common"]["node_ids"],
+				run.state.meta_snapshot["archetype"]["node_ids"], run.state.player_location_life_bonus],
+				[[], ["root"], 1], "A subsequent run must use the reset profile")
+	run.clear_run()
+	run.free()
+	if storage != null:
+		storage.free()
+	player_data.free()
+	var cleaned: bool = _remove_meta_progression_fixture(path)
+	return passed and cleaned
 
 func test_adventure_run_meta_snapshot_isolated() -> bool:
 	var player_data: PlayerData = PlayerData.new()

@@ -7,6 +7,7 @@ const MENU: String = "res://MainMenu/scenes/MainMenu.tscn"
 @onready var tree_selector: OptionButton = $Layout/TreeSelector
 @onready var message: Label = $Layout/Message
 @onready var graph: GRAPH = $Layout/Scroll/Graph
+@onready var reset: Button = $Layout/Reset
 @onready var back: Button = $Layout/Back
 
 var _tree_ids: Array[String] = []
@@ -21,6 +22,7 @@ func _ready() -> void:
 			_tree_ids.append(tree_id)
 			tree_selector.add_item(MetaTrees.get_tree(tree_id)["title"])
 	tree_selector.item_selected.connect(_on_tree_selected)
+	reset.pressed.connect(_on_reset_pressed)
 	back.pressed.connect(_on_back_pressed)
 	graph.node_requested.connect(_on_node_requested)
 	player_data.changed.connect(_refresh)
@@ -29,8 +31,12 @@ func _ready() -> void:
 func _refresh() -> void:
 	balance.text = "Available: %d   |   Lifetime earned: %d   |   Spent: %d" % [
 		player_data.available_metadata_resource(), player_data.metadataResource, player_data.metadata_resource_spent]
+	reset.disabled = true
 	if not _tree_ids.is_empty():
-		graph.show_tree(_tree_ids[tree_selector.selected])
+		var tree_id: String = _tree_ids[tree_selector.selected]
+		var nodes: Array = player_data.unlocked_nodes.get(tree_id, [])
+		reset.disabled = nodes.is_empty()
+		graph.show_tree(tree_id)
 
 func _on_tree_selected(_index: int) -> void:
 	message.text = ""
@@ -40,6 +46,20 @@ func _on_node_requested(tree_id: String, node_id: String) -> void:
 	var error: String = MetaTrees.unlock_node(player_data, storage, tree_id, node_id)
 	if error.is_empty():
 		message.text = "Choice unlocked and saved."
+	else:
+		message.text = error
+		_refresh()
+
+func _on_reset_pressed() -> void:
+	if _tree_ids.is_empty():
+		return
+	var tree_id: String = _tree_ids[tree_selector.selected]
+	var previous_balance: int = player_data.available_metadata_resource()
+	var error: String = MetaTrees.reset_tree(player_data, storage, tree_id)
+	if error.is_empty():
+		message.text = "%s tree reset and saved. Resource returned: %d." % [
+			MetaTrees.get_tree(tree_id)["title"],
+			player_data.available_metadata_resource() - previous_balance]
 	else:
 		message.text = error
 		_refresh()

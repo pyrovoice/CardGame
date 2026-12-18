@@ -7,7 +7,10 @@ signal changed
 var unlocked_archetypes: Array[String] = ["punglynd"]
 # Lifetime earned is never reduced by purchases.
 var metadataResource: int = 5
-var metadata_resource_spent: int = 0
+# Derived on demand; never persisted or incremented by purchases.
+var metadata_resource_spent: int:
+	get:
+		return MetaTrees.spent_resource(self)
 # Tree and node IDs are retained even when their definitions are unavailable.
 var unlocked_nodes: Dictionary = {}
 
