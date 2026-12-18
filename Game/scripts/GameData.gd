@@ -4,13 +4,13 @@ class_name GameData
 ## GameData - Single Source of Truth for All Game State
 ## 
 ## This class maintains all game state as pure data:
-## - Player stats (life, gold, etc.) using SignalInt for UI reactivity
+## - Player stats (Soulfire, gold, etc.) using SignalInt for UI reactivity
 ## - Card locations and positions (CardData instances)
 ## - Combat zone tracking
 ## - Can be serialized/deserialized for save/load and undo
 
 # Player stats using SignalInt
-var player_life: SignalInt
+var player_life: SignalInt # Soulfire; the name is retained for existing game-state contracts.
 var player_shield: SignalInt
 var player_points: SignalInt
 var player_gold: SignalInt
@@ -182,7 +182,7 @@ func damage_player(amount: float):
 		player_shield.value -= shield_damage
 		remaining_damage -= shield_damage
 	
-	# Remaining damage goes to life
+	# Remaining damage goes to Soulfire.
 	if remaining_damage > 0:
 		player_life.value -= remaining_damage
 	var lost: int = maxi(0, previous_shield - player_shield.value) + maxi(0, previous_life - player_life.value)
@@ -309,7 +309,7 @@ func setOpponentGold() -> void:
 func debug_player_resources():
 	"""Debug function to print current player resources"""
 	print("=== PLAYER RESOURCES ===")
-	print("Life: ", player_life.value)
+	print("Soulfire: ", player_life.value)
 	print("Shield: ", player_shield.value)
 	print("Gold: ", player_gold.value)
 	print("Points: ", player_points.value)
@@ -857,7 +857,7 @@ func duplicate_state() -> GameData:
 ## Debug: Print current state
 func print_game_state() -> void:
 	print("=== Complete Game State ===")
-	print("Life: ", player_life.value, " | Shield: ", player_shield.value, " | Gold: ", player_gold.value)
+	print("Soulfire: ", player_life.value, " | Shield: ", player_shield.value, " | Gold: ", player_gold.value)
 	print("Turn: ", current_turn.value)
 	print("")
 	print("Player Hand: ", get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), " cards")

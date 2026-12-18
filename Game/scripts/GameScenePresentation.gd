@@ -258,6 +258,10 @@ func present_trigger(session: InteractionCoordinator.Session, source: CardData, 
 func refresh_highlights() -> void:
 	_game._refresh_interaction_highlights()
 
+func refresh_combat_strength_totals() -> void:
+	if is_instance_valid(_game) and is_instance_valid(_game.game_view):
+		_game.game_view.refresh_combat_strength_totals()
+
 func begin_combat() -> void:
 	_game.game_view.begin_combat()
 

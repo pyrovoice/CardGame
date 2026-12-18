@@ -288,6 +288,7 @@ func setup(is_headless: bool = false) -> void:
 		data.zone_card_changed.connect(_on_zone_card_changed)
 	if not data.game_reset.is_connected(_on_game_reset):
 		data.game_reset.connect(_on_game_reset)
+	refresh_combat_strength_totals()
 	var interactions: InteractionCoordinator = (get_parent() as Game).interactions
 	if not interactions.changed.is_connected(_on_draw_cancellation_changed):
 		interactions.changed.connect(_on_draw_cancellation_changed)
@@ -350,6 +351,8 @@ func _on_combat_positions_changed(zone: GameZone.e) -> void:
 	_refresh_grid_layout(grid)
 
 func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool) -> void:
+	if GameZone.is_combat_zone(zone):
+		refresh_combat_strength_totals()
 	if zone not in LIEUTENANT_HAND_ZONES:
 		return
 	if not added:
@@ -360,6 +363,17 @@ func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferr
 			"scope": (get_parent() as Game).interactions.cancellation_scope()
 		}
 	_sync_lieutenant_hand_count(zone)
+
+func refresh_combat_strength_totals() -> void:
+	var data: GameData = (get_parent() as Game).game_data
+	for index: int in range(combat_zones.size()):
+		var totals: Array[int] = [0, 0]
+		for side: int in range(2):
+			var zone: GameZone.e = GameZone.combat_zone_for(index, side == 0)
+			for card: CardData in data.get_cards_in_zone(zone):
+				if card.hasType(CardData.CardType.CREATURE):
+					totals[side] += card.power
+		combat_zones[index].set_strength_totals(totals[0], totals[1])
 
 func _sync_lieutenant_hand_count(zone: GameZone.e) -> void:
 	var index: int = LIEUTENANT_HAND_ZONES.find(zone)

@@ -214,7 +214,10 @@ func _ready() -> void:
 	# Initialize MVC architecture
 	# Model: Game state and data
 	if AdventureRunAL.state and AdventureRunAL.state.phase == AdventureRunState.Phase.IN_COMBAT:
-		game_data.player_life.setValue(AdventureRunAL.state.life)
+		game_data.player_life.setValue(AdventureRunAL.state.soulfire)
+		var player_base_life: int = CombatLocationData.STARTING_LIFE + AdventureRunAL.state.player_location_life_bonus
+		for location: CombatLocationData in game_data.combatLocationDatas:
+			location.configure_player_base_life(player_base_life)
 	
 	# View: Visual representation (loaded from scene)
 	game_view.setup()

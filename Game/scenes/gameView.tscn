@@ -179,11 +179,11 @@ text = "Draw"
 
 [node name="PlayerLife" type="Label" parent="UI" unique_id=234983768]
 layout_mode = 0
-offset_left = 160.0
+offset_left = 135.0
 offset_top = 5.0
-offset_right = 220.0
+offset_right = 225.0
 offset_bottom = 28.0
-text = "Life: 3"
+text = "Soulfire: 3"
 
 [node name="PlayerShield" type="Label" parent="UI" unique_id=94970071]
 layout_mode = 0

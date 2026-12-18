@@ -40,9 +40,9 @@ func _update_all_ui():
 		_on_opponent_gold_changed(0.0, 0.0)
 
 func _on_player_life_changed(new_value: float, _old_value: float):
-	"""Update player life display"""
+	"""Update the Soulfire display"""
 	if player_life_label:
-		player_life_label.text = "Life: " + str(int(new_value))
+		player_life_label.text = "Soulfire: " + str(int(new_value))
 
 func _on_player_shield_changed(new_value: float, _old_value: float):
 	"""Update player shield display"""

@@ -10,14 +10,17 @@ enum FightKind { NORMAL, MID_BOSS, ULTIMATE_BOSS }
 const OFFER_SIZE: int = 3
 const BOSS_THRESHOLD: int = 10
 const TOTAL_BOSSES: int = 6
-const STARTING_LIFE: int = 3
+const STARTING_SOULFIRE: int = 3
 const ENCOUNTER_PATH: String = "res://DeckData/Opponents/Necromancer.json"
 
 var phase: Phase = Phase.EXPLORING
 var exploration_points: int = 0
 var boss_meter: int = 0
 var bosses_won: int = 0
-var life: int = STARTING_LIFE
+var soulfire: int = STARTING_SOULFIRE
+# Captured at run start; subsequent profile changes must not change this run.
+var meta_snapshot: Dictionary = {}
+var player_location_life_bonus: int = 0
 var offer: Array[EventKind] = []
 var active_fight: FightKind = FightKind.NORMAL
 var active_slot: int = -1
@@ -86,11 +89,11 @@ func cancel_fight() -> void:
 	phase = Phase.EXPLORING
 	changed.emit()
 
-func finish_fight(won: bool, remaining_life: int) -> bool:
-	if phase != Phase.IN_COMBAT or remaining_life < 0 or (won and remaining_life == 0):
+func finish_fight(won: bool, remaining_soulfire: int) -> bool:
+	if phase != Phase.IN_COMBAT or remaining_soulfire < 0 or (won and remaining_soulfire == 0):
 		push_warning("Adventure: invalid combat result")
 		return false
-	life = remaining_life
+	soulfire = remaining_soulfire
 	if not won:
 		phase = Phase.LOST
 		active_slot = -1
