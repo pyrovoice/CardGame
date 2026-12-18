@@ -61,6 +61,12 @@ layout_mode = 2
 size_flags_horizontal = 4
 script = ExtResource("2")
 
+[node name="Reset" type="Button" parent="Layout"]
+layout_mode = 2
+disabled = true
+text = "Reset selected tree"
+tooltip_text = "Clear all unlocks in this tree and return their current resource cost. Other trees and active runs are unchanged."
+
 [node name="Back" type="Button" parent="Layout"]
 layout_mode = 2
 text = "Back to main menu"
