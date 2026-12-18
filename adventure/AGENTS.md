@@ -7,7 +7,8 @@ This folder owns the systems that manage the player's **current run outside comb
 - Put between-combat player activities here, such as shops, deckbuilding, card upgrades or other modifications, and any supporting run flow or UI.
 - Keep run-scoped state and behavior here when they belong to those activities.
 - Keep combat rules and combat execution in `Game/`. Adventure systems may hand off to combat and consume its results, but should not duplicate combat logic.
-- Keep persistent, between-run unlocks and profile data in their existing owner (`Shared/playerData.gd`) unless a deliberate architecture change moves that responsibility.
+- Keep persistent, between-run unlocks and profile data in `MetaProgression/playerData.gd`; persistence is handled by `MetaProgression/player_data_storage.gd`.
+- `MetaProgression/meta_trees.gd` validates and purchases progression choices and captures run snapshots; the model holds data only. Tree definitions own node positions and parent links. Progression UI and Adventure accept an injected player model (and UI storage) for isolated use without writing the live profile.
 - Treat the “During a run” section of `README.txt` as current design context for run deckbuilding and card improvements; update it when those design goals change.
 
 ## Run travel and boss pacing
@@ -21,11 +22,12 @@ This folder owns the systems that manage the player's **current run outside comb
 
 ## Implemented run flow
 
-- `run_state.gd` owns the current in-memory run, three-card offer, EP, boss meter, life, fight type and result. `adventure_run.gd` holds that state across scenes. Starting a new run creates fresh state.
+- `run_state.gd` owns the current in-memory run, three-card offer, EP, boss meter, Soulfire, fight type and result. `adventure_run.gd` holds that state across scenes. Starting a new run creates fresh state.
+- Starting an Adventure snapshots the selected archetype, plus unlocked node IDs and player location base-life bonuses from the common and selected archetype trees. Each combat applies those bonuses to every player-side location's starting and reset life; opponent locations are unchanged. Later profile changes do not alter the run. Soulfire starts at 3, is not increased by progression, and carries between fights after combat losses.
 - `adventure_ui.tscn` offers event cards; hold or use keyboard accept to enter a fight, and drag a non-fight card to the highlighted right quarter to destroy it. Replacing an event leaves the other slots unchanged and keeps at least one fight available. The Challenge boss button is available while exploring, including before the meter reaches 10; it does not consume an offer card.
-- Run-start loads the selected deck and opens a normal first fight, without consuming an event offer. A victory opens Adventure for the player's next choice; defeat ends the run. Combat receives run life, resets shields, uses the Necromancer encounter as a placeholder, and reports win/loss once before returning to Adventure. Standalone combat continues to return to the main menu.
+- Run-start loads the selected deck and opens a normal first fight, without consuming an event offer. A victory opens Adventure for the player's next choice; defeat ends the run. Combat receives run Soulfire and location bonuses, resets shields, uses the Necromancer encounter as a placeholder, and reports win/loss once before returning to Adventure. Standalone combat has no progression bonus and continues to return to the main menu.
 - A normal victory grants 1 EP; a boss victory grants 5 EP and then subtracts 10 from the boss meter. Six boss wins end the run; losses end it in defeat. Elite fights and service execution are not implemented yet.
-- Services are shown as unavailable; they cannot charge EP. Healing is intended to offer a restored heart or an exploration-point reward, but its pricing and details are not implemented.
+- Services are shown as unavailable; they cannot charge EP. Healing is intended to offer restored Soulfire or an exploration-point reward, but its pricing and details are not implemented.
 
 ## Exploration choices
 
@@ -50,7 +52,7 @@ Quests are lingering effects. They listen to run/game events (same event-driven 
 
 - **Investment**: pay EP now; a later event card returns the EP with a bonus.
 - Destroy N opponents.
-- Win a fight without losing any heart or armor.
+- Win a fight without losing any Soulfire or armor.
 - Do not enter a shop for a whole location.
 
 ### Events

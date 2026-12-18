@@ -13,6 +13,12 @@ class FormationSelectionProbe extends CombatController:
 		result.erase(excluded)
 		return result
 
+func requires_game(test_method: String) -> bool:
+	return test_method not in [
+		"test_meta_tree_screen_hides_locked_nodes_and_selects_trees",
+		"test_progression_combat_bars_and_soulfire_labels",
+	]
+
 func is_headless_mode() -> bool:
 	"""View tests always run in non-headless mode (with animations)"""
 	return false
@@ -410,6 +416,146 @@ func _create_view_graveyard_card(runtime: MatchRuntime, source: CardData,
 
 func _tracked_exile_display(runtime: MatchRuntime, source: CardData) -> String:
 	return runtime.data.resolve_display_value(source, {"Query": "TrackedExileCount"})
+
+func test_meta_tree_screen_hides_locked_nodes_and_selects_trees() -> bool:
+	var path: String = "user://meta_tree_view_test_%d_%d.json" % [
+		OS.get_process_id(), Time.get_ticks_usec()]
+	var passed: bool = assert_test_false(FileAccess.file_exists(path)
+			or FileAccess.file_exists(path + ".tmp"),
+			"Meta-tree screen must use a new isolated profile fixture")
+	var player_data: PlayerData = PlayerData.new()
+	var storage: PlayerDataStorage = null
+	var screen: Control = null
+	var fixture_created: bool = false
+	if passed:
+		storage = PlayerDataStorage.new()
+		storage.player_data = player_data
+		storage.save_path = path
+		test_runner.add_child(storage)
+		fixture_created = FileAccess.file_exists(path) or FileAccess.file_exists(path + ".tmp")
+		passed = assert_test_true(storage._can_save,
+				"Isolated view storage must be ready without accessing the global profile")
+	if passed:
+		var packed: PackedScene = load("res://MetaProgression/meta_tree_screen.tscn") as PackedScene
+		passed = assert_test_not_null(packed, "Meta-tree screen scene must load")
+		if passed:
+			screen = packed.instantiate() as Control
+			screen.set("player_data", player_data)
+			screen.set("storage", storage)
+			test_runner.add_child(screen)
+	if passed:
+		var selector: OptionButton = screen.get_node("Layout/TreeSelector") as OptionButton
+		var graph: Control = screen.get_node("Layout/Scroll/Graph") as Control
+		var root_button: Button = graph.get_child(0) as Button
+		var hidden_child: Button = graph.get_child(1) as Button
+		passed = assert_test_true(selector.item_count == 2 and not root_button.disabled
+				and root_button.text.contains("Foundation")
+				and root_button.text.contains("Unlock")
+				and hidden_child.disabled and hidden_child.text.begins_with("???"),
+				"Screen must list only the common and unlocked archetype trees and hide locked descendants")
+		if passed:
+			root_button.pressed.emit()
+			var revealed_child: Button = graph.get_child(1) as Button
+			var still_hidden: Button = graph.get_child(2) as Button
+			passed = assert_test_true(player_data.is_node_unlocked("common", "root")
+					and player_data.metadata_resource_spent == 1
+					and not revealed_child.disabled and revealed_child.text.contains("Fortitude")
+					and revealed_child.text.contains("Unlock")
+					and still_hidden.text.begins_with("???"),
+					"Purchasing an affordable root must reveal an unlockable child, not its deeper descendant")
+		if passed:
+			selector.select(1)
+			selector.item_selected.emit(1)
+			var selected_root: Button = graph.get_child(0) as Button
+			passed = assert_test_true(selector.selected == 1 and graph.get("_tree_id") == "punglynd"
+					and selected_root.text.contains("Punglynd Roots"),
+					"Selecting another available tree must redraw its own root and prerequisites")
+
+	if is_instance_valid(screen):
+		screen.free()
+	if storage != null:
+		storage.free()
+	player_data.free()
+	var cleanup_passed: bool = true
+	if fixture_created:
+		for fixture_path: String in [path, path + ".tmp"]:
+			if FileAccess.file_exists(fixture_path):
+				var cleanup_error: Error = DirAccess.remove_absolute(
+					ProjectSettings.globalize_path(fixture_path))
+				if not assert_test_equal(cleanup_error, OK,
+						"View test may remove only its own isolated fixture"):
+					cleanup_passed = false
+	return passed and cleanup_passed
+
+func test_progression_combat_bars_and_soulfire_labels() -> bool:
+	var previous_state: AdventureRunState = AdventureRunAL.state
+	var player_data: PlayerData = PlayerData.new()
+	player_data.unlocked_nodes = {"common": ["root"], "punglynd": ["root"]}
+	var isolated_run: Variant = load("res://adventure/adventure_run.gd").new()
+	isolated_run.player_data = player_data
+	var passed: bool = assert_test_true(isolated_run.start_run("punglynd"),
+			"An isolated progressed profile must start a run")
+	if passed:
+		var run: AdventureRunState = isolated_run.state
+		AdventureRunAL.state = run
+		var combat: Game = await test_runner.ensure_game_loaded()
+		passed = assert_test_equal(combat.game_view.game_ui.player_life_label.text, "Soulfire: 3",
+				"Combat UI labels initial Soulfire separately from location life") and passed
+		passed = assert_test_equal(combat.game_view.get_combat_zones().size(), 3,
+				"All three combat locations must have views") and passed
+		for zone: CombatZone in combat.game_view.get_combat_zones():
+			passed = assert_test_equal([zone.location_fill_player.control.current_value,
+					zone.location_fill_player.control.max_value,
+					zone.location_fill_opponent.control.current_value,
+					zone.location_fill_opponent.control.max_value],
+					[12.0, 12.0, 10.0, 10.0],
+					"Each bound location bar starts full at its own side's baseline") and passed
+		var first: CombatZone = combat.game_view.get_combat_zones()[0]
+		first.location_data.player_life.value = 5
+		passed = assert_test_equal([first.location_fill_player.control.current_value,
+				first.location_fill_player.control.max_value], [5.0, 12.0],
+				"Damage changes the displayed value without changing the boosted maximum") and passed
+		first.location_data.opponent_life.value = 0
+		await combat.runtime.outcomes.check_captures()
+		passed = assert_test_equal([first.location_fill_player.control.current_value,
+				first.location_fill_player.control.max_value,
+				first.location_fill_opponent.control.current_value,
+				first.location_fill_opponent.control.max_value], [12.0, 12.0, 10.0, 10.0],
+				"Capture reset restores the bars without losing their distinct maxima") and passed
+		combat.game_data.player_life.value = 2
+		passed = assert_test_equal(combat.game_view.game_ui.player_life_label.text, "Soulfire: 2",
+				"Combat Soulfire label follows changes") and passed
+		combat._record_combat_result(true)
+		await test_runner.cleanup_game()
+		var scene: PackedScene = load("res://adventure/adventure_ui.tscn")
+		var screen: Control = scene.instantiate()
+		test_runner.add_child(screen)
+		var status: Label = screen.get_node("Layout/Status")
+		passed = assert_test_true(status.text.begins_with("Soulfire: 2"),
+				"Adventure status displays carried Soulfire by name") and passed
+		screen.free()
+		passed = assert_test_true(run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT)),
+				"A later fight must begin") and passed
+		var later: Game = await test_runner.ensure_game_loaded()
+		passed = assert_test_equal(later.game_view.game_ui.player_life_label.text, "Soulfire: 2",
+				"Later combat displays carried Soulfire") and passed
+		for zone: CombatZone in later.game_view.get_combat_zones():
+			passed = assert_test_equal([zone.location_fill_player.control.current_value,
+					zone.location_fill_player.control.max_value,
+					zone.location_fill_opponent.control.max_value], [12.0, 12.0, 10.0],
+					"Later combat bars retain the run's distinct baselines") and passed
+			zone.location_data.player_life.value = 4
+		later.game_data.reset_game()
+		for zone: CombatZone in later.game_view.get_combat_zones():
+			passed = assert_test_equal([zone.location_fill_player.control.current_value,
+					zone.location_fill_player.control.max_value], [12.0, 12.0],
+					"Game reset restores the configured player bar baseline and maximum") and passed
+		await test_runner.cleanup_game()
+	AdventureRunAL.state = previous_state
+	isolated_run.clear_run()
+	isolated_run.free()
+	player_data.free()
+	return passed
 
 func _wait_for_hand_groups() -> void:
 	# CardHand connects its card signals and refreshes groups deferred.
@@ -3137,6 +3283,34 @@ func test_match_outcome_rules_scene_adapter_releases_capture_subscription() -> b
 		return false
 	return assert_test_null(game_ref.get_ref(), "Runtime outcome signals must not retain the scene")
 
+func test_combat_strength_totals_refresh_after_state_checks() -> bool:
+	var template: CardData = CardData.new()
+	template.cardName = "Strength test"
+	template._power = 3
+	template._toughness = 3
+	template.addType(CardData.CardType.CREATURE)
+	var player: CardData = game.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var opponent: CardData = game.createCardData(template, GameZone.e.COMBAT_OPPONENT_2, false)
+	if not assert_test_true(player != null and opponent != null, "Both combat creatures must be created"):
+		return false
+	var first: CombatZone = game.game_view.combat_zones[0]
+	var second: CombatZone = game.game_view.combat_zones[1]
+	if not assert_test_equal([first.ally_total_strength.text, second.opponent_total_strength.text],
+			["3", "3"], "Each location must show its own frontline power"):
+		return false
+	player.temporary_effects.append(TemporaryEffect.create_power_boost_effect(
+			2, TemporaryEffect.Duration.PERMANENT, player))
+	opponent.temporary_effects.append(TemporaryEffect.create_power_boost_effect(
+			1, TemporaryEffect.Duration.PERMANENT, opponent))
+	await game.resolveStateBasedAction()
+	if not assert_test_equal([first.ally_total_strength.text, second.opponent_total_strength.text],
+			["5", "4"], "State checks must refresh both sides using current effective power"):
+		return false
+	if not await game.execute_move_card(player, GameZone.e.LOCATION_1_PLAYER_CAMP):
+		return assert_test_true(false, "The creature must move to camp")
+	return assert_test_equal(first.ally_total_strength.text, "0",
+			"Moving a creature out of combat must remove its power from the total")
+
 func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> bool:
 	var view: CombatZone = game.game_view.combat_zones[1]
 	var original: CombatLocationData = game.runtime.data.get_combat_location(1)
@@ -3149,6 +3323,9 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 		return false
 	original.accumulated_danger.value = 3
 	original.isCombatResolved.value = true
+	if not assert_test_equal([view.player_life_label.text, view.opponent_life_label.text],
+			["4", "7"], "Both life labels must follow their bound location"):
+		return false
 	if not assert_test_equal(view.location_danger_label.text, "5", "Danger display follows the bound location's base and accumulated danger"):
 		return false
 	if not assert_test_equal(view.location_fill_player.control.current_value, 4.0, "Bound player capture bar must follow runtime state"):
@@ -3171,6 +3348,9 @@ func test_combat_location_view_binding_rebinds_and_releases_runtime_state() -> b
 	original.base_danger.value = 8
 	original.isCombatResolved.value = true
 	if not assert_test_equal(view.location_danger_label.text, "1", "Rebinding disconnects the previous location's danger"):
+		return false
+	if not assert_test_equal([view.player_life_label.text, view.opponent_life_label.text],
+			["2", "10"], "Rebinding must display the new location's life values"):
 		return false
 	if not assert_test_equal(view.location_fill_player.control.current_value, 2.0, "Rebinding must initialize the new model and disconnect the old capture bar"):
 		return false

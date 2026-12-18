@@ -203,6 +203,10 @@ func prepare_cast(session: InteractionCoordinator.Session, data: CardData, origi
 func refresh_highlights() -> void:
 	_game._refresh_interaction_highlights()
 
+func refresh_combat_strength_totals() -> void:
+	if is_instance_valid(_game) and is_instance_valid(_game.game_view):
+		_game.game_view.refresh_combat_strength_totals()
+
 func begin_combat() -> void:
 	_game.game_view.begin_combat()
 

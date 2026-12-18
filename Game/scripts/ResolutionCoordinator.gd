@@ -120,6 +120,8 @@ func _settle_state_checks() -> void:
 		if _game.is_gameplay_cancelled() or before == _state_snapshot():
 			break
 	is_checking_state = false
+	if not _game.is_gameplay_cancelled():
+		_game.presentation.refresh_combat_strength_totals()
 
 func resolve_queue() -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()

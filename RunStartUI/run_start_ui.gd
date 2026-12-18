@@ -38,7 +38,8 @@ func _on_start_pressed() -> void:
 	if not DeckConfigAL.load_deck_from_file("res://DeckData/" + archetype_id.capitalize() + ".json"):
 		push_error("RunStartUI: unable to load the selected archetype")
 		return
-	AdventureRunAL.start_run()
+	if not AdventureRunAL.start_run(archetype_id):
+		return
 	var result: Error = get_tree().change_scene_to_file(GAME_VIEW)
 	if result != OK:
 		push_error("RunStartUI: unable to open the first fight: %s" % error_string(result))

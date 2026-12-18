@@ -48,6 +48,10 @@ text = "Play Game"
 layout_mode = 2
 text = "Card Album"
 
+[node name="ProgressionButton" type="Button" parent="VBoxContainer"]
+layout_mode = 2
+text = "Player location life unlocks"
+
 [node name="TestButton" type="Button" parent="."]
 layout_mode = 0
 offset_left = 32.0
