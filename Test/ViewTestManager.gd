@@ -48,27 +48,176 @@ func _trigger_presentation_fixture(name: String, description: String, split: boo
 		"SVar:A$ AddGold | Amount$ 1\nSVar:B$ AddGold | Amount$ 10\nSVar:C$ AddGold | Amount$ 100\n" +
 		"CardText:Full text of " + name + ".\nSecond line.")
 
-func _trigger_display() -> Card:
-	for child: Node in game.get_children():
-		if child is Card and child.has_meta("presentation_only") and not child.is_queued_for_deletion():
+func _trigger_display(previous: Card = null) -> Card:
+	for index: int in range(game.get_child_count() - 1, -1, -1):
+		var child: Node = game.get_child(index)
+		if child is Card and child != previous and child.has_meta("presentation_only") \
+				and not child.is_queued_for_deletion():
 			return child as Card
 	return null
 
 func _wait_for_trigger_display(previous: Card = null) -> Card:
+	var previous_id: int = previous.get_instance_id() if is_instance_valid(previous) else 0
 	for attempt: int in range(300):
-		var display: Card = _trigger_display()
-		if display and display != previous and game.game_view.main_action_button.text == "Continue":
+		var display: Card = _trigger_display(previous)
+		if display and display.get_instance_id() > previous_id:
 			return display
 		await game.get_tree().create_timer(0.01).timeout
 	return null
+
+func _wait_for_trigger_release() -> bool:
+	for attempt: int in range(200):
+		if _trigger_display() == null:
+			return true
+		await game.get_tree().create_timer(0.01).timeout
+	return _trigger_display() == null
 
 func _start_trigger_drain(completed: Array[bool]) -> void:
 	await game.resolve_queue()
 	completed.append(true)
 
+func test_trigger_presentation_animates_from_source() -> bool:
+	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	var source: CardData = game.runtime.createCardData(
+		_trigger_presentation_fixture("Animated source", "Gain gold", false),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var source_view: Card = game.game_view.get_card_view(source)
+	if not assert_test_not_null(source_view, "The trigger source must have a visible card"):
+		return false
+	var source_position: Vector3 = source_view.global_position
+	var before: int = game.game_data.player_gold.value
+	game.runtime.event_batch_depth += 1
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
+	game.runtime.event_batch_depth -= 1
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	var display: Card = _trigger_display()
+	if not assert_test_not_null(display, "A separate trigger card must be created"):
+		return false
+	if not assert_test_true(display.global_position.is_equal_approx(source_position),
+			"The trigger card must start at its source, without moving the source"):
+		return false
+	var animation: CardAnimator.Playback = display.getAnimator().current_animation
+	if not assert_test_not_null(animation, "The trigger card must animate toward the casting position"):
+		return false
+	animation.tween.set_speed_scale(1.0)
+	animation.tween.pause()
+	animation.tween.custom_step(0.05)
+	if not assert_test_true(display.global_position.distance_to(source_position) > 0.001
+			and display.position.distance_to(GameView.CASTING_POSITION) > 0.001
+			and source_view.global_position.is_equal_approx(source_position),
+			"The trigger card must travel independently between source and casting position"):
+		return false
+	animation.tween.play()
+	for attempt: int in range(300):
+		if not completed.is_empty():
+			break
+		await game.get_tree().create_timer(0.01).timeout
+	if not assert_test_equal([completed, game.game_data.player_gold.value], [[true], before + 100],
+			"The trigger must resolve automatically after its presentation"):
+		return false
+	await game.get_tree().create_timer(0.35).timeout
+	var material: ShaderMaterial = display.card_representation.get_surface_override_material(0) as ShaderMaterial
+	if not assert_test_true(completed == [true] and is_instance_valid(display)
+			and float(material.get_shader_parameter("opacity")) > 0.0
+			and float(material.get_shader_parameter("opacity")) < 1.0,
+			"Effect resolution must continue without waiting for the trigger card's one-second fade"):
+		return false
+	return await _wait_for_trigger_release()
+
+func test_trigger_presentation_shutdown_during_animation() -> bool:
+	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	var source: CardData = game.runtime.createCardData(
+		_trigger_presentation_fixture("Cancelled animation", "Pending effect", false),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var before: int = game.game_data.player_gold.value
+	game.runtime.event_batch_depth += 1
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
+	game.runtime.event_batch_depth -= 1
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	var display: Card = _trigger_display()
+	if not assert_test_not_null(display, "The trigger card must be created before shutdown"):
+		return false
+	var animation: CardAnimator.Playback = display.getAnimator().current_animation
+	if not assert_test_not_null(animation, "Shutdown must interrupt an active trigger animation"):
+		return false
+	animation.tween.pause()
+	game.runtime.shutdown()
+	await game.get_tree().process_frame
+	return assert_test_true(completed == [true] and game.game_data.player_gold.value == before
+			and _trigger_display() == null and not game.interactions.is_busy(),
+			"Shutdown must release the animation, snapshot and waiter without resolving the effect")
+
+func test_trigger_presentation_animates_from_graveyard_when_source_view_is_gone() -> bool:
+	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	var source: CardData = game.runtime.createCardData(
+		_trigger_presentation_fixture("Graveyard source", "Gain gold", false),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	game.runtime.event_batch_depth += 1
+	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
+	await game.runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
+	game.runtime.event_batch_depth -= 1
+	if not assert_test_null(game.game_view.get_card_view(source), "The source must no longer have a battlefield view"):
+		return false
+	var anchor: Node3D = game.game_view.get_target_node_for_zone(GameZone.e.GRAVEYARD_PLAYER)
+	if not assert_test_not_null(anchor, "The graveyard must have a visual anchor"):
+		return false
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	var display: Card = _trigger_display()
+	if not assert_test_true(display != null and display.global_position.is_equal_approx(anchor.global_position)
+			and display.getAnimator().current_animation != null,
+			"A trigger without a visible source card must travel from its graveyard"):
+		return false
+	for attempt: int in range(300):
+		if not completed.is_empty():
+			break
+		await game.get_tree().create_timer(0.01).timeout
+	if not assert_test_equal(completed, [true], "The graveyard trigger must finish resolving automatically"):
+		return false
+	return await _wait_for_trigger_release()
+
+func _start_combat_lingering_presentation(location: CombatLocationData, completed: Array[bool]) -> void:
+	await game.runtime.combat._resolve_combat_lingerings(
+		location, 0, game.runtime.interactions.cancellation_scope())
+	completed.append(true)
+
+func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
+	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	var source: CardData = CardLoaderAL.parse_card_data(
+		"Name:Expiring lingering\nTypes:Lingering\nLingeringTrigger:OpponentWinsCombat\nCardText:Gain gold.")
+	source.spell_effects = [{"effect_type": EffectType.Type.ADD_GOLD, "effect_parameters": {"Amount": 1}}]
+	var location: CombatLocationData = game.game_data.get_combat_location(0)
+	location.add_lingering(source)
+	var source_view: Card = game.game_view.combat_zones[0].get_lingering_view(source)
+	if not assert_test_not_null(source_view, "The lingering must have a visible source card"):
+		return false
+	var source_position: Vector3 = source_view.card_representation.global_position
+	game.game_data.record_fight_result(0, 0, 1)
+	var completed: Array[bool] = []
+	_start_combat_lingering_presentation(location, completed)
+	var display: Card = _trigger_display()
+	if not assert_test_true(source not in location.lingering_effects and display != null
+			and display.global_position.is_equal_approx(source_position)
+			and display.getAnimator().current_animation != null,
+			"The removed lingering's trigger must travel from its original visible position"):
+		return false
+	for attempt: int in range(300):
+		if not completed.is_empty():
+			break
+		await game.get_tree().create_timer(0.01).timeout
+	if not assert_test_equal(completed, [true], "The expiring lingering must finish resolving automatically"):
+		return false
+	return await _wait_for_trigger_release()
+
 func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var art: Texture2D = _location_background_test_texture(Color.RED)
 	var first_template: CardData = _trigger_presentation_fixture("Split source", "A distinct trigger.", true)
 	first_template.cardArt = art
@@ -86,23 +235,25 @@ func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
 	var display: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(display, "Newest source must await Continue"):
+	if not assert_test_not_null(display, "Newest source must receive a trigger presentation"):
 		return false
 	if not assert_test_equal([display.cardData.cardName, display.cardData.text_box, game.game_data.player_gold.value],
 			["Other source", "Full text of Other source.\nSecond line.", before],
 			"Newest trigger must display full fallback text before resolving"):
 		return false
+	var current_animation: CardAnimator.Playback = display.getAnimator().current_animation
+	if current_animation:
+		await current_animation.wait()
 	if not assert_test_true(display.position == GameView.CASTING_POSITION and display.collision_layer == 0
 			and display.collision_mask == 0 and not display.input_ray_pickable
 			and game.game_view.get_card_view(display.cardData) == null,
 			"Trigger snapshot must occupy the casting position without becoming targetable or a gameplay view"):
 		return false
 	if not assert_test_true(completed.is_empty() and not game.can_player_issue_commands(),
-			"Resolution and player commands must remain blocked before Continue"):
+			"Resolution and player commands must remain blocked during trigger presentation"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	var second: Card = await _wait_for_trigger_display(display)
-	if not assert_test_not_null(second, "First split firing must pause separately"):
+	if not assert_test_not_null(second, "First split firing must receive a separate presentation"):
 		return false
 	if not assert_test_equal([game.game_data.player_gold.value, second.cardData.cardName,
 			second.cardData.text_box, second.cardData.cardArt],
@@ -115,51 +266,27 @@ func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	if not assert_test_equal([second.cardData.cardName, second.cardData.text_box, second.cardData.cardArt],
 			["Split source", "A distinct trigger.", art], "Visible presentation must be an independent snapshot"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	var third: Card = await _wait_for_trigger_display(second)
-	if not assert_test_not_null(third, "The second firing of the same split trigger must pause separately"):
+	if not assert_test_not_null(third, "The second firing of the same split trigger must receive a separate presentation"):
 		return false
 	if not assert_test_equal(game.game_data.player_gold.value, before + 111,
-			"Both split instructions must resolve once before the next firing"):
+			"Both split instructions must resolve once before the next firing; got %d" % game.game_data.player_gold.value):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
 	if not assert_test_equal([completed, game.game_data.player_gold.value, game.trigger_queue.size()],
-			[[true], before + 122, 0], "Three acknowledgements must drain all instructions without duplication"):
+			[[true], before + 122, 0], "Automatic trigger resolution must drain all instructions without duplication"):
 		return false
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "All trigger snapshots must fade and release")
 	return assert_test_true(_trigger_display() == null and not game.interactions.is_busy(),
-			"Completed trigger drain must release its snapshot and interaction")
-
-func test_trigger_presentation_shutdown_cancels_pending_effect() -> bool:
-	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
-	var source: CardData = game.runtime.createCardData(
-		_trigger_presentation_fixture("Shutdown source", "Pending effect", false),
-		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	var before: int = game.game_data.player_gold.value
-	game.runtime.event_batch_depth += 1
-	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
-	game.runtime.event_batch_depth -= 1
-	var completed: Array[bool] = []
-	_start_trigger_drain(completed)
-	var display: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(display, "Shutdown must interrupt a real Continue prompt"):
-		return false
-	game.runtime.shutdown()
-	await game.get_tree().process_frame
-	if not assert_test_equal([completed, game.game_data.player_gold.value], [[true], before],
-			"Shutdown must release the drain without resolving its pending effect"):
-		return false
-	return assert_test_true(_trigger_display() == null and not game.interactions.is_busy()
-			and game.game_view.main_action_button.text != "Continue",
-			"Shutdown must remove the snapshot, prompt ownership and Continue button")
+			"Completed trigger drain must release its snapshots and interaction")
 
 func test_trigger_presentation_internal_ticks_do_not_pause() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Tick fixture\nTypes:Creature Artifact\nPower:1\nToughness:10\nCardText:Tick fixture text.")
 	var source: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -190,20 +317,21 @@ func test_trigger_presentation_internal_ticks_do_not_pause() -> bool:
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
 	var display: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(display, "Visible trigger must pause even alongside internal ticks"):
+	if not assert_test_not_null(display, "Visible trigger must be presented alongside internal ticks"):
 		return false
 	if not assert_test_equal([source.countdown, source.durability, source.cardArt != initial_art, game.game_data.player_gold.value],
 			[2, 2, true, before], "Bookkeeping must finish before the visible trigger pauses"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
-	return assert_test_equal([completed, source.countdown, source.durability, source.cardArt != initial_art,
-			game.game_data.player_gold.value, game.trigger_queue.size(), _trigger_display() == null],
-			[[true], 2, 2, true, before + 7, 0, true],
-			"Artwork and both ticks must resolve without extra acknowledgements or dropped work")
+	if not assert_test_equal([completed, source.countdown, source.durability, source.cardArt != initial_art,
+			game.game_data.player_gold.value, game.trigger_queue.size()],
+			[[true], 2, 2, true, before + 7, 0],
+			"Artwork and both ticks must resolve automatically without dropped work"):
+		return false
+	return await _wait_for_trigger_release()
 
 func _bookkeeping_countdown_source(name: String, zone: GameZone.e, gold: int) -> CardData:
 	var template: CardData = CardLoaderAL.parse_card_data("Name:" + name + "\nTypes:Relic\nCardText:Countdown fixture.")
@@ -217,7 +345,7 @@ func _bookkeeping_countdown_source(name: String, zone: GameZone.e, gold: int) ->
 
 func test_bookkeeping_two_countdowns_before_any_trigger_presentation() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var first: CardData = _bookkeeping_countdown_source("First clock", GameZone.e.LOCATION_1_PLAYER_CAMP, 1)
 	var second: CardData = _bookkeeping_countdown_source("Second clock", GameZone.e.LOCATION_2_PLAYER_CAMP, 10)
 	var ordinary: CardData = game.runtime.createCardData(
@@ -247,7 +375,7 @@ func test_bookkeeping_two_countdowns_before_any_trigger_presentation() -> bool:
 	var seen: Array[String] = []
 	for index: int in range(3):
 		var display: Card = await _wait_for_trigger_display(previous)
-		if not assert_test_not_null(display, "Each zero and ordinary trigger must receive its own Continue"):
+		if not assert_test_not_null(display, "Each zero and ordinary trigger must receive its own presentation"):
 			return false
 		if not assert_test_equal([first.countdown, second.countdown], [0, 0],
 				"No normal trigger may start before both ticks finish"):
@@ -262,54 +390,27 @@ func test_bookkeeping_two_countdowns_before_any_trigger_presentation() -> bool:
 					"Second zero effect must be presented while its source is still in play"):
 				return false
 		previous = display
-		game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
 	seen.sort()
 	if not assert_test_equal(seen, ["First clock", "Ordinary clock observer", "Second clock"],
-			"Each distinct trigger must be presented exactly once"):
+			"Each distinct trigger must be presented exactly once; got " + str(seen)):
 		return false
 	if not assert_test_equal(zero_zones, {"first": GameZone.e.LOCATION_1_PLAYER_CAMP,
 			"second": GameZone.e.LOCATION_2_PLAYER_CAMP},
 			"Each zero effect must actually apply while its own source is still in play"):
 		return false
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "All countdown trigger snapshots must fade and release")
 	return assert_test_equal([completed, game.game_data.player_gold.value, first.current_zone, second.current_zone],
 			[[true], before + 111, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER],
 			"Both zero effects resolve before their sources are sacrificed, and the ordinary effect resolves once")
 
-func test_bookkeeping_cancellation_keeps_ticks_but_blocks_normal_effect() -> bool:
-	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
-	var source: CardData = game.runtime.createCardData(
-		CardLoaderAL.parse_card_data("Name:Cancel tick\nTypes:Relic\nCardText:Pending gold."),
-		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	source.countdown = 2
-	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.ADD_GOLD)
-	ability.effect_parameters = {"Amount": 7}
-	source.triggered_abilities.append(ability)
-	ability.register_to_game(game)
-	var before: int = game.game_data.player_gold.value
-	game.runtime.event_batch_depth += 1
-	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.BEGINNING_OF_TURN, null)
-	game.runtime.event_batch_depth -= 1
-	var completed: Array[bool] = []
-	_start_trigger_drain(completed)
-	var display: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(display, "Normal trigger must wait for Continue"):
-		return false
-	if not assert_test_equal([source.countdown, game.game_data.player_gold.value], [1, before],
-			"Tick must already have happened before cancellation"):
-		return false
-	game.interactions.cancel_current()
-	await game.get_tree().process_frame
-	return assert_test_equal([completed, source.countdown, game.game_data.player_gold.value, _trigger_display() == null],
-			[[true], 1, before, true], "Cancelling the prompt preserves bookkeeping but prevents the normal effect")
-
 func test_bookkeeping_art_only_is_immediate_without_prompt() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var source: CardData = game.runtime.createCardData(
 		CardLoaderAL.parse_card_data("Name:Art only fixture\nTypes:Relic"),
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -328,11 +429,11 @@ func test_bookkeeping_art_only_is_immediate_without_prompt() -> bool:
 		return false
 	await game.resolve_queue()
 	return assert_test_true(_trigger_display() == null and not game.interactions.is_busy(),
-			"Art-only work must not create a Continue prompt")
+			"Art-only work must not create a trigger presentation")
 
 func test_bookkeeping_art_with_gameplay_continuation_remains_visible() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var source: CardData = game.runtime.createCardData(
 		CardLoaderAL.parse_card_data("Name:Art with gold\nTypes:Relic\nCardText:Change art and gain gold."),
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -353,45 +454,20 @@ func test_bookkeeping_art_with_gameplay_continuation_remains_visible() -> bool:
 	if not assert_test_not_null(display, "A gameplay continuation must keep the trigger player-facing"):
 		return false
 	if not assert_test_equal([source.cardArt, game.game_data.player_gold.value], [initial_art, before],
-			"Neither instruction in a player-facing chain resolves before Continue"):
+			"Neither instruction in a player-facing chain resolves before its presentation"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
-	return assert_test_equal([completed, source.cardArt != initial_art, game.game_data.player_gold.value],
-			[[true], true, before + 7], "Continue resolves both instructions once")
-
-func test_trigger_presentation_cancel_prevents_effect() -> bool:
-	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
-	var source: CardData = game.runtime.createCardData(
-		_trigger_presentation_fixture("Cancelled source", "Must not resolve", false),
-		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	var before: int = game.game_data.player_gold.value
-	game.runtime.event_batch_depth += 1
-	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
-	game.runtime.event_batch_depth -= 1
-	var completed: Array[bool] = []
-	_start_trigger_drain(completed)
-	var display: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(display, "Cancellation must interrupt a real trigger prompt"):
+	if not assert_test_equal([completed, source.cardArt != initial_art, game.game_data.player_gold.value],
+			[[true], true, before + 7], "Trigger presentation resolves both instructions once"):
 		return false
-	game.interactions.cancel_current()
-	await game.get_tree().process_frame
-	if not assert_test_equal([completed, game.game_data.player_gold.value, game.interactions.is_busy(),
-			_trigger_display() == null, game.game_view.main_action_button.text == "Continue"],
-			[[true], before, false, true, false], "Cancellation must unwind the UI and prevent the pending effect"):
-		return false
-	game.game_view.main_action_button.pressed.emit()
-	await game.get_tree().process_frame
-	return assert_test_equal(game.game_data.player_gold.value, before,
-			"A stale button press must not resume a cancelled trigger")
+	return await _wait_for_trigger_release()
 
 func test_trigger_presentation_lingering_end_of_turn() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	# Test-owned Wrath-shaped effect; no dependency on the editable real card.
 	var lingering: CardData = CardLoaderAL.parse_card_data(
 		"Name:End turn storm\nTypes:Lingering\nLingeringTrigger:EndOfTurn\n" +
@@ -409,26 +485,27 @@ func test_trigger_presentation_lingering_end_of_turn() -> bool:
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
 	var display: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(display, "End-of-turn lingering must await Continue"):
+	if not assert_test_not_null(display, "End-of-turn lingering must receive a trigger presentation"):
 		return false
 	if not assert_test_equal([display.cardData.cardName, display.cardData.text_box, victim.current_zone,
 			lingering in location.lingering_effects],
 			["End turn storm", "At end of turn, destroy creatures here.", GameZone.e.LOCATION_1_PLAYER_CAMP, true],
-			"Lingering text and effect must remain intact until Continue"):
+			"Lingering text and effect must remain intact during presentation"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "Lingering trigger presentation must fade and release")
 	return assert_test_equal([completed, victim.current_zone, neighbor.current_zone,
 			lingering in location.lingering_effects, _trigger_display() == null],
 			[[true], GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_2_PLAYER_CAMP, false, true],
-			"Continue must resolve and remove only the local lingering effect")
+			"Automatic resolution must remove only the local lingering effect")
 
 func test_trigger_presentation_cascaded_damage() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var source: CardData = game.runtime.createCardData(
 		CardLoaderAL.parse_card_data("Name:Cascade source\nTypes:Creature\nPower:1\nToughness:10\nCardText:Deal damage."),
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -452,9 +529,8 @@ func test_trigger_presentation_cascaded_damage() -> bool:
 	if not assert_test_not_null(first, "Initial damage trigger must pause"):
 		return false
 	if not assert_test_equal([first.cardData.cardName, target.damage, game.game_data.player_gold.value],
-			["Cascade source", 0, before], "Initial damage must not resolve before Continue"):
+			["Cascade source", 0, before], "Initial damage must not resolve during its presentation"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	var second: Card = await _wait_for_trigger_display(first)
 	if not assert_test_not_null(second, "Damage caused by the first trigger must open a new presentation"):
 		return false
@@ -463,17 +539,18 @@ func test_trigger_presentation_cascaded_damage() -> bool:
 			["Cascade target", "Damage response", 1, before, true],
 			"Cascaded response must pause after damage but before its own effect"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "Cascaded trigger presentations must fade and release")
 	return assert_test_equal([completed, target.damage, game.game_data.player_gold.value, game.trigger_queue.size()],
 			[[true], 1, before + 100, 0], "Cascade must finish each effect exactly once")
 
 func test_trigger_presentation_delayed_text_and_fallback() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var source: CardData = game.runtime.createCardData(
 		CardLoaderAL.parse_card_data("Name:Delayed fixture\nTypes:Creature\nPower:1\nToughness:10\nCardText:Original full text."),
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -503,19 +580,18 @@ func test_trigger_presentation_delayed_text_and_fallback() -> bool:
 				["Delayed fixture", art, "Original full text." if text.is_empty() else text, before],
 				"Delayed source must preserve name and art and choose lingering text or full text"):
 			return false
-		game.game_view.main_action_button.pressed.emit()
 		for attempt: int in range(300):
 			if not completed.is_empty():
 				break
 			await game.get_tree().create_timer(0.01).timeout
 		if not assert_test_equal([completed, game.game_data.player_gold.value, game.trigger_queue.size()],
-				[[true], before + 3, 0], "Delayed effect must resolve once after Continue"):
+				[[true], before + 3, 0], "Delayed effect must resolve once automatically"):
 			return false
 	return true
 
 func test_trigger_presentation_during_cast() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Cast trigger fixture\nManaCost:0\nTypes:Creature\nPower:1\nToughness:2\n" +
 		"T:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ A | TriggerDescription$ Enter reward.\n" +
@@ -532,14 +608,15 @@ func test_trigger_presentation_during_cast() -> bool:
 			["Cast trigger fixture", "Enter reward.", GameZone.e.LOCATION_1_PLAYER_CAMP, before, true],
 			"Entry must be visible while its reward and parent cast remain suspended"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "Cast trigger presentation must fade and release")
 	return assert_test_equal([completed, game.game_data.player_gold.value, game.interactions.is_busy(),
 			_trigger_display() == null],
-			[[true], before + 4, false, true], "Continue must finish the cast and release both interactions")
+			[[true], before + 4, false, true], "Automatic trigger resolution must finish the cast and release both interactions")
 
 func _hand_presentation_creature(name: String) -> CardData:
 	return CardLoaderAL.parse_card_data(
@@ -547,7 +624,7 @@ func _hand_presentation_creature(name: String) -> CardData:
 
 func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var hand: CardData = CardLoaderAL.parse_card_data(
 		"Name:Postcombat Hand fixture\nTypes:Lingering\nLingeringTrigger:OpponentWinsCombat\n" +
 		"E:$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3\n" +
@@ -578,44 +655,36 @@ func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bo
 	_run_post_combat_presentation(completed)
 	if outcome == -1:
 		var display: Card = await _wait_for_trigger_display()
-		if not assert_test_not_null(display, "Winning Hand must pause in the real postcombat path"):
+		if not assert_test_not_null(display, "Winning Hand must be presented in the real postcombat path"):
 			return false
 		if not assert_test_equal([display.cardData.cardName, display.cardData.text_box, completed.is_empty(),
 				captures.is_empty(), location.reset_revision, game.game_data.fight_result(0)],
 				["Postcombat Hand fixture", hand.text_box, true, true, 0, -1],
-				"Continue must precede stealing and deferred capture after recording the opponent win"):
+				"Trigger presentation must precede stealing and deferred capture after recording the opponent win"):
 			return false
 		if not assert_test_true(cards.all(func(card: CardData) -> bool:
 				return card.current_zone == GameZone.e.GRAVEYARD_PLAYER),
-				"Every stealable card must remain in the player's graveyard before Continue"):
+				"Every stealable card must remain in the player's graveyard during presentation"):
 			return false
-		if cancel:
-			game.interactions.cancel_current()
-		else:
-			game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(400):
-		if not completed.is_empty() or _trigger_display() != null:
+		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
-	if not assert_test_equal(completed, [true], "Combat must complete without another acknowledgement"):
+	if not assert_test_equal(completed, [true], "Combat must complete after automatic trigger resolution"):
 		return false
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "Combat trigger presentation must fade and release")
 	if not assert_test_true(_trigger_display() == null and not game.interactions.is_busy()
 			and not game.playerControlLock.isLocked() and hand not in location.lingering_effects,
 			"Combat must expire the Hand and release its prompt, snapshot and locks"):
 		return false
-	if outcome == -1 and not cancel:
+	if outcome == -1:
 		return assert_test_equal(captures, [[0, false, true]],
 			"Exactly one deferred opponent capture must occur, only after all three steals")
 	if not assert_test_true(cards.all(func(card: CardData) -> bool:
 			return card.current_zone == GameZone.e.GRAVEYARD_PLAYER) and captures.is_empty(),
-			"Loss, tie or cancellation must neither steal nor run deferred capture"):
+			"Loss or tie must neither steal nor run deferred capture"):
 		return false
-	if cancel:
-		game.game_view.main_action_button.pressed.emit()
-		await game.get_tree().process_frame
-		return assert_test_true(cards.all(func(card: CardData) -> bool:
-			return card.current_zone == GameZone.e.GRAVEYARD_PLAYER) and captures.is_empty(),
-			"Stale Continue must not resume a cancelled Hand effect or capture")
 	return assert_test_equal(game.game_data.fight_result(0), outcome,
 		"Nonwinning cases must exercise the intended recorded combat result")
 
@@ -628,12 +697,9 @@ func test_trigger_presentation_hand_loss_does_not_prompt() -> bool:
 func test_trigger_presentation_hand_tie_does_not_prompt() -> bool:
 	return await _verify_hand_trigger_presentation(0)
 
-func test_trigger_presentation_hand_cancel_prevents_steal_and_capture() -> bool:
-	return await _verify_hand_trigger_presentation(-1, true)
-
 func _verify_conditional_continuation_presentation(queued: bool) -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
-	port.trigger_policy = GameScenePresentation.TriggerPolicy.REQUIRE_CONTINUE
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var mode: String = "WhenYouDo" if queued else "IfYouDo"
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Continuation fixture\nTypes:Creature\nPower:1\nToughness:10\n" +
@@ -650,34 +716,35 @@ func _verify_conditional_continuation_presentation(queued: bool) -> bool:
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
 	var first: Card = await _wait_for_trigger_display()
-	if not assert_test_not_null(first, "Initial activation must await Continue"):
+	if not assert_test_not_null(first, "Initial activation must receive a presentation"):
 		return false
 	if not assert_test_equal([first.cardData.text_box, game.game_data.player_gold.value],
-			["Initial activation.", before], "Initial instruction must remain unresolved before Continue"):
+			["Initial activation.", before], "Initial instruction must remain unresolved during presentation"):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	var next: Card = await _wait_for_trigger_display(first)
-	if not assert_test_not_null(next, "Next queued activation must pause independently"):
+	if not assert_test_not_null(next, "Next queued activation must be presented independently"):
 		return false
 	if queued:
 		if not assert_test_equal([next.cardData.cardName, next.cardData.text_box, game.game_data.player_gold.value,
 				completed.is_empty()],
 				["Continuation fixture", source.text_box, before + 1, true],
-				"WhenYouDo must show full source text and pause before its own effect, ahead of the older trigger"):
+				"WhenYouDo must show full source text and resolve its own effect after the initial trigger; got %s" % str([
+					next.cardData.cardName, next.cardData.text_box, game.game_data.player_gold.value, completed.is_empty()])):
 			return false
-		game.game_view.main_action_button.pressed.emit()
 		next = await _wait_for_trigger_display(next)
-		if not assert_test_not_null(next, "Older activation must still require its own acknowledgement"):
+		if not assert_test_not_null(next, "Older activation must still receive its own presentation"):
 			return false
 	if not assert_test_equal([next.cardData.text_box, game.game_data.player_gold.value, completed.is_empty()],
 			["Older activation.", before + 11, true],
-			"Both continuation modes must finish in order before the older activation; IfYouDo must not add a pause"):
+			"Both continuation modes must finish in order before the older activation; got %s" % str([
+				next.cardData.text_box, game.game_data.player_gold.value, completed.is_empty()])):
 		return false
-	game.game_view.main_action_button.pressed.emit()
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
+	if not await _wait_for_trigger_release():
+		return assert_test_true(false, "Conditional trigger presentations must fade and release")
 	return assert_test_equal([completed, game.game_data.player_gold.value, game.trigger_queue.size(),
 			_trigger_display() == null, game.interactions.is_busy()],
 			[[true], before + 111, 0, true, false],
@@ -1349,87 +1416,6 @@ func test_location_background_material_highlight_and_compact_isolation() -> bool
 			and _location_floor_texture(second_zone) == second_art,
 			"Restoring full width must retain both independent location textures")
 
-func test_necromancers_hand_is_visible_at_its_strongest_location_only() -> bool:
-	var runtime: MatchRuntime = game.runtime
-	var template: CardData = get_test_card_template("Necromancer's Hand")
-	runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
-	var creature := CardData.new()
-	creature.cardName = "Strongest view creature"
-	creature.addType(CardData.CardType.CREATURE)
-	creature._power = 100
-	creature._toughness = 100
-	runtime.createCardData(creature, GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
-	for lieutenant: LieutenantData in runtime.data.lieutenant_datas:
-		lieutenant.gold.setValue(0)
-	await runtime.opponent_ai.execute_main_phase()
-	var locations: Array[int] = []
-	var lingering: CardData
-	for index: int in range(runtime.data.combatLocationDatas.size()):
-		for card: CardData in runtime.data.get_combat_location(index).lingering_effects:
-			if card.cardName == "Necromancer's Hand":
-				locations.append(index)
-				lingering = card
-	if not assert_test_equal(locations, [1], "The real General phase must place exactly one Hand at the strongest location"):
-		return false
-	if not assert_test_not_null(lingering, "The Lingering card must be attached to a location"):
-		return false
-	var registered_in_zone: bool = false
-	for zone_value: int in GameZone.e.values():
-		if lingering in runtime.data.get_cards_in_zone(zone_value as GameZone.e):
-			registered_in_zone = true
-			break
-	if not assert_test_true(lingering.current_zone == GameZone.e.UNKNOWN
-			and not registered_in_zone and lingering not in runtime.data.get_cards_in_play()
-			and lingering not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
-			and lingering not in runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT),
-			"Lingering must not occupy a battlefield, graveyard, or any counted card zone"):
-		return false
-	await test_runner.get_tree().process_frame
-	var combat_view: CombatZone = game.game_view.combat_zones[locations[0]]
-	return assert_test_true(combat_view.lingering_label.visible
-		and combat_view.lingering_label.text == "Necromancer's Hand"
-		and game.game_view.combat_zones[0].lingering_label.text == ""
-		and game.game_view.combat_zones[2].lingering_label.text == "",
-		"Only the strongest location's visible Lingering label must show Necromancer's Hand")
-
-func test_wrath_of_above_label_survives_combat_and_clears_at_end_of_turn() -> bool:
-	var runtime: MatchRuntime = game.runtime
-	var template: CardData = get_test_card_template("Wrath of Above")
-	runtime.data.encounter_deck_list.general_deck = DeckList.new([template])
-	runtime.data.get_combat_location(0).base_danger.value = 5
-	for lieutenant: LieutenantData in runtime.data.lieutenant_datas:
-		lieutenant.gold.setValue(1)
-	var creature_template := CardData.new()
-	creature_template.cardName = "Wrath view creature"
-	creature_template.addType(CardData.CardType.CREATURE)
-	creature_template._power = 1
-	creature_template._toughness = 1
-	for index: int in range(4):
-		runtime.createCardData(creature_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	runtime.createCardData(creature_template, GameZone.e.COMBAT_PLAYER_1, true)
-	await runtime.opponent_ai._execute_general_responses()
-	var location: CombatLocationData = runtime.data.get_combat_location(0)
-	if not assert_test_equal(location.lingering_effects.size(), 1, "The real General phase must place Wrath"):
-		return false
-	await test_runner.get_tree().process_frame
-	var combat_view: CombatZone = game.game_view.combat_zones[0]
-	var neighbor_view: CombatZone = game.game_view.combat_zones[1]
-	if not assert_test_true(combat_view.lingering_label.visible
-			and combat_view.lingering_label.text == "Wrath of Above"
-			and neighbor_view.lingering_label.text == "",
-			"Wrath's label must be visible only at its selected location"):
-		return false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
-	await test_runner.get_tree().process_frame
-	if not assert_test_true(location.isCombatResolved.value and location.lingering_effects.size() == 1
-			and combat_view.lingering_label.visible and combat_view.lingering_label.text == "Wrath of Above",
-			"Noncapturing combat must leave Wrath visibly attached"):
-		return false
-	await runtime.turns.trigger_phase("EndOfTurn")
-	await test_runner.get_tree().process_frame
-	return assert_test_true(location.lingering_effects.is_empty() and combat_view.lingering_label.text == "",
-		"The label must clear when Wrath resolves at end of turn")
-
 func test_for_those_who_come_after_scene_shows_only_repeat_effect_reminder() -> bool:
 	var runtime: MatchRuntime = game.runtime
 	runtime.data.player_gold.value = 5
@@ -1449,6 +1435,12 @@ func test_for_those_who_come_after_scene_shows_only_repeat_effect_reminder() -> 
 		return false
 	var reminder: String = "Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location."
 	var displayed: Card = zone._lingering_cards[0]
+	var camp: GridContainer3D = zone.ally_camp if displayed.cardData.playerControlled else zone.opponent_camp
+	var positions: Dictionary[Card, Vector3] = camp.get_card_positions()
+	if not assert_test_true(displayed.get_parent() == camp.card_views and displayed.is_small
+			and positions.has(displayed) and displayed.position.is_equal_approx(positions[displayed]),
+			"The Lingering card must use the back camp grid and small-card presentation"):
+		return false
 	if not assert_test_true(spell.cardArt != null and displayed.cardData.cardArt == spell.cardArt
 			and displayed.cardData.cardName == spell.cardName and not displayed.cardData.is_facedown
 			and displayed.card_2d.visible and game.player_control._can_preview_card(displayed)
@@ -1464,8 +1456,7 @@ func test_for_those_who_come_after_scene_shows_only_repeat_effect_reminder() -> 
 			and game.player_control.getObjectAtScreenPosition(screen_position, Card) != displayed,
 			"The reminder must be inspectable without becoming a selectable permanent"):
 		return false
-	return assert_test_equal(zone.lingering_label.text, "For those who come after",
-		"The location label must identify the visible delayed effect")
+	return true
 
 func test_capture_keeps_default_lingering_visible_but_removes_wrath() -> bool:
 	var runtime: MatchRuntime = game.runtime
@@ -1502,10 +1493,17 @@ func test_capture_keeps_default_lingering_visible_but_removes_wrath() -> bool:
 	var wrath_view: CombatZone = game.game_view.combat_zones[0]
 	var hand_view: CombatZone = game.game_view.combat_zones[1]
 	if not assert_test_true(wrath not in wrath_location.lingering_effects
-			and wrath_view.lingering_label.text.is_empty()
 			and hand in hand_location.lingering_effects
-			and hand_view.lingering_label.text == "Necromancer's Hand",
+			and wrath_view._lingering_cards.is_empty()
+			and hand_view._lingering_cards.size() == 1,
 			"Capture removes Wrath by its explicit opt-in but retains default Lingering effects in the scene"):
+		return false
+	var hand_display: Card = hand_view._lingering_cards[0]
+	var opponent_camp_positions: Dictionary[Card, Vector3] = hand_view.opponent_camp.get_card_positions()
+	if not assert_test_true(hand_display.get_parent() == hand_view.opponent_camp.card_views
+			and hand_display.is_small and opponent_camp_positions.has(hand_display)
+			and hand_display.position.is_equal_approx(opponent_camp_positions[hand_display]),
+			"Opponent Lingering cards must use the same back-row placement as other permanents"):
 		return false
 	return true
 
@@ -4334,6 +4332,35 @@ func test_elder_token_view_appears_at_cast_battlefield() -> bool:
 			and GridContainer3D.grid_for_card(child_view) == game.game_view.combat_zones[1].ally_camp,
 			"The token view must appear in the middle camp CardViews container, not merely have the correct model zone")
 
+func test_token_view_settles_from_casting_position() -> bool:
+	var source: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CREATE_TOKEN, {
+		"TokenScript": "Punglynd Child",
+		"DestinationZone": GameZone.e.LOCATION_1_PLAYER_CAMP,
+	}, source, game.runtime)
+	if not assert_test_true(result.success, "The token effect must create its token"):
+		return false
+	var tokens: Array[CardData] = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).filter(
+		func(card: CardData) -> bool: return card.cardName == "Punglynd Child" and card.isToken)
+	if not assert_test_equal(tokens.size(), 1, "The token model must enter its requested camp"):
+		return false
+	var token_view: Card = game.game_view.get_card_view(tokens[0])
+	if not assert_test_not_null(token_view, "Token creation must create its view"):
+		return false
+	var animator: CardAnimator = token_view.getAnimator()
+	if not assert_test_equal(animator._current_animation_name, "settle_to_slot",
+			"A newly created in-play token must use the normal slot-settling animation"):
+		return false
+	if not assert_test_true(token_view.card_representation.global_position.is_equal_approx(
+			game.to_global(GameView.CASTING_POSITION)),
+			"The token representation must begin at the casting location"):
+		return false
+	await animator.current_animation.wait()
+	await animator.size_tween.finished
+	return assert_test_true(token_view.card_representation.position.is_zero_approx()
+			and (token_view.card_representation.mesh as PlaneMesh).size.is_equal_approx(CardAnimator.CARD_MESH_SIZE_SMALL),
+			"The token must settle into its slot and shrink like other permanents")
+
 func _run_combat_movement_batch(starting: bool, results: Array[bool]) -> void:
 	if starting:
 		await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
@@ -6830,6 +6857,164 @@ func test_lieutenant_ai_casts_from_count_only_hand() -> bool:
 		return false
 	return assert_test_true(is_instance_valid(game.game_view.get_card_view(card)) and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before - 1), "Casting must create the battlefield view and decrement the hand count")
 
+func test_keyword_text_uses_printed_provenance_and_selected_rules_text() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Keyword fixture\nTypes:Creature\nPower:1\nToughness:1\nK:Trample\n" +
+		"CardText:Rules for CARDNAME.")
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var card: Card = game.game_view.get_card_view(data)
+	if not assert_test_not_null(card, "Fixture must have a card view"):
+		return false
+	var view: Card2D = card.card_2d
+	if not assert_test_true(data.has_keyword("Trample") and "Trample" in KeywordManager.keywords_for_card(data)
+			and view.format_text_with_keywords(data) == "Rules for Keyword fixture.",
+			"Printed K keywords stay mechanical and available to reminders without being prepended"):
+		return false
+	data.add_keyword("Giant") # Also used for created-card modifiers.
+	var snapshot: CardData = CardPresentation.snapshot(data)
+	var copy: CardData = CardLoaderAL.duplicateCardScript(data)
+	if not assert_test_true(view.format_text_with_keywords(data).contains("Giant")
+			and view.format_text_with_keywords(snapshot).contains("Giant")
+			and view.format_text_with_keywords(copy).contains("Giant")
+			and not view.format_text_with_keywords(snapshot).contains("Trample")
+			and not view.format_text_with_keywords(copy).contains("Trample"),
+			"Base grants and printed provenance must survive presentation snapshots and card copies"):
+		return false
+	data.text_box = "giant creatures act. Trample is printed here."
+	var full_text: String = view.format_text_with_keywords(data)
+	if not assert_test_true(full_text.countn("giant") == 2 and full_text.countn("trample") == 1,
+			"An acquired keyword remains visible even when the rules mention other cards with it"):
+		return false
+	data.text_box = "Giantess creatures act."
+	if not assert_test_equal(view.format_text_with_keywords(data).countn("giant"), 2,
+			"A keyword inside a longer word must not suppress a grant"):
+		return false
+	data.remove_keyword("Trample")
+	data.add_keyword("Trample")
+	return assert_test_true(view.format_text_with_keywords(data).contains("Trample"),
+		"A removed intrinsic keyword is displayed if it is acquired again")
+
+func test_keyword_grants_refresh_card_and_popup_text() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Grant fixture\nTypes:Creature\nPower:1\nToughness:1\nK:Trample\n" +
+		"CardText:Rules.")
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(data)
+	if not assert_test_not_null(card, "Fixture must have a battlefield view"):
+		return false
+	card.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(popup.keyword_panels.size() == 1
+			and (popup.keyword_panels[0] as KeywordPanel).keyword_title.text == "Trample"
+			and not popup.card_in_popup.text_label.text.contains("Trample"),
+			"Printed keywords retain popup reminders but not automatic card text"):
+		popup.hide_popup()
+		return false
+	for duration: String in ["EndOfTurn", "Permanent"]:
+		await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+			{"Targets": [data], "KW": "Giant", "Duration": duration}, data, game.runtime)
+	await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+		{"Targets": [data], "KW": "Haste", "Duration": "EndOfTurn"}, data, game.runtime)
+	if not assert_test_true(data.has_keyword("Giant")
+			and card.card_2d.text_label.text.countn("Giant") == 1
+			and popup.card_in_popup.text_label.text.countn("Giant") == 1
+			and popup.card_in_popup.text_label.text.contains("Haste")
+			and card.card_2d.format_text_with_keywords(CardPresentation.snapshot(data)).contains("Haste"),
+			"Repeated grants must update both views without duplicates and survive a presentation snapshot"):
+		popup.hide_popup()
+		return false
+	await game.get_tree().create_timer(0.4).timeout
+	var reminder_titles: Array[String] = []
+	for panel: Control in popup.keyword_panels:
+		var keyword_panel: KeywordPanel = panel as KeywordPanel
+		if keyword_panel:
+			reminder_titles.append(keyword_panel.keyword_title.text)
+	if not assert_test_true("Trample" in reminder_titles and "Giant" in reminder_titles
+			and "Haste" in reminder_titles and reminder_titles.size() == 3,
+			"Popup reminders must still include printed and acquired keywords"):
+		popup.hide_popup()
+		return false
+	await game.runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_true(data.has_keyword("Giant") and popup.card_in_popup.text_label.text.countn("Giant") == 1
+			and not data.has_keyword("Haste") and not card.card_2d.text_label.text.contains("Haste")
+			and not popup.card_in_popup.text_label.text.contains("Haste"),
+			"Permanent grants remain and expired temporary grants disappear from both views"):
+		popup.hide_popup()
+		return false
+	data.remove_keyword("Giant")
+	var passed: bool = assert_test_true(not data.has_keyword("Giant")
+			and not card.card_2d.text_label.text.contains("Giant")
+			and not popup.card_in_popup.text_label.text.contains("Giant")
+			and data.has_keyword("Trample"),
+			"Removing the last grant must refresh both views without changing intrinsic mechanics")
+	popup.hide_popup()
+	return passed
+
+func test_keyword_text_after_intrinsic_loss_and_temporary_or_permanent_regrant() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Regrant fixture\nTypes:Creature\nPower:1\nToughness:1\nK:Trample\n" +
+		"CardText:Rules.")
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(data)
+	if not assert_test_not_null(card, "Fixture must have a battlefield view"):
+		return false
+	var view: Card2D = card.card_2d
+	for duration: String in ["EndOfTurn", "Permanent"]:
+		await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+			{"Targets": [data], "KW": "Trample", "Duration": duration}, data, game.runtime)
+	if not assert_test_true(data.has_keyword("Trample") and not view.text_label.text.contains("Trample"),
+			"Overlapping grants must not expose an intrinsic keyword"):
+		return false
+	await game.runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_true(data.has_keyword("Trample") and "Trample" in data.printed_keywords
+			and not view.text_label.text.contains("Trample")
+			and data.get_temporary_effects_by_duration(TemporaryEffect.Duration.PERMANENT).size() == 1,
+			"Expiry of an overlapping temporary grant must preserve the intrinsic and permanent sources"):
+		return false
+	data.remove_keyword("Trample")
+	if not assert_test_true(not data.has_keyword("Trample") and data.temporary_effects.is_empty()
+			and "Trample" not in data.printed_keywords and not view.text_label.text.contains("Trample"),
+			"Losing the keyword must remove its intrinsic provenance and all grants"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+		{"Targets": [data], "KW": "Trample", "Duration": "EndOfTurn"}, data, game.runtime)
+	if not assert_test_true(data.has_keyword("Trample") and view.text_label.text.contains("Trample")
+			and view.format_text_with_keywords(CardPresentation.snapshot(data)).contains("Trample"),
+			"A temporary re-grant must appear in full text and in presentation snapshots"):
+		return false
+	await game.runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_true(not data.has_keyword("Trample") and not view.text_label.text.contains("Trample"),
+			"The temporary re-grant must disappear at expiry"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.ADD_KEYWORD,
+		{"Targets": [data], "KW": "Trample", "Duration": "Permanent"}, data, game.runtime)
+	await game.runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_true(data.has_keyword("Trample") and view.text_label.text.contains("Trample"),
+			"A permanent re-grant must persist after end of turn"):
+		return false
+	data.remove_keyword("Trample")
+	if not assert_test_true(not data.has_keyword("Trample") and not view.text_label.text.contains("Trample"),
+			"Removing the permanent re-grant must refresh full text"):
+		return false
+	data.add_keyword("Trample")
+	return assert_test_true(data.has_keyword("Trample") and view.text_label.text.contains("Trample"),
+			"A subsequently added base grant must still be recognized as acquired")
+
+func test_hand_group_distinguishes_printed_and_acquired_keywords() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Group keyword fixture\nTypes:Creature\nPower:1\nToughness:1\nK:Giant\nCardTextSmall:Rules.")
+	var first: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var second: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var hand: CardHand = game.game_view.player_hand
+	if not assert_test_true(hand._equivalent(first, second), "Identical printed cards must remain groupable"):
+		return false
+	second.remove_keyword("Giant")
+	second.add_keyword("Giant")
+	return assert_test_false(hand._equivalent(first, second),
+		"Cards with identical mechanics but different keyword text must not share one hand view")
+
 func test_survivor_popup_reminder_updates_after_capture() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Synthetic view Survivor\nTypes:Creature\nPower:3\nToughness:3\nK:Survivor")
@@ -7099,6 +7284,30 @@ func test_compact_hand_stats_layout_updates_and_transitions() -> bool:
 	return assert_test_true(spell_view.is_small and spell_view.card_2d.small_text_background.visible
 			and not spell_view.card_2d.power_background.visible and not spell_view.stats_badge.visible,
 			"Compact noncreature spells must show small text without creature stats")
+
+func test_card_text_minimum_font_setting_applies_to_full_views() -> bool:
+	var setting: String = Card2D.MINIMUM_TEXT_FONT_SIZE_SETTING
+	var original: Variant = ProjectSettings.get_setting(setting)
+	ProjectSettings.set_setting(setting, 52)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Font fixture\nTypes:Creature\nPower:1\nToughness:1\nCardText:" +
+		"Long rules text with enough content to need scrolling. ".repeat(20))
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var card: Card = game.game_view.get_card_view(data)
+	var standalone: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
+	game.add_child(standalone)
+	standalone.set_card(data)
+	ProjectSettings.set_setting(setting, original)
+	await game.get_tree().process_frame
+	await game.get_tree().process_frame
+	if not assert_test_equal([
+			card.card_2d.text_label.get_theme_font_size("normal_font_size"),
+			standalone.text_label.get_theme_font_size("normal_font_size")],
+			[52, 52], "Configured full-card text size must apply to 3D and standalone views"):
+		return false
+	var scrollbar: VScrollBar = standalone.text_label.get_v_scroll_bar()
+	return assert_test_true(standalone.text_label.scroll_active and scrollbar.max_value > scrollbar.page,
+			"Long full-card text must remain scrollable at the configured size")
 
 func test_card_badges_follow_stats_zones_and_face_visibility() -> bool:
 	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)

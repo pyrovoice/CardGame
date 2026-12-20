@@ -4,8 +4,8 @@ class_name PromptCoordinator
 var _game_ref: WeakRef
 signal combat_placement_settled
 signal x_choice_settled(value: int)
-signal trigger_settled
 var combat_slot_indicators: Array[CombatSlotIndicator] = []
+var _trigger_cards: Dictionary[CardData, Card] = {}
 var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
@@ -90,11 +90,11 @@ func present_x_choice(session: InteractionCoordinator.Session, card: CardData, m
 func select_cards(request: SelectionRequest) -> Variant:
 	return await _game.runtime.select_cards(request)
 
-func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null) -> bool:
-	var accepted: Array[bool] = []
-	# Install the wakeup first: cancellation/shutdown must settle the waiter,
-	# after releasing action buttons and the display card (LIFO cleanup).
-	session.add_cleanup(func() -> void: trigger_settled.emit())
+func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null,
+		origin: Variant = null) -> bool:
+	# Capture before hiding an enclosing cast, which may itself be the source.
+	if origin == null:
+		origin = _game.game_view.get_trigger_presentation_origin(source)
 	var parent_session: InteractionCoordinator.Session = session.parent
 	while parent_session:
 		if parent_session.kind == InteractionCoordinator.Kind.CAST:
@@ -106,17 +106,37 @@ func present_trigger(session: InteractionCoordinator.Session, source: CardData, 
 						casting.show())
 		parent_session = parent_session.parent
 	var card: Card = CardPresentation.create_view(_game, source, text)
-	session.add_cleanup(CardPresentation.release_view.bind(card))
-	card.position = GameView.CASTING_POSITION
-	var confirm: Callable = func() -> void:
-		if _game.interactions.owns(session) and accepted.is_empty():
-			accepted.append(true)
-			trigger_settled.emit()
-	_game.game_view.set_session_action_buttons(session,
-		{"text": "Continue", "callback": confirm}, null)
-	if accepted.is_empty() and session.is_open:
-		await trigger_settled
-	return session.is_open and not accepted.is_empty()
+	var retained: Array[bool] = [false]
+	session.add_cleanup(func() -> void:
+		if not retained[0]:
+			CardPresentation.release_view(card))
+	_game.game_view.set_session_action_buttons(session, null, null)
+	if origin is Vector3:
+		card.global_position = origin
+		var animation: CardAnimator.Playback = card.getAnimator().present_cast_position(GameView.CASTING_POSITION)
+		if not await animation.wait() or not session.is_open:
+			return false
+	else:
+		card.position = GameView.CASTING_POSITION
+	if not session.is_open:
+		return false
+	var previous: Card = _trigger_cards.get(source) as Card
+	if is_instance_valid(previous):
+		CardPresentation.release_view(previous)
+	_trigger_cards[source] = card
+	retained[0] = true
+	return true
+
+func finish_trigger_presentation(source: CardData, effect_resolved: bool = true) -> void:
+	var card: Card = _trigger_cards.get(source) as Card
+	_trigger_cards.erase(source)
+	if not is_instance_valid(card):
+		return
+	if not effect_resolved:
+		CardPresentation.release_view(card)
+		return
+	var fade: Tween = card.getAnimator().fade_out(1.0)
+	fade.finished.connect(CardPresentation.release_view.bind(card), CONNECT_ONE_SHOT)
 
 func present_combat_placement(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:
 	_game.player_control.cancel_player_drag()

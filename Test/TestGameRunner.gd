@@ -282,7 +282,7 @@ func ensure_game_loaded():
 		var game = GAME_VIEW.instantiate()
 		game.doStartGame = false
 		var presentation: GameScenePresentation = game.runtime.presentation
-		presentation.trigger_policy = GameScenePresentation.TriggerPolicy.AUTO_CONTINUE
+		presentation.trigger_policy = GameScenePresentation.TriggerPolicy.AUTO_RESOLVE
 		game_instance = game
 		add_child(game_instance)
 		

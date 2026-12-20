@@ -53,10 +53,6 @@ text = "0
 transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 0.7, 0.04, 0)
 text = "Danger: 0"
 
-[node name="LingeringEffects" type="Label3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 0, 0.05, -2.1)
-text = ""
-
 [node name="LocationFillPlayer" parent="." unique_id=386626568 instance=ExtResource("2_rd1rg")]
 transform = Transform3D(1.295, 0, 0, 0, 2, 0, 0, 0, 2, 0.28256333, 0.017, -1.4442194)
 

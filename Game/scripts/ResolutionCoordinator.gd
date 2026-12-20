@@ -199,7 +199,8 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 				push_error("ResolvableQueue: pending batch cannot be drained (collecting=%s, effect_depth=%d, event_batch_depth=%d)" % [
 					trigger_queue.is_collecting(), effect_depth, event_batch_depth])
 				return
-			if not await _acknowledge_trigger(queued, cancellation) or cancellation.is_cancelled():
+			if not await _present_queued_trigger(queued, cancellation) or cancellation.is_cancelled():
+				_game.presentation.finish_trigger_presentation(queued.source_card_data, false)
 				return
 			if queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
 				await EffectFactory.execute_effect(
@@ -210,6 +211,8 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 			else:
 				print("  ⚡ Resolving: ", queued.source_card_data.cardName, " - ", queued.ability.get_description())
 				await _game.abilities.executeAbilityEffect(queued.source_card_data, queued.ability, _game, queued.event_context)
+			_game.presentation.finish_trigger_presentation(queued.source_card_data,
+				not cancellation.is_cancelled() and not _game.is_gameplay_cancelled())
 			continue
 		if not countdown_sacrifices.is_empty():
 			var sacrifice: GameEventScript = countdown_sacrifices.pop_front()
@@ -220,7 +223,7 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 			continue
 		return
 
-func _acknowledge_trigger(queued: ResolvableQueue.QueuedResolvable,
+func _present_queued_trigger(queued: ResolvableQueue.QueuedResolvable,
 		cancellation: InteractionCoordinator.CancellationScope) -> bool:
 	var text: Variant = null
 	var ticket: TriggeredAbility.PresentationTicket
@@ -253,10 +256,10 @@ func _acknowledge_trigger(queued: ResolvableQueue.QueuedResolvable,
 			return true
 	else:
 		return true
-	var acknowledged: bool = await acknowledge_trigger_card(queued.source_card_data, cancellation, text)
-	if acknowledged and ticket:
+	var presented: bool = await present_trigger_card(queued.source_card_data, cancellation, text)
+	if presented and ticket:
 		ticket.acknowledged = true
-	return acknowledged
+	return presented
 
 func _lingering_is_player_facing(source: CardData) -> bool:
 	for instruction: Dictionary in source.spell_effects:
@@ -267,26 +270,26 @@ func _lingering_is_player_facing(source: CardData) -> bool:
 
 ## Combat lingerings resolve at the damage boundary, before deferred capture
 ## cleanup. They must use the same gate without changing their queue timing.
-func acknowledge_combat_lingering(source: CardData,
-		cancellation: InteractionCoordinator.CancellationScope) -> bool:
+func present_combat_lingering(source: CardData,
+		cancellation: InteractionCoordinator.CancellationScope, origin: Variant = null) -> bool:
 	if not _lingering_is_player_facing(source):
 		return not cancellation.is_cancelled()
-	return await acknowledge_trigger_card(source, cancellation)
+	return await present_trigger_card(source, cancellation, null, origin)
 
-func acknowledge_trigger_card(source: CardData, cancellation: InteractionCoordinator.CancellationScope,
-		text: Variant = null) -> bool:
+func present_trigger_card(source: CardData, cancellation: InteractionCoordinator.CancellationScope,
+		text: Variant = null, origin: Variant = null) -> bool:
 	if cancellation.is_cancelled():
 		return false
-	if not _game.presentation.requires_trigger_acknowledgement():
+	if not _game.presentation.should_present_triggers():
 		return true
 	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.TRIGGER,
-		_present_trigger.bind(source, text, cancellation), source, _game.interactions.current())
+		_present_trigger.bind(source, text, cancellation, origin), source, _game.interactions.current())
 	return result == true and not cancellation.is_cancelled()
 
 func _present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant,
-		cancellation: InteractionCoordinator.CancellationScope) -> bool:
+		cancellation: InteractionCoordinator.CancellationScope, origin: Variant) -> bool:
 	session.cancellation_target = cancellation
-	return await _game.presentation.present_trigger(session, source, text)
+	return await _game.presentation.present_trigger(session, source, text, origin)
 
 func defer_countdown_sacrifice(card: CardData, context: ResolutionContext) -> void:
 	for pending: GameEventScript in countdown_sacrifices:

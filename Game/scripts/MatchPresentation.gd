@@ -49,14 +49,21 @@ func channel_card(_card: CardData) -> void:
 func prepare_cast(_session: InteractionCoordinator.Session, _card: CardData, _origin: GameZone.e) -> bool:
 	return true
 
-## Scene-free clients acknowledge without pausing. The queue retains authority
-## over when this gate is reached, including for delayed/lingering effects.
-func requires_trigger_acknowledgement() -> bool:
+## Scene-free clients resolve triggers without a display presentation.
+func should_present_triggers() -> bool:
 	return false
 
+## Capture before combat removes the lingering display; scene-free clients have no origin.
+func capture_combat_lingering_origin(_source: CardData, _location_index: int) -> Variant:
+	return null
+
 ## null text means the complete source display, including its keyword text.
-func present_trigger(_session: InteractionCoordinator.Session, _source: CardData, _text: Variant = null) -> bool:
+func present_trigger(_session: InteractionCoordinator.Session, _source: CardData, _text: Variant = null,
+		_origin: Variant = null) -> bool:
 	return true
+
+func finish_trigger_presentation(_source: CardData, _effect_resolved: bool = true) -> void:
+	pass
 
 func refresh_highlights() -> void:
 	pass

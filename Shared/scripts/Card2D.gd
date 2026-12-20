@@ -3,6 +3,8 @@ class_name Card2D
 
 enum TextDisplayContext { FULL, COMPACT_HAND, COMPACT_PLAY }
 
+const MINIMUM_TEXT_FONT_SIZE_SETTING := "card_game/card_text/minimum_font_size"
+
 @onready var background: NinePatchRect = $Background
 @onready var card_border: TextureRect = $Background/CardBorder
 @onready var card_art: TextureRect = $Background/CardArt
@@ -62,6 +64,9 @@ static func stat_color(value: int, original: int, neutral: Color) -> Color:
 	return neutral
 
 func _ready():
+	var minimum_font_size: int = ProjectSettings.get_setting(MINIMUM_TEXT_FONT_SIZE_SETTING)
+	text_label.add_theme_font_size_override("normal_font_size", minimum_font_size)
+	text_label.minimum_font_size = minimum_font_size
 	gui_input.connect(_on_gui_input)
 	text_label.get_v_scroll_bar().value_changed.connect(_on_scroll_changed)
 	_create_display_value_badge()
@@ -366,25 +371,23 @@ func _finish_art_fade() -> void:
 	display_changed.emit()
 
 func format_text_with_keywords(data: CardData, use_small_text: bool = false) -> String:
-	var formatted_text: String = ""
-	
-	# Prepend keywords from the keywords array (keywords appear first)
-	var keywords_list = data.keywords  # Use property accessor to get keywords with temp effects
-	if keywords_list.size() > 0:
-		var keyword_texts: Array[String] = []
-		for keyword in keywords_list:
-			keyword_texts.append(keyword.capitalize())
-		formatted_text = " ".join(keyword_texts) + "."
-	
-	# Add the main card text after keywords
 	var main_text: String = data.text_box_small if use_small_text else data.text_box
+	main_text = main_text.replace("CARDNAME", data.cardName)
+	var keyword_texts: Array[String] = []
+	if not use_small_text:
+		for keyword: String in data.keywords:
+			if keyword.is_empty() or keyword in data.printed_keywords:
+				continue
+			var display_keyword: String = keyword.capitalize()
+			if display_keyword not in keyword_texts:
+				keyword_texts.append(display_keyword)
+	var formatted_text: String = " ".join(keyword_texts) + "." if not keyword_texts.is_empty() else ""
 	if not use_small_text:
 		main_text = main_text.replace("\n", "[p]")
-	main_text = main_text.replace("CARDNAME", data.cardName)
 	
 	if not main_text.is_empty():
 		if not formatted_text.is_empty():
-			formatted_text += "\n" if use_small_text else "[p]"
+			formatted_text += "[p]"
 		formatted_text += main_text
 	
 	# Highlight all known keywords from KeywordManager

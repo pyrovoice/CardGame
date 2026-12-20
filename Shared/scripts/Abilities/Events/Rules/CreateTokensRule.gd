@@ -26,11 +26,10 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var created: Array[CardData] = []
 	for index in range(count):
 		var token: CardData = game_context.createCardData(template, destination,
-			event.eventOwner == Owner.PLAYER, compartment_source)
+			event.eventOwner == Owner.PLAYER, compartment_source, "", false, true)
 		if not token:
 			application_succeeded = false
 			continue
-		token.isToken = true
 		if destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
 			await game_context.movement.publish_created_card(token)
 		if GameZone.is_in_play(destination):

@@ -117,6 +117,7 @@ func requires_game(test_method: String) -> bool:
 		"test_necromancers_hand_is_retained_through_capture_and_match_reset",
 		"test_match_runtime_sacrifice_wildcard_and_token_costs",
 		"test_match_runtime_sacrifice_token_restrictions",
+		"test_replace_cast_exiles_only_replace_target",
 		"test_match_runtime_shutdown_cleans_after_interactions_stop",
 		"test_match_runtime_player_actions_without_scene",
 		"test_match_runtime_player_action_revalidation_without_scene",
@@ -6095,6 +6096,51 @@ func test_match_runtime_sacrifice_wildcard_and_token_costs() -> bool:
 
 func test_match_runtime_sacrifice_token_restrictions() -> bool:
 	return await _verify_runtime_sacrifice_filters(["Creature+Token", "Creature+NonToken", "Creature+!Token"])
+
+func test_replace_cast_exiles_only_replace_target() -> bool:
+	for scenario: String in ["player_owner", "opponent_owner", "redirected"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_replace_cast_payment(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_replace_cast_payment(runtime: MatchRuntime, scenario: String) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Replace cost fixture\nManaCost:2\nTypes:Creature\nPower:2\nToughness:2\n" +
+		"AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature")
+	if not assert_test_not_null(template, "The Replace fixture must parse"):
+		return false
+	template.additionalCosts.append({"cost_type": "SacrificePermanent", "count": 1, "valid_card": "Creature"})
+	var entrant: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var target: CardData = _runtime_creature(runtime, "Replace target", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 5, 1)
+	target.playerOwned = scenario != "opponent_owner"
+	var sacrifice: CardData = _runtime_creature(runtime, "Other cost", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.data.player_gold.setValue(3)
+	var observer := _CaptureMovementObserver.new(entrant, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(observer)
+	var redirect: _RedirectMoveReplacementEffect = null
+	if scenario == "redirected":
+		redirect = _RedirectMoveReplacementEffect.new(target, {"EventType": EffectType.Type.MOVE_CARD}, {})
+		runtime.replacements.register_replacement_effect(redirect)
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.set_replace_target(target)
+	selections.add_sacrifice_target(sacrifice)
+	var result: OperationResult = await runtime.casting.cast(entrant, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
+	runtime.replacements.unregister_replacement_effect(observer)
+	if redirect:
+		runtime.replacements.unregister_replacement_effect(redirect)
+	var expected_zone: GameZone.e = GameZone.e.HAND_PLAYER if redirect else \
+		(GameZone.e.EXILE_PLAYER if target.playerOwned else GameZone.e.EXILE_OPPONENT)
+	if not assert_test_true(result.success, "The cast must succeed: " + scenario):
+		return false
+	if not assert_test_equal([target.current_zone, sacrifice.current_zone, entrant.current_zone, runtime.data.player_gold.value],
+			[expected_zone, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP, 2],
+			"Replace must exile to the owner's zone, preserve other sacrifices and apply the discount: " + scenario):
+		return false
+	return assert_test_equal(observer.events.map(func(event: Array) -> CardData: return event[0]), [sacrifice],
+		"Only the separate sacrifice cost must produce a sacrifice movement: " + scenario)
 
 func _verify_runtime_sacrifice_filters(filters: Array[String]) -> bool:
 	for filter: String in filters:

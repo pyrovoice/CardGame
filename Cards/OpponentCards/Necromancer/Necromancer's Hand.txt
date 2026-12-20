@@ -6,4 +6,4 @@ LocationChoice:Strongest
 GeneralTiming:AfterLieutenants
 LingeringTrigger:OpponentWinsCombat
 E:$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3
-CardText:Free. Play at the strongest location. If the Necromancer wins combat there this turn, steal three random cards from the player's graveyard into the Necromancer's graveyard.
+CardText:If the Necromancer wins combat there this turn, steal three random cards from the player's graveyard into the Necromancer's graveyard.

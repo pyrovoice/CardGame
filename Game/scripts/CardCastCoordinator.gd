@@ -420,10 +420,15 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 		await _game.resolve_queue()
 		if cancellation.is_cancelled():
 			return OperationResult.new(OperationResult.Status.CANCELLED)
-	for sacrifice: CardData in sacrifices:
-		var graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if sacrifice.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
+	for payment_card: CardData in sacrifices:
+		var is_replace: bool = payment_card == selections.replace_target
+		var destination_zone: GameZone.e
+		if is_replace:
+			destination_zone = GameZone.e.EXILE_PLAYER if payment_card.playerOwned else GameZone.e.EXILE_OPPONENT
+		else:
+			destination_zone = GameZone.e.GRAVEYARD_PLAYER if payment_card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		# Starting the payment event pays the cost even if a replacement prevents the move.
-		await _game.execute_move_card(sacrifice, graveyard, GameZone.e.UNKNOWN, -1, "Sacrifice", card)
+		await _game.execute_move_card(payment_card, destination_zone, GameZone.e.UNKNOWN, -1, "Exile" if is_replace else "Sacrifice", card)
 		if cancellation.is_cancelled():
 			return OperationResult.new(OperationResult.Status.CANCELLED)
 	return await _game._executeCardPlay(card, selections.spell_targets, destination, context)

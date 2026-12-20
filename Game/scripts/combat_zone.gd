@@ -8,7 +8,6 @@ signal grid_transforms_changed
 @onready var opponent_total_strength: Label3D = $OpponentTotalStrength
 @onready var ally_total_strength: Label3D = $AllyTotalStrength
 @onready var location_danger_label: Label3D = $LocationDanger
-@onready var lingering_label: Label3D = $LingeringEffects
 @onready var player_life_label: Label3D = $PlayerLife
 @onready var opponent_life_label: Label3D = $OpponentLife
 @onready var location_fill_opponent: LocationFill = $LocationFillOpponent
@@ -30,9 +29,6 @@ const COMPACT_GRID_X := -1.105
 const _DEFAULT_RESIZE_DURATION := 0.35
 const _BACKGROUND_FADE_DURATION: float = 0.35
 const LINGERING_PICK_LAYER: int = 1 << 9
-const _LINGERING_CARD_WIDTH: float = 0.55
-const _LINGERING_CARD_SPACING: float = 0.06
-const _LINGERING_CARD_MAX_SCALE: float = 0.8
 # One third of the standard CardRepresentation plane's 0.55-unit width.
 const OVERFLOW_EDGE_MARGIN: float = 0.55 / 3.0
 
@@ -218,8 +214,6 @@ func _unbind_location() -> void:
 	location_data.lingering_effects_changed.disconnect(_update_lingering)
 	location_data = null
 	_clear_lingering_cards()
-	if is_instance_valid(lingering_label):
-		lingering_label.text = ""
 
 func _update_location_danger(_new_value: int = 0, _old_value: int = 0) -> void:
 	if location_data and is_instance_valid(location_danger_label):
@@ -227,35 +221,27 @@ func _update_location_danger(_new_value: int = 0, _old_value: int = 0) -> void:
 
 func _update_lingering() -> void:
 	_clear_lingering_cards()
-	if location_data and is_instance_valid(lingering_label):
-		var names: PackedStringArray = []
+	if location_data:
 		for effect: CardData in location_data.lingering_effects:
-			names.append(effect.cardName)
 			var card: Card = CardPresentation.create_view(self, effect, null, LINGERING_PICK_LAYER)
 			card.set_meta("lingering_display", true)
 			_lingering_cards.append(card)
-		lingering_label.text = "\n".join(names)
-		_layout_lingering_cards()
+			place_in_camp(card)
+			card.getAnimator().settle_to_slot()
 
 func _clear_lingering_cards() -> void:
 	for card: Card in _lingering_cards:
 		CardPresentation.release_view(card)
 	_lingering_cards.clear()
 
-func _layout_lingering_cards() -> void:
-	if _lingering_cards.is_empty() or not is_instance_valid(floor_mesh):
-		return
-	var width: float = (floor_mesh.mesh as QuadMesh).size.x
-	var count: int = _lingering_cards.size()
-	var scale_factor: float = minf(_LINGERING_CARD_MAX_SCALE,
-			width / (float(count) * (_LINGERING_CARD_WIDTH + _LINGERING_CARD_SPACING)))
-	var spacing: float = (_LINGERING_CARD_WIDTH + _LINGERING_CARD_SPACING) * scale_factor
-	var top_edge: float = -(floor_mesh.mesh as QuadMesh).size.y / 2.0
-	for index: int in range(count):
-		var card: Card = _lingering_cards[index]
-		card.scale = Vector3.ONE * scale_factor
-		card.position = Vector3((float(index) - float(count - 1) / 2.0) * spacing,
-				0.08, top_edge - 0.445 * scale_factor)
+func get_lingering_view(source: CardData) -> Card:
+	if not location_data:
+		return null
+	var index: int = location_data.lingering_effects.find(source)
+	if index < 0 or index >= _lingering_cards.size():
+		return null
+	var card: Card = _lingering_cards[index]
+	return card if is_instance_valid(card) and not card.is_queued_for_deletion() else null
 
 func _on_player_life_changed(new_value: int, _old_value: int) -> void:
 	player_life_label.text = str(new_value)
@@ -347,7 +333,6 @@ func _set_floor_width(width: float) -> void:
 		_set_floor_uv(_background_floor_material, scale_x)
 	for layer: MeshInstance3D in _background_layers:
 		_set_floor_uv(layer.material_override as BaseMaterial3D, scale_x)
-	_layout_lingering_cards()
 
 func _set_floor_uv(material: BaseMaterial3D, scale_x: float) -> void:
 	# Only the horizontal transform changes; retain authored vertical/depth UVs.
@@ -367,8 +352,6 @@ func get_compact_width() -> float:
 	return _base_mesh_size.x * COMPACT_WIDTH_SCALE
 
 func _ready() -> void:
-	# Keep the existing label API for observers while the cards replace its text visually.
-	lingering_label.modulate.a = 0.0
 	# Duplicate shared mesh/collision resources so resizing this zone doesn't affect its siblings
 	# (all three CombatZone instances come from the same PackedScene sub-resources).
 	if floor_mesh.mesh:

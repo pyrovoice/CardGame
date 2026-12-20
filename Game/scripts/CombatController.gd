@@ -225,19 +225,28 @@ func _resolve_combat_lingerings(location: CombatLocationData, location_index: in
 	for source: CardData in effects:
 		if cancellation.is_cancelled() or _game.is_gameplay_cancelled():
 			return
-		if source.lingering_trigger != "OpponentWinsCombat" or not location.remove_lingering(source):
+		if source.lingering_trigger != "OpponentWinsCombat":
+			continue
+		var origin: Variant = _game.presentation.capture_combat_lingering_origin(source, location_index)
+		if not location.remove_lingering(source):
 			continue
 		if _game.game_data.fight_result(location_index) == -1:
-			if not await _game.resolution.acknowledge_combat_lingering(source, cancellation):
+			if not await _game.resolution.present_combat_lingering(source, cancellation, origin):
+				_game.presentation.finish_trigger_presentation(source, false)
 				cancellation.cancelled = true
 				return
+			var effect_resolved: bool = true
 			for instruction: Dictionary in source.spell_effects:
 				var result: OperationResult = await EffectFactory.execute_effect(instruction["effect_type"],
 					instruction["effect_parameters"].duplicate(true), source, _game)
 				if cancellation.is_cancelled() or _game.is_gameplay_cancelled() \
 						or result.status == OperationResult.Status.CANCELLED:
 					cancellation.cancelled = true
-					return
+					effect_resolved = false
+					break
+			_game.presentation.finish_trigger_presentation(source, effect_resolved)
+			if not effect_resolved:
+				return
 
 ## Raw combat mechanics, without location completion or END_OF_COMBAT.
 func resolve_encounter(zone: GameZone.e) -> void:

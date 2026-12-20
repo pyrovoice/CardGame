@@ -198,7 +198,10 @@ func parse_card_data(card_text: String) -> CardData:
 		else:
 			push_error("CardLoader: invalid LocationBackground value '" + value + "'")
 	for keyword: String in properties.get("K", []):
-		card_data.add_keyword(keyword.strip_edges())
+		var printed_keyword: String = keyword.strip_edges()
+		card_data.add_keyword(printed_keyword)
+		if printed_keyword not in card_data.printed_keywords:
+			card_data.printed_keywords.append(printed_keyword)
 	for query_line: String in properties.get("Q", []):
 		var query_parts: Array = Array(query_line.split(" | "))
 		var query: Dictionary = _parse_effect_parameters_from_parts(query_parts)
@@ -1700,6 +1703,7 @@ func duplicateCardScript(original: CardData) -> CardData:
 	
 	# Deep copy keywords array
 	copy._keywords = original._keywords.duplicate()
+	copy.printed_keywords = original.printed_keywords.duplicate()
 	
 	# Deep copy additional costs
 	var costs: Array[Dictionary] = []

@@ -319,12 +319,14 @@ func createCardDatas(card_data_templates: Array[CardData], destination_zone: Gam
 
 
 func createCardData(card_data_template: CardData, destination_zone: GameZone.e, player_owned: bool,
-		compartment_source: CardData = null, owner_role: String = "", played_copy: bool = false) -> CardData:
+		compartment_source: CardData = null, owner_role: String = "", played_copy: bool = false,
+		is_token: bool = false) -> CardData:
 	"""Create a new CardData by duplicating a template and registering its abilities to game signals"""
 	if destination_zone == GameZone.e.UNKNOWN:
 		push_error("createCardData: destination_zone cannot be UNKNOWN")
 		return null
 	var new_card_data = CardLoaderAL.duplicateCardScript(card_data_template)
+	new_card_data.isToken = is_token
 	new_card_data.is_extra_deck_slot = destination_zone == GameZone.e.EXTRA_DECK_PLAYER and not played_copy
 	new_card_data.playerOwned = player_owned
 	new_card_data.playerControlled = player_owned
