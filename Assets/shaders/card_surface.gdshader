@@ -3,6 +3,7 @@ shader_type spatial;
 render_mode unshaded, shadows_disabled, depth_prepass_alpha;
 
 uniform sampler2D card_texture : source_color, filter_linear, repeat_disable;
+uniform float opacity = 1.0;
 uniform bool overflow_clip_enabled = false;
 uniform vec3 overflow_normal = vec3(1.0, 0.0, 0.0);
 uniform float overflow_min = 0.0;
@@ -37,5 +38,5 @@ void fragment() {
 		color = texture(card_texture, UV);
 	}
 	ALBEDO = color.rgb;
-	ALPHA = color.a;
+	ALPHA = color.a * opacity;
 }

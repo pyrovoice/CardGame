@@ -181,12 +181,12 @@ func _equivalent(a: CardData, b: CardData) -> bool:
 	if a.cardArt != b.cardArt:
 		return false
 	var a_state: Array = [a.cardName, a.goldCost, a.colors, a.rarity, a.durability, a.countdown,
-		a._types, a._subtypes, a._power, a._toughness, a.text_box, a._keywords,
+		a._types, a._subtypes, a._power, a._toughness, a.text_box, a.text_box_small, a._keywords, a.printed_keywords,
 		a.additionalCosts, a.castingConditions, a.spell_effects, a.playerControlled,
 		a.playerOwned, a.lieutenant_role, a.hasAttackedThisTurn, a.isToken,
 		a.current_zone, a.last_battlefield_location, a.damage, a.is_facedown, a._original_stats]
 	var b_state: Array = [b.cardName, b.goldCost, b.colors, b.rarity, b.durability, b.countdown,
-		b._types, b._subtypes, b._power, b._toughness, b.text_box, b._keywords,
+		b._types, b._subtypes, b._power, b._toughness, b.text_box, b.text_box_small, b._keywords, b.printed_keywords,
 		b.additionalCosts, b.castingConditions, b.spell_effects, b.playerControlled,
 		b.playerOwned, b.lieutenant_role, b.hasAttackedThisTurn, b.isToken,
 		b.current_zone, b.last_battlefield_location, b.damage, b.is_facedown, b._original_stats]

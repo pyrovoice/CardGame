@@ -73,6 +73,8 @@ var location_choice: String = ""
 var general_timing: String = "BeforeLieutenants"
 # Keyword abilities (separate from complex abilities)
 var _keywords: Array[String] = []  # Simple keywords like "Flying", "Spellshield"
+# Currently retained intrinsic K: entries; gameplay continues to use _keywords.
+var printed_keywords: Array[String] = []
 # Additional costs beyond gold cost (sacrifice, replace, etc.)
 var additionalCosts: Array[Dictionary] = []
 var display_values: Array[Dictionary] = []
@@ -593,6 +595,7 @@ func remove_keyword(keyword: String) -> void:
 	"""Remove the base keyword and any keyword grants currently on this card."""
 	var changed: bool = _keywords.has(keyword)
 	_keywords.erase(keyword)
+	printed_keywords.erase(keyword)
 	for effect: TemporaryEffect in temporary_effects.duplicate():
 		if effect.property_name == "keywords" and effect.matches_keyword(keyword):
 			clear_temporary_effect(effect)

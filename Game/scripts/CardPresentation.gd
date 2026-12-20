@@ -20,6 +20,7 @@ static func snapshot(source: CardData, text: Variant = null) -> CardData:
 	data.text_box_small = source.text_box_small if text == null else str(text)
 	if text == null:
 		data._keywords.assign(source.keywords)
+		data.printed_keywords = source.printed_keywords.duplicate()
 	data.playerControlled = source.playerControlled
 	data.playerOwned = source.playerOwned
 	data.is_facedown = false

@@ -1,8 +1,8 @@
 extends MatchPresentation
 class_name GameScenePresentation
 
-enum TriggerPolicy { REQUIRE_CONTINUE, AUTO_CONTINUE }
-var trigger_policy: TriggerPolicy = TriggerPolicy.REQUIRE_CONTINUE
+enum TriggerPolicy { SHOW, AUTO_RESOLVE }
+var trigger_policy: TriggerPolicy = TriggerPolicy.SHOW
 
 var _game_ref: WeakRef
 var _movement_batch_depth: int = 0
@@ -244,16 +244,26 @@ func prepare_cast(session: InteractionCoordinator.Session, data: CardData, origi
 		await _game.get_tree().create_timer(0.5).timeout
 	return session.is_open
 
-func requires_trigger_acknowledgement() -> bool:
-	return not _game.game_view.headless and trigger_policy == TriggerPolicy.REQUIRE_CONTINUE
+func should_present_triggers() -> bool:
+	return not _game.game_view.headless and trigger_policy == TriggerPolicy.SHOW
 
-func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null) -> bool:
+func capture_combat_lingering_origin(source: CardData, location_index: int) -> Variant:
+	if not should_present_triggers() or location_index < 0 \
+			or location_index >= _game.game_view.combat_zones.size():
+		return null
+	return _game.game_view.get_lingering_presentation_origin(source, location_index)
+
+func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null,
+		origin: Variant = null) -> bool:
 	await _flush_movements()
 	if not session.is_open:
 		return false
-	if not requires_trigger_acknowledgement():
+	if not should_present_triggers():
 		return true
-	return await _game.prompts.present_trigger(session, source, text)
+	return await _game.prompts.present_trigger(session, source, text, origin)
+
+func finish_trigger_presentation(source: CardData, effect_resolved: bool = true) -> void:
+	_game.prompts.finish_trigger_presentation(source, effect_resolved)
 
 func refresh_highlights() -> void:
 	_game._refresh_interaction_highlights()

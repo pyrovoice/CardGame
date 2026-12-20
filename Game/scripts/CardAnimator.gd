@@ -150,6 +150,22 @@ func cast_position(target_position: Vector3, should_turn_over: bool = false) -> 
 			_perform_flip_animation()
 	return animation
 
+## A detached display card has no layout slot to preserve while travelling.
+func present_cast_position(target_position: Vector3) -> Playback:
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "present_cast_position")
+	if animation.tween:
+		animation.tween.set_ease(Tween.EASE_IN_OUT)
+		animation.tween.set_trans(Tween.TRANS_CUBIC)
+		animation.tween.tween_property(card, "position", target_position, 0.6)
+	return animation
+
+func fade_out(duration: float = 1.0) -> Tween:
+	var material: ShaderMaterial = card.card_representation.get_surface_override_material(0) as ShaderMaterial
+	var tween: Tween = create_tween()
+	tween.tween_method(func(opacity: float) -> void:
+		material.set_shader_parameter("opacity", opacity), 1.0, 0.0, duration)
+	return tween
+
 func slide_to_position(target_pos: Vector3, duration: float = 0.3) -> Playback:
 	var representation_target: Vector3 = _layout_representation_target \
 		if current_animation_priority == Priority.LAYOUT else card.card_representation.position

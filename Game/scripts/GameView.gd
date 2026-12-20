@@ -152,6 +152,41 @@ func get_card_view(card_data: CardData) -> Card:
 		return null
 	return card_view
 
+## World-space origin for a trigger snapshot, or null when no visible anchor exists.
+func get_trigger_presentation_origin(source: CardData) -> Variant:
+	if not is_instance_valid(source):
+		return null
+	var origin: Variant = _visible_trigger_card_origin(get_card_view(source))
+	if origin != null:
+		return origin
+	for zone: CombatZone in combat_zones:
+		origin = _visible_trigger_card_origin(zone.get_lingering_view(source))
+		if origin != null:
+			return origin
+	# Container cards have no persistent 3D view. Use the same zone anchors
+	# as movement animations without creating or registering a gameplay view.
+	var source_zone: GameZone.e = source.current_zone
+	if (source_zone in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_COMMANDER] \
+			or _is_container_zone(source_zone)) \
+			and source_zone not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
+		var anchor: Node3D = get_target_node_for_zone(source_zone)
+		if is_instance_valid(anchor) and anchor.is_inside_tree() and anchor.is_visible_in_tree():
+			return anchor.global_position
+	return null
+
+func get_lingering_presentation_origin(source: CardData, location_index: int) -> Variant:
+	if location_index < 0 or location_index >= combat_zones.size():
+		return null
+	return _visible_trigger_card_origin(combat_zones[location_index].get_lingering_view(source))
+
+func _visible_trigger_card_origin(card: Card) -> Variant:
+	if not is_instance_valid(card) or card.is_queued_for_deletion() or not card.is_inside_tree() \
+			or not card.is_visible_in_tree() or not is_instance_valid(card.card_representation) \
+			or not card.card_representation.is_visible_in_tree():
+		return null
+	var visual_position: Vector3 = card.card_representation.global_position
+	return visual_position if card.is_overflow_point_visible(visual_position) else null
+
 func _register_card_view(card_data: CardData, card_view: Card) -> void:
 	if card_data != null and is_instance_valid(card_view):
 		_card_views[card_data.get_instance_id()] = weakref(card_view)
@@ -776,7 +811,11 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 		
 		# Set card size based on zone: cards in hand are big, everywhere else is small
 		if not (zone_container is CardHand):
-			card.getAnimator().make_small()
+			if card_data and card_data.isToken and GameZone.is_in_play(zone):
+				card.card_representation.global_position = game.to_global(CASTING_POSITION)
+				card.getAnimator().settle_to_slot()
+			else:
+				card.getAnimator().make_small()
 	
 	# Connect to highlight manager AFTER card is in tree so @onready variables are initialized
 	if game:
