@@ -196,6 +196,7 @@ func bind_location(data: CombatLocationData) -> void:
 	_on_player_life_changed(data.player_life.value, data.player_life.value)
 	_on_opponent_life_changed(data.opponent_life.value, data.opponent_life.value)
 	data.isCombatResolved.value_changed.connect(update_resolve_fight_display)
+	data.combat_started_changed.connect(_on_combat_started_changed)
 	data.base_danger.value_changed.connect(_update_location_danger)
 	data.accumulated_danger.value_changed.connect(_update_location_danger)
 	data.lingering_effects_changed.connect(_update_lingering)
@@ -209,6 +210,7 @@ func _unbind_location() -> void:
 	location_data.player_life.value_changed.disconnect(_on_player_life_changed)
 	location_data.opponent_life.value_changed.disconnect(_on_opponent_life_changed)
 	location_data.isCombatResolved.value_changed.disconnect(update_resolve_fight_display)
+	location_data.combat_started_changed.disconnect(_on_combat_started_changed)
 	location_data.base_danger.value_changed.disconnect(_update_location_danger)
 	location_data.accumulated_danger.value_changed.disconnect(_update_location_danger)
 	location_data.lingering_effects_changed.disconnect(_update_lingering)
@@ -417,6 +419,9 @@ func place_in_camp(card: Card) -> void:
 	var ally_team: bool = card.cardData.playerControlled
 	_place_in_grid(card, ally_camp if ally_team else opponent_camp)
 
-func update_resolve_fight_display(is_resolved: bool):
+func _on_combat_started_changed() -> void:
+	update_resolve_fight_display(location_data.isCombatResolved.value)
+
+func update_resolve_fight_display(is_resolved: bool) -> void:
 	"""Update the fight label for the location's current combat state."""
-	resolve_fight_button.set_state(location_data.isCombatStarted, is_resolved)
+	resolve_fight_button.set_state(location_data.isCombatStarted, is_resolved and not location_data.isCombatStarted)

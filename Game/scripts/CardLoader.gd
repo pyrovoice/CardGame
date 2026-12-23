@@ -372,128 +372,141 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 	
 	for part in parts:
 		part = part.strip_edges()
-		
-		if part.begins_with("ValidTgts$"):
-			parameters["ValidTargets"] = part.substr(11)
-		elif part.begins_with("SourceValidTargets$"):
-			parameters["SourceValidTargets"] = part.substr(19).strip_edges()
-		elif part.begins_with("ValidCards$"):
-			parameters["ValidCards"] = part.substr(12)
-		elif part.begins_with("ValidCard$"):
-			parameters["ValidCard"] = part.substr(11)
-		elif part.begins_with("TokenScript$"):
-			parameters["TokenScript"] = part.substr(13)
-		elif part.begins_with("NumCards$"):
-			parameters["NumCards"] = part.substr(10)
-		elif part.begins_with("NumCard$"):
-			var count: String = part.substr(9).strip_edges()
-			parameters["NumCard"] = int(count) if count.is_valid_int() else count
-		elif part.begins_with("Location$"):
-			parameters["Location"] = part.substr(10).strip_edges()
-		elif part.begins_with("NumDmg$"):
-			var val = part.substr(8).strip_edges()
-			# Keep as string when the value is a formula (e.g. "Card.Remembered.Power")
-			parameters["NumDamage"] = int(val) if val.is_valid_int() else val
-		elif part.begins_with("Num$"):
-			parameters["Num"] = part.substr(5)
-		elif part.begins_with("Pow$"):
-			var power_bonus: String = part.substr(5).strip_edges()
-			parameters["PowerBonus"] = int(power_bonus) if power_bonus.is_valid_int() else power_bonus
-		elif part.begins_with("PowerBonus$"):
-			parameters["PowerBonus"] = part.substr(12).strip_edges()
-		elif part.begins_with("ToughnessBonus$"):
-			parameters["ToughnessBonus"] = part.substr(16).strip_edges()
-		elif part.begins_with("CountValid$"):
-			parameters["CountValid"] = part.substr(11).strip_edges()
-		elif part.begins_with("Pool$"):
-			parameters["Pool"] = part.substr(6)
-		elif part.begins_with("Type$"):
-			parameters["Type"] = part.substr(6)
-		elif part.begins_with("Parameter$"):
-			parameters["Parameter"] = part.substr(11).strip_edges()
-		elif part.begins_with("Types$"):
-			parameters["Types"] = part.substr(7)
-		elif part.begins_with("KW$"):
-			parameters["KW"] = part.substr(4).strip_edges()
-		elif part.begins_with("Art$"):
-			parameters["Art"] = part.substr(5).strip_edges()
-		elif part.begins_with("Amount$"):
-			parameters["Amount"] = part.substr(8)
-		elif part.begins_with("AmountFrom$"):
-			parameters["AmountFrom"] = part.substr(11).strip_edges()
-		elif part.begins_with("Timing$"):
-			parameters["Timing"] = part.substr(7).strip_edges()
-		elif part.begins_with("Recipient$"):
-			parameters["Recipient"] = part.substr(10).strip_edges()
-		elif part.begins_with("Target$"):
-			parameters["Target"] = part.substr(8)
-		elif part.begins_with("Defined$"):
-			parameters["Defined"] = part.substr(9)
-		elif part.begins_with("Duration$"):
-			parameters["Duration"] = part.substr(10)
-		elif part.begins_with("Origin$"):
-			parameters["Origin"] = part.substr(8)
-		elif part.begins_with("Destination$"):
-			parameters["Destination"] = part.substr(13)
-		elif part.begins_with("Zone$"):
-			parameters["Zone"] = part.substr(5).strip_edges()
-		elif part.begins_with("Add$"):
-			parameters["Add"] = part.substr(4).strip_edges()
-		elif part.begins_with("Scope$"):
-			parameters["Scope"] = part.substr(6).strip_edges()
-		elif part.begins_with("Choice$"):
-			parameters["Choice"] = part.substr(8)
-		elif part.begins_with("ChoiceMode$"):
-			parameters["ChoiceMode"] = part.trim_prefix("ChoiceMode$").strip_edges()
-		elif part.begins_with("ChoiceMin$"):
-			parameters["ChoiceMin"] = part.trim_prefix("ChoiceMin$").strip_edges()
-		elif part.begins_with("ChoiceMax$"):
-			parameters["ChoiceMax"] = part.trim_prefix("ChoiceMax$").strip_edges()
-		elif part.begins_with("Cause$"):
-			parameters["Cause"] = part.substr(7).strip_edges()
-		elif part.begins_with("Condition$"):
-			parameters["Condition"] = part.substr(11)
-		elif part.begins_with("Modif$"):
-			parameters["Modif"] = part.substr(7)
-		elif part.begins_with("Mandatory$"):
-			parameters["Mandatory"] = part.substr(11).strip_edges().to_lower() != "false"
-		elif part.begins_with("Optional$"):
-			parameters["Optional"] = part.substr(9).strip_edges().to_lower() == "true"
-		elif part.begins_with("Archetype$"):
-			parameters["Archetype"] = part.substr(11)
-		elif part.begins_with("AlternativeResolve$"):
-			parameters["alternativeResolve"] = part.substr(20)
-		elif part.begins_with("IfNotFound$"):  # backward-compat alias
-			parameters["alternativeResolve"] = part.substr(12)
-		elif part.begins_with("FollowUp$"):
-			parameters["followUp"] = part.substr(10)  # alias → subAbility
-		elif part.begins_with("IfPaid$"):
-			parameters["ifPaid"] = part.substr(8)      # alias → subAbility
-		elif part.begins_with("IfYouDo$"):
-			parameters["subAbility"] = part.substr(9).strip_edges()
-			parameters["subAbility_mode"] = "if_success"
-		elif part.begins_with("WhenYouDo$"):
-			parameters["subAbility"] = part.substr(11).strip_edges()
-			parameters["subAbility_mode"] = "when_success"
-		elif part.begins_with("IfYouDont$"):
-			parameters["subAbility"] = part.substr(11).strip_edges()
-			parameters["subAbility_mode"] = "if_failure"
-		elif part.begins_with("SubAbility$"):
-			parameters["subAbility"] = part.substr(12)
-		elif part.begins_with("Affected$"):
-			parameters["Affected"] = part.substr(10)
-		elif part.begins_with("TrackExile$"):
-			var value: String = part.substr(12).strip_edges().to_lower()
-			if value in ["true", "false"]:
-				parameters["TrackExile"] = value == "true"
-			else:
-				push_error("CardLoader: invalid TrackExile value '" + value + "'")
-		elif part.begins_with("TargetCondition$"):
-			parameters["TargetCondition"] = part.substr(17)
-		elif part.begins_with("Alternative"):
-			var alternative_parts: PackedStringArray = part.split("$", false, 1)
-			if alternative_parts.size() == 2:
-				parameters[alternative_parts[0].strip_edges()] = alternative_parts[1].strip_edges()
+		var separator: int = part.find("$")
+		if separator < 0:
+			continue
+		var raw_value: String = part.substr(separator + 1)
+		# Most legacy fields consume the character after '$' as a separator.
+		var spaced_value: String = raw_value.substr(1) if not raw_value.is_empty() else ""
+		match part.substr(0, separator):
+			"ValidTgts":
+				parameters["ValidTargets"] = spaced_value
+			"SourceValidTargets":
+				parameters["SourceValidTargets"] = raw_value.strip_edges()
+			"ValidCards":
+				parameters["ValidCards"] = spaced_value
+			"ValidCard":
+				parameters["ValidCard"] = spaced_value
+			"TokenScript":
+				parameters["TokenScript"] = spaced_value
+			"NumCards":
+				parameters["NumCards"] = spaced_value
+			"NumCard":
+				var count: String = spaced_value.strip_edges()
+				parameters["NumCard"] = int(count) if count.is_valid_int() else count
+			"Location":
+				parameters["Location"] = spaced_value.strip_edges()
+			"NumDmg":
+				var val: String = spaced_value.strip_edges()
+				parameters["NumDamage"] = int(val) if val.is_valid_int() else val
+			"Num":
+				parameters["Num"] = spaced_value
+			"Pow":
+				var power_bonus: String = spaced_value.strip_edges()
+				parameters["PowerBonus"] = int(power_bonus) if power_bonus.is_valid_int() else power_bonus
+			"PowerBonus":
+				parameters["PowerBonus"] = spaced_value.strip_edges()
+			"ToughnessBonus":
+				parameters["ToughnessBonus"] = spaced_value.strip_edges()
+			"CountValid":
+				parameters["CountValid"] = raw_value.strip_edges()
+			"Pool":
+				parameters["Pool"] = spaced_value
+			"Type":
+				parameters["Type"] = spaced_value
+			"Parameter":
+				parameters["Parameter"] = spaced_value.strip_edges()
+			"Types":
+				parameters["Types"] = spaced_value
+			"KW":
+				parameters["KW"] = spaced_value.strip_edges()
+			"Art":
+				parameters["Art"] = spaced_value.strip_edges()
+			"Amount":
+				parameters["Amount"] = spaced_value
+			"AmountFrom":
+				parameters["AmountFrom"] = raw_value.strip_edges()
+			"Timing":
+				parameters["Timing"] = raw_value.strip_edges()
+			"Recipient":
+				parameters["Recipient"] = raw_value.strip_edges()
+			"Target":
+				parameters["Target"] = spaced_value
+			"Defined":
+				parameters["Defined"] = spaced_value
+			"Duration":
+				parameters["Duration"] = spaced_value
+			"Origin":
+				parameters["Origin"] = spaced_value
+			"Destination":
+				parameters["Destination"] = spaced_value
+			"Zone":
+				parameters["Zone"] = raw_value.strip_edges()
+			"Add":
+				parameters["Add"] = raw_value.strip_edges()
+			"Scope":
+				parameters["Scope"] = raw_value.strip_edges()
+			"Choice":
+				parameters["Choice"] = spaced_value
+			"ChoiceMode":
+				parameters["ChoiceMode"] = raw_value.strip_edges()
+			"ChoiceMin":
+				parameters["ChoiceMin"] = raw_value.strip_edges()
+			"ChoiceMax":
+				parameters["ChoiceMax"] = raw_value.strip_edges()
+			"Cause":
+				parameters["Cause"] = spaced_value.strip_edges()
+			"Condition":
+				parameters["Condition"] = spaced_value
+			"Modif":
+				parameters["Modif"] = spaced_value
+			"Mandatory":
+				parameters["Mandatory"] = spaced_value.strip_edges().to_lower() != "false"
+			"Optional":
+				parameters["Optional"] = raw_value.strip_edges().to_lower() == "true"
+			"Archetype":
+				parameters["Archetype"] = spaced_value
+			"AlternativeResolve":
+				parameters["alternativeResolve"] = spaced_value
+			"IfNotFound":
+				parameters["alternativeResolve"] = spaced_value
+			"FollowUp":
+				parameters["followUp"] = spaced_value
+			"IfPaid":
+				parameters["ifPaid"] = spaced_value
+			"IfYouDo":
+				parameters["subAbility"] = spaced_value.strip_edges()
+				parameters["subAbility_mode"] = "if_success"
+			"WhenYouDo":
+				parameters["subAbility"] = spaced_value.strip_edges()
+				parameters["subAbility_mode"] = "when_success"
+			"IfYouDont":
+				parameters["subAbility"] = spaced_value.strip_edges()
+				parameters["subAbility_mode"] = "if_failure"
+			"SubAbility":
+				parameters["subAbility"] = spaced_value
+			"Affected":
+				parameters["Affected"] = spaced_value
+			"TrackExile":
+				var value: String = spaced_value.strip_edges().to_lower()
+				if value in ["true", "false"]:
+					parameters["TrackExile"] = value == "true"
+				else:
+					push_error("CardLoader: invalid TrackExile value '" + value + "'")
+			"RefreshReward":
+				var value: String = raw_value.strip_edges().to_lower()
+				if value in ["true", "false"]:
+					parameters["RefreshReward"] = value == "true"
+				else:
+					push_error("CardLoader: invalid RefreshReward value '" + value + "'")
+					parameters["RefreshReward"] = value
+			"TargetCondition":
+				parameters["TargetCondition"] = spaced_value
+			_:
+				if part.begins_with("Alternative"):
+					var alternative_parts: PackedStringArray = part.split("$", false, 1)
+					if alternative_parts.size() == 2:
+						parameters[alternative_parts[0].strip_edges()] = alternative_parts[1].strip_edges()
 	
 	return parameters
 
@@ -851,6 +864,8 @@ func parse_game_event_from_string(event_str: String) -> TriggeredAbility.GameEve
 			return TriggeredAbility.GameEventType.CARD_DIED
 		"EndOfCombat":
 			return TriggeredAbility.GameEventType.END_OF_COMBAT
+		"FightWon":
+			return TriggeredAbility.GameEventType.FIGHT_WON
 		_:
 			push_warning("Unknown trigger event: " + event_str + ", defaulting to EndOfTurn")
 			return TriggeredAbility.GameEventType.END_OF_TURN

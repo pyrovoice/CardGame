@@ -711,11 +711,17 @@ func evaluateCondition(condition: String, triggeringCard_data: CardData, game: M
 
 func _resolve_condition_value(ref: String, self_card: CardData, target_card: CardData,
 		source_view: SourceCardView, game: MatchRuntime) -> Variant:
+	if ref.is_valid_int():
+		return int(ref)
 	var parts: PackedStringArray = ref.split(".")
 	if parts.size() != 2:
 		push_warning("Invalid comparison reference: " + ref)
 		return null
 	match parts[0]:
+		"Controller":
+			if not source_view or not game or parts[1] != "FightsWonThisTurn":
+				return null
+			return game.data.fights_won_this_turn(source_view.player_controlled)
 		"Self":
 			if not source_view or not source_view.is_for(self_card):
 				return null

@@ -14,13 +14,25 @@ var opponent_combat_damage_received: int = 0
 var opponent_effect_damage_received: int = 0
 var reset_revision: int = 0
 var isCombatResolved: SignalBool = SignalBool.new(false)
+## Availability is consumed at declaration; refreshing it never interrupts a fight.
+var combat_available: bool = true
+var combat_reward_charges: int = 1
+var _fight_player_damage_start: int = 0
+var _fight_opponent_damage_start: int = 0
 ## Identifies each start independently of captures and turn resets.
 var combat_generation: int = 0
+signal combat_started_changed
 var isCombatStarted: bool = false:
 	set(value):
+		if value == isCombatStarted:
+			return
 		if value and not isCombatStarted:
 			combat_generation += 1
+			snapshot_fight_damage()
 		isCombatStarted = value
+		if not value and combat_available and isCombatResolved.value:
+			isCombatResolved.value = false
+		combat_started_changed.emit()
 var lingering_effects: Array[CardData] = []
 signal lingering_effects_changed
 
@@ -66,11 +78,19 @@ func damage_received(player_side: bool) -> int:
 		return player_combat_damage_received + player_effect_damage_received
 	return opponent_combat_damage_received + opponent_effect_damage_received
 
+func snapshot_fight_damage() -> void:
+	_fight_player_damage_start = damage_received(true)
+	_fight_opponent_damage_start = damage_received(false)
+
+func fight_damage_received(player_side: bool) -> int:
+	return damage_received(player_side) - (_fight_player_damage_start if player_side else _fight_opponent_damage_start)
+
 func reset_turn_damage() -> void:
 	player_combat_damage_received = 0
 	player_effect_damage_received = 0
 	opponent_combat_damage_received = 0
 	opponent_effect_damage_received = 0
+	snapshot_fight_damage()
 
 func get_total_danger() -> int:
 	return int(base_danger.value + accumulated_danger.value)
@@ -101,6 +121,12 @@ func serialize() -> Dictionary:
 		"lingering_effects": lingering_effects.map(func(card: CardData) -> int: return card.get_instance_id()),
 		"isCombatStarted": isCombatStarted,
 		"isCombatResolved": isCombatResolved.value,
+		"combat_available": combat_available,
+		"combat_reward_charges": combat_reward_charges,
+		"combat_generation": combat_generation,
+		"reset_revision": reset_revision,
+		"fight_player_damage_start": _fight_player_damage_start,
+		"fight_opponent_damage_start": _fight_opponent_damage_start,
 	}
 
 func duplicate_state() -> CombatLocationData:
@@ -117,5 +143,10 @@ func duplicate_state() -> CombatLocationData:
 	copy.lingering_effects.assign(lingering_effects)
 	copy.isCombatStarted = isCombatStarted
 	copy.combat_generation = combat_generation
+	copy.reset_revision = reset_revision
+	copy.combat_available = combat_available
+	copy.combat_reward_charges = combat_reward_charges
+	copy._fight_player_damage_start = _fight_player_damage_start
+	copy._fight_opponent_damage_start = _fight_opponent_damage_start
 	copy.isCombatResolved.value = isCombatResolved.value
 	return copy

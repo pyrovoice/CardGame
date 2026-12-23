@@ -27,6 +27,7 @@ enum GameEventType {
 	CARD_HEALED,          # A creature has damage removed by a healing effect
 	COUNTDOWN_REACHED_ZERO,  # A card's Countdown charge counter reached zero (fires before it's sacrificed)
 	SUBTYPE_ADDED,
+	FIGHT_WON,            # A participating creature's controller won this fight
 }
 
 enum TriggerCondition {
@@ -139,6 +140,10 @@ func register_to_game(host: Object):
 	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Register this ability to listen to the appropriate game signal"""
 	game_ref = weakref(game)
+	if game_event_trigger == GameEventType.FIGHT_WON:
+		if refreshes_on_turn_start and not game.is_connected("between_turns", _on_refresh_signal):
+			game.connect("between_turns", _on_refresh_signal)
+		return
 	
 	var signal_name = EVENT_TO_SIGNAL.get(game_event_trigger, "")
 	if signal_name.is_empty():
@@ -201,31 +206,36 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 	_queue_game_event(event_card_data, from_zone, to_zone, event_details)
 
 func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_details: Dictionary) -> void:
+	var prepared: Dictionary = _prepare_game_event(event_card_data, from_zone, to_zone, event_details)
+	enqueue_prepared_event(prepared)
+
+func prepare_fight_won(zone: GameZone.e) -> Dictionary:
+	return _prepare_game_event(null, zone, null, {
+		"origin_zone": zone, "OriginLocationIndex": GameZone.location_index_of(zone),
+	})
+
+func _prepare_game_event(event_card_data: CardData, from_zone, to_zone, event_details: Dictionary) -> Dictionary:
 	# Advance even when unavailable/filtered, so separate emissions never share
 	# an acknowledgement merely because some instructions did not enqueue.
 	var ticket: PresentationTicket = presentation_group.for_member(presentation_member) \
 		if presentation_group else PresentationTicket.new()
 	var owner = get_owner()
 	if not owner:
-		return  # Owner was destroyed
+		return {}  # Owner was destroyed
 	
 	if not is_available():
-		return  # Exhausted (or used up, if one-time) - skip firing until refreshed
+		return {}  # Exhausted (or used up, if one-time) - skip firing until refreshed
 	
 	var game = game_ref.get_ref() if game_ref else null
 	if not game:
-		return  # Game was destroyed (shouldn't happen)
+		return {}  # Game was destroyed (shouldn't happen)
 	
 	# Check if trigger conditions are met
 	if not _check_trigger_conditions(owner, event_card_data, game, from_zone, to_zone):
-		return
+		return {}
 	var subtype_filter: String = trigger_conditions.get(TriggerCondition.SUBTYPE, "")
 	if not subtype_filter.is_empty() and event_details.get("subtype", "") != subtype_filter:
-		return
-	
-	# Add to trigger queue with event context
-	var ability_desc = event_to_string(game_event_trigger) + " -> " + EffectType.type_to_string(effect_type)
-	print("⚡ [TRIGGER] ", owner.cardName, " ability triggered: ", ability_desc)
+		return {}
 	
 	# Package the event context
 	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
@@ -247,12 +257,24 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 		event_context["eventOwnerRole"] = "" if controller_is_player else source_metadata["SourceControllerRole"]
 	if event_card_data:
 		event_context["TriggeredCardData"] = event_card_data
-	
-	if effect_type in [EffectType.Type.RELIC_DURABILITY_TICK, EffectType.Type.COUNTDOWN_TICK,
-			EffectType.Type.CHANGE_ART] and not is_player_facing():
+	return {"owner": owner, "context": event_context}
+
+func enqueue_prepared_event(prepared: Dictionary, pending_index: int = -1) -> void:
+	if prepared.is_empty():
+		return
+	var game: MatchRuntime = game_ref.get_ref() if game_ref else null
+	if not game:
+		return
+	var owner: CardData = prepared["owner"]
+	var event_context: Dictionary = prepared["context"]
+	var ability_desc = event_to_string(game_event_trigger) + " -> " + EffectType.type_to_string(effect_type)
+	print("⚡ [TRIGGER] ", owner.cardName, " ability triggered: ", ability_desc)
+	var immediate: bool = effect_type in [EffectType.Type.RELIC_DURABILITY_TICK,
+		EffectType.Type.COUNTDOWN_TICK, EffectType.Type.CHANGE_ART] and not is_player_facing()
+	if immediate and pending_index < 0:
 		game.trigger_queue.add_immediate(owner, self, event_context)
 	else:
-		game.trigger_queue.add_resolvable(owner, self, event_context)
+		game.trigger_queue.add_resolvable(owner, self, event_context, not immediate, pending_index)
 	mark_exhausted()
 
 func _source_event_metadata(source: CardData, _event_card_data: CardData,
@@ -270,6 +292,11 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	"""Check if the trigger conditions for this ability are met"""
 	var source_zones: Array = expected_source_zones()
 	var source_view: SourceCardView = SourceCardView.resolve(cardData, game, source_zones)
+	if game_event_trigger == GameEventType.FIGHT_WON:
+		var combat_context: Dictionary = game.combat.ending_context()
+		if not source_view or not source_view.is_live or not game.combat.did_fight(cardData) \
+				or int(combat_context.get("winner", 0)) != (1 if source_view.player_controlled else -1):
+			return false
 	var skip_zone_check_for_own_death = (game_event_trigger == GameEventType.CARD_DIED and
 		event_card_data == cardData)
 	
@@ -415,6 +442,8 @@ static func event_to_string(event: GameEventType) -> String:
 			return "Rest"
 		GameEventType.BEFORE_STRIKE:
 			return "BeforeStrike"
+		GameEventType.FIGHT_WON:
+			return "FightWon"
 		GameEventType.CARD_HEALED:
 			return "CardHealed"
 		GameEventType.COUNTDOWN_REACHED_ZERO:

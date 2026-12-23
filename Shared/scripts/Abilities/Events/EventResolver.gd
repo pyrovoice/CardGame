@@ -8,6 +8,7 @@ const Owner = GameEventScript.Owner
 const BUILTIN_RULES: Dictionary[EffectType.Type, Script] = {
 	EffectType.Type.ADD_GOLD: preload("res://Shared/scripts/Abilities/Events/Rules/AddGoldRule.gd"),
 	EffectType.Type.LOSE_GOLD: preload("res://Shared/scripts/Abilities/Events/Rules/LoseGoldRule.gd"),
+	EffectType.Type.REFRESH_COMBAT: preload("res://Shared/scripts/Abilities/Events/Rules/RefreshCombatRule.gd"),
 	EffectType.Type.CAST: preload("res://Shared/scripts/Abilities/Events/Rules/CastCardRule.gd"),
 	EffectType.Type.CREATE_TOKEN: preload("res://Shared/scripts/Abilities/Events/Rules/CreateTokensRule.gd"),
 	EffectType.Type.DEAL_DAMAGE: preload("res://Shared/scripts/Abilities/Events/Rules/DealDamageRule.gd"),

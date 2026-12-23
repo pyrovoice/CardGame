@@ -61,6 +61,7 @@ enum Type {
 	CHANGE_ART,
 	SET_BASE_STATS,  # Static, self-only battlefield characteristic
 	LOSE_GOLD,  # Lose gold from the recipient's pool
+	REFRESH_COMBAT,  # Make another combat available at a location
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -118,6 +119,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "AddGold"
 		Type.LOSE_GOLD:
 			return "LoseGold"
+		Type.REFRESH_COMBAT:
+			return "RefreshCombat"
 		Type.RECYCLE:
 			return "Recycle"
 		Type.CHANNEL:
@@ -203,6 +206,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.ADD_GOLD
 		"LoseGold":
 			return Type.LOSE_GOLD
+		"RefreshCombat":
+			return Type.REFRESH_COMBAT
 		"Recycle":
 			return Type.RECYCLE
 		"Channel":
@@ -237,7 +242,7 @@ static func is_valid_string(s: String) -> bool:
 # Get all available effect type strings
 static func get_all_strings() -> Array[String]:
 	return [
-		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType", "LoseGold",
+		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType", "LoseGold", "RefreshCombat",
 		"AddKeyword", "ChangeArt", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "RedirectDamage", "Destroy", "Bounce", "Exile", "Mill",
 		"Discard", "Search", "Shuffle"
 	]

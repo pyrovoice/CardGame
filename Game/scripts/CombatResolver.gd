@@ -44,7 +44,10 @@ func declare_attackers(zone: GameZone.e) -> void:
 func resolve_combat(
 		zone: GameZone.e,
 		on_strikes_start: Callable = Callable(),
-		on_damage_resolved: Callable = Callable()
+		on_damage_resolved: Callable = Callable(),
+		declare_first: bool = false,
+		on_fight_metadata: Callable = Callable(),
+		on_fight_completed: Callable = Callable()
 ) -> void:
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
 	var data: GameData = _game.game_data
@@ -52,7 +55,8 @@ func resolve_combat(
 	var location: CombatLocationData = data.get_combat_location(index)
 	var initial_reset_revision: int = location.reset_revision
 	var combat_generation: int = location.combat_generation
-	await _resolve_combat(zone, on_strikes_start, on_damage_resolved)
+	await _resolve_combat(zone, on_strikes_start, on_damage_resolved, declare_first,
+		on_fight_metadata, on_fight_completed)
 	_close_reset_combat(data, location, index, initial_reset_revision, combat_generation)
 	_game.playerControlLock.removeLock(lock)
 
@@ -63,6 +67,8 @@ func _close_reset_combat(data: GameData, location: CombatLocationData, index: in
 	if location.reset_revision != reset_revision and _game.game_data == data \
 			and data.get_combat_location(index) == location \
 			and location.combat_generation == generation:
+		if location.isCombatStarted:
+			location.combat_available = true
 		location.isCombatStarted = false
 		if data.is_combat_position_locked(GameZone.combat_zone_for(index, true)) \
 				or data.is_combat_position_locked(GameZone.combat_zone_for(index, false)):
@@ -71,7 +77,10 @@ func _close_reset_combat(data: GameData, location: CombatLocationData, index: in
 func _resolve_combat(
 		zone: GameZone.e,
 		on_strikes_start: Callable,
-		on_damage_resolved: Callable
+		on_damage_resolved: Callable,
+		declare_first: bool,
+		on_fight_metadata: Callable,
+		on_fight_completed: Callable
 ) -> void:
 	if _game.is_gameplay_cancelled():
 		return
@@ -91,7 +100,7 @@ func _resolve_combat(
 	var initial_reset_revision: int = location.reset_revision
 	var initial_generation: int = location.combat_generation
 	# Raw encounters have no first-click declaration step.
-	if not location.isCombatStarted:
+	if declare_first or not location.isCombatStarted:
 		await declare_attackers(player_zone)
 		if _game.is_gameplay_cancelled():
 			return
@@ -103,7 +112,7 @@ func _resolve_combat(
 	_game.trigger_queue.begin_batch()
 	await _resolve_combat_step(player_cards, opponent_cards, player_zone, opponent_zone,
 		location_index, location, initial_reset_revision, initial_generation,
-		on_strikes_start, on_damage_resolved)
+		on_strikes_start, on_damage_resolved, on_fight_metadata, on_fight_completed)
 	_game.trigger_queue.end_batch()
 	if not _game.is_gameplay_cancelled():
 		await _game.resolve_queue()
@@ -111,7 +120,8 @@ func _resolve_combat(
 func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[CardData],
 		player_zone: GameZone.e, opponent_zone: GameZone.e, location_index: int,
 		location: CombatLocationData, initial_reset_revision: int, initial_generation: int,
-		on_strikes_start: Callable, on_damage_resolved: Callable) -> void:
+		on_strikes_start: Callable, on_damage_resolved: Callable, on_fight_metadata: Callable,
+		on_fight_completed: Callable) -> void:
 	var captured_before_strikes: bool = location.reset_revision != initial_reset_revision \
 		or location.combat_generation != initial_generation
 	# Pre-strike triggers can capture the location. Check its revision as well
@@ -154,8 +164,14 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	# Presentation completion also releases collection state on cancellation.
 	await _game.presentation.finish_combat()
 	_game.state_based_defer_depth -= 1
-	if _game.is_gameplay_cancelled():
+	if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
+			or location.combat_generation != initial_generation:
 		return
+	if on_fight_metadata.is_valid():
+		var metadata: Dictionary = _snapshot_combat_end(location_index)
+		var recorded: Variant = on_fight_metadata.call(metadata)
+		if recorded == false:
+			return
 	_game.request_state_based_actions()
 	await _game.resolution.settle_combat_state_checks()
 	if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
@@ -190,6 +206,9 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 		return
 	_game.game_data.get_combat_location(GameZone.location_index_of(player_zone)).isCombatStarted = false
 	_game.game_data.unlock_combat_positions(GameZone.location_index_of(player_zone))
+	if not _game.is_gameplay_cancelled() and _combat_end_is_current(combat_context) \
+			and on_fight_completed.is_valid():
+		on_fight_completed.call()
 
 func _snapshot_combat_end(index: int) -> Dictionary:
 	var context: Dictionary = {

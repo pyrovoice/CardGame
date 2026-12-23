@@ -65,6 +65,12 @@ func end_batch() -> void:
 func is_collecting() -> bool:
 	return _batch_depth > 0
 
+func current_batch_pending_count() -> int:
+	if not _current_batch:
+		push_error("ResolvableQueue: pending checkpoint requires an active batch")
+		return -1
+	return _current_batch.pending.size()
+
 func add_immediate(source: CardData, ability: TriggeredAbility, context: Dictionary) -> void:
 	if not _current_batch:
 		push_error("ResolvableQueue: immediate trigger requires an active batch")
@@ -123,12 +129,16 @@ func publish_batches() -> void:
 			if resolvable.showable:
 				resolvable_added.emit(resolvable)
 
-func add_resolvable(source_card_data: CardData, ability, event_context: Dictionary = {}, showable: bool = true) -> void:
+func add_resolvable(source_card_data: CardData, ability, event_context: Dictionary = {},
+		showable: bool = true, pending_index: int = -1) -> void:
 	var resolvable: QueuedResolvable = QueuedResolvable.new(source_card_data, ability, event_context)
 	resolvable.showable = showable
 	if _current_batch:
 		resolvable.batch_id = _current_batch.id
-		_current_batch.pending.append(resolvable)
+		if pending_index >= 0:
+			_current_batch.pending.insert(mini(pending_index, _current_batch.pending.size()), resolvable)
+		else:
+			_current_batch.pending.append(resolvable)
 	else:
 		resolvable.batch_id = _next_batch_id
 		_next_batch_id += 1

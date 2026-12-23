@@ -340,7 +340,10 @@ func setup(is_headless: bool = false) -> void:
 		_opponent_camp_windows[zone.opponent_camp] = VisualOverflowWindow.new()
 		_sync_opponent_preview_window(zone)
 		var completion_callback: Callable = func(_resolved: bool) -> void: _refresh_end_turn_button()
-		data.get_combat_location(combat_zones.find(zone)).isCombatResolved.value_changed.connect(completion_callback)
+		var location: CombatLocationData = data.get_combat_location(combat_zones.find(zone))
+		location.isCombatResolved.value_changed.connect(completion_callback)
+		if not location.combat_started_changed.is_connected(_refresh_end_turn_button):
+			location.combat_started_changed.connect(_refresh_end_turn_button)
 		zone.ally_side.combat_column_provider = data.get_combat_column
 		zone.opponent_side.combat_column_provider = data.get_combat_column
 		zone.opponent_camp.position_provider = _opponent_preview_position.bind(combat_zones.find(zone))

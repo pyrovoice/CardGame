@@ -23,16 +23,27 @@ var combatLocationDatas: Array[CombatLocationData] = []
 # Game state using SignalInt
 var current_turn: SignalInt
 var _fight_results: Dictionary = {}
+var _fight_result_history: Dictionary = {}
 var fight_results_revision: int = 0
 signal fight_wins_changed
 
-## One result per location and turn: 1 = player, -1 = opponent, 0 = tie.
-func record_fight_result(index: int, player_damage: int, opponent_damage: int) -> void:
-	if index < 0 or index >= combatLocationDatas.size() or _fight_results.has(index):
-		return
-	_fight_results[index] = 1 if player_damage > opponent_damage else (-1 if opponent_damage > player_damage else 0)
-	if _fight_results[index] != 0:
+## One result per combat generation; fight_result exposes the latest at a location.
+func record_fight_result(index: int, player_damage: int, opponent_damage: int, generation: int = -1) -> bool:
+	if index < 0 or index >= combatLocationDatas.size():
+		return false
+	if generation < 0:
+		generation = combatLocationDatas[index].combat_generation
+	var history: Array = _fight_result_history.get(index, [])
+	for entry: Dictionary in history:
+		if entry["generation"] == generation:
+			return false
+	var result: int = 1 if player_damage > opponent_damage else (-1 if opponent_damage > player_damage else 0)
+	history.append({"generation": generation, "result": result})
+	_fight_result_history[index] = history
+	_fight_results[index] = result
+	if result != 0:
 		fight_wins_changed.emit()
+	return true
 
 func fight_result(index: int) -> int:
 	return int(_fight_results.get(index, 0))
@@ -43,21 +54,34 @@ func has_fight_result(index: int) -> bool:
 func fights_won_this_turn(player_side: bool) -> int:
 	var winner: int = 1 if player_side else -1
 	var count: int = 0
-	for result: int in _fight_results.values():
-		if result == winner:
-			count += 1
+	for history: Array in _fight_result_history.values():
+		for entry: Dictionary in history:
+			if entry["result"] == winner:
+				count += 1
 	return count
 
-func discard_fight_result(index: int, revision: int) -> void:
-	if revision == fight_results_revision and _fight_results.has(index):
-		var had_winner: bool = _fight_results[index] != 0
-		_fight_results.erase(index)
-		if had_winner:
+func discard_fight_result(index: int, revision: int, generation: int = -1) -> void:
+	if revision != fight_results_revision or not _fight_result_history.has(index):
+		return
+	var history: Array = _fight_result_history[index]
+	for position: int in range(history.size() - 1, -1, -1):
+		var entry: Dictionary = history[position]
+		if generation >= 0 and entry["generation"] != generation:
+			continue
+		history.remove_at(position)
+		if history.is_empty():
+			_fight_result_history.erase(index)
+			_fight_results.erase(index)
+		else:
+			_fight_results[index] = history.back()["result"]
+		if entry["result"] != 0:
 			fight_wins_changed.emit()
+		return
 
 func _reset_fight_results(notify: bool = true) -> bool:
 	var had_wins: bool = fights_won_this_turn(true) > 0 or fights_won_this_turn(false) > 0
 	_fight_results.clear()
+	_fight_result_history.clear()
 	fight_results_revision += 1
 	if had_wins and notify:
 		fight_wins_changed.emit()
@@ -236,6 +260,7 @@ func start_new_turn():
 	_reset_fight_results()
 	for location: CombatLocationData in combatLocationDatas:
 		location.reset_turn_damage()
+		location.combat_reward_charges = 1
 	current_turn.value += 1
 	# Reset channeling uses
 	channeling_remaining.value = 3
@@ -254,6 +279,7 @@ func get_game_state() -> Dictionary:
 		"scheduled_effects": _serialize_scheduled_value(scheduled_effects),
 		"current_turn": current_turn.value,
 		"fight_results": _fight_results.duplicate(),
+		"fight_result_history": _fight_result_history.duplicate(true),
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
 	}
@@ -274,6 +300,7 @@ func reset_game():
 	for c: CombatLocationData in combatLocationDatas:
 		c.reset_life()
 		c.reset_turn_damage()
+		c.combat_reward_charges = 1
 		c.clear_lingering()
 		c.base_danger.value = 0
 		c.accumulated_danger.value = 0
@@ -295,6 +322,7 @@ func reset_combat_resolution_flags():
 	for index: int in range(combatLocationDatas.size()):
 		unlock_combat_positions(index)
 		var c: CombatLocationData = combatLocationDatas[index]
+		c.combat_available = true
 		c.isCombatStarted = false
 		c.isCombatResolved.setValue(false)
 
@@ -812,6 +840,7 @@ func serialize() -> Dictionary:
 		"compartments": {},
 		"tracked_exiles": {},
 		"fight_results": _fight_results.duplicate(),
+		"fight_result_history": _fight_result_history.duplicate(true),
 		"scheduled_effects": _serialize_scheduled_value(scheduled_effects),
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
@@ -885,6 +914,7 @@ func duplicate_state() -> GameData:
 	copy.commander_gold.value = commander_gold.value
 	copy.current_turn.value = current_turn.value
 	copy._fight_results = _fight_results.duplicate()
+	copy._fight_result_history = _fight_result_history.duplicate(true)
 	copy.fight_results_revision = fight_results_revision
 	copy.combatLocationDatas.clear()
 	for location: CombatLocationData in combatLocationDatas:

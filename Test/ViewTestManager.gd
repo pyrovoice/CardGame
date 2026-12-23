@@ -402,7 +402,9 @@ func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
 		return false
 	var source_position: Vector3 = source_view.card_representation.global_position
 	var before: int = game.game_data.player_gold.value
-	game.runtime.apply_location_damage(0, 1, true)
+	var fighter: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	fighter.power = 1
+	fighter.toughness = 1
 	var completed: Array[bool] = []
 	_run_post_combat_presentation(completed)
 	var display: Card = await _wait_for_trigger_display()
@@ -9633,6 +9635,33 @@ func test_combat_button_declaration_shows_saboteur_damage_and_lingering() -> boo
 	return assert_test_equal([game.has_pending_player_command(null), location.opponent_life.value,
 			strikes, location.isCombatResolved.value], [false, 7, [attacker], true],
 			"Second button click deals only the two-power strike, without repeating declaration damage")
+
+func test_combat_button_resolves_active_fight_after_refresh() -> bool:
+	var fighter: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
+	var zone: CombatZone = game.game_view.combat_zones[0]
+	var location: CombatLocationData = game.game_data.get_combat_location(0)
+	var starting_life: int = location.opponent_life.value
+	await game._on_left_click(zone.resolve_fight_button)
+	var deadline: int = Time.get_ticks_msec() + 10000
+	while game.has_pending_player_command(null) and Time.get_ticks_msec() < deadline:
+		await game.get_tree().process_frame
+	if not assert_test_true(location.isCombatStarted and not game.has_pending_player_command(null),
+			"First click must leave a fight active"):
+		return false
+	if not assert_test_true(game.runtime.combat.refresh_combat(0, true), "Active combat can be refreshed"):
+		return false
+	if not assert_test_equal(zone.resolve_fight_button.resolve_fight.text, "Resolve",
+			"Refreshing an active fight must keep its resolve label"):
+		return false
+	await game._on_left_click(zone.resolve_fight_button)
+	deadline = Time.get_ticks_msec() + 10000
+	while game.has_pending_player_command(null) and Time.get_ticks_msec() < deadline:
+		await game.get_tree().process_frame
+	return assert_test_true(not game.has_pending_player_command(null) and not location.isCombatStarted \
+			and not location.isCombatResolved.value and location.opponent_life.value < starting_life \
+			and fighter.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP \
+			and zone.resolve_fight_button.resolve_fight.text == "Fight",
+		"Second click resolves the active fight and leaves the refreshed fight available")
 
 func test_combat_zone_button_click():
 	"""Test starting and resolving combat with the combat zone button."""

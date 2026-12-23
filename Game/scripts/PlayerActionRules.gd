@@ -45,10 +45,12 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 			if not GameZone.is_combat_zone(command.destination):
 				return "Invalid combat location"
 			var location: CombatLocationData = _runtime.data.get_combat_location(GameZone.location_index_of(command.destination))
-			if location.isCombatResolved.value:
+			if location.isCombatResolved.value and not location.isCombatStarted:
 				return "Combat already resolved"
 			if (command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS) == location.isCombatStarted:
 				return "Combat phase changed"
+			if command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS and not location.combat_available:
+				return "Combat unavailable"
 		return ""
 	var card: CardData = command.card
 	if not is_instance_valid(card):

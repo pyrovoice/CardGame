@@ -19,15 +19,8 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 			_event_creation_failed = true
 			push_error("DealDamage: OpponentLife requires an effect controller")
 			return []
-		var location_index: int = -1
 		var controlled_by_player: bool = event_owner == GameEventScript.Owner.PLAYER
-		if is_triggered:
-			location_index = int(event_context["SourceLocationIndex"])
-		elif parameters.has("SourceLocationIndex"):
-			location_index = int(parameters["SourceLocationIndex"])
-		elif context.has_source():
-			var source_view: SourceCardView = context.source_view()
-			location_index = source_view.location_index if source_view else -1
+		var location_index: int = context.source_location(parameters)
 		if not context.valid_location(location_index):
 			_event_creation_failed = true
 			push_error("DealDamage: OpponentLife requires a valid source location")

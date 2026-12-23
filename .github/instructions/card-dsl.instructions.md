@@ -37,6 +37,14 @@ Engine-only configuration is not automatically supported card syntax. For delaye
 first combat-button click, after opponent deployment. `StartAttack` remains a
 legacy alias. `WouldFight` and `Strikes` fire in the second-click combat step;
 `Phase$ EndOfCombat` fires during post-combat, before the capture step.
+`RefreshCombat | Location$ Source | RefreshReward$ True` makes another combat
+available at the source location and adds one win-reward charge. Omit
+`RefreshReward$` or use `False` to leave charges unchanged.
+`Condition$ Controller.FightsWonThisTurn>=3` checks the source controller's
+fight-win count when the trigger fires; numeric comparisons support integers.
+`Mode$ Phase | Phase$ FightWon` triggers for a creature that participated in
+its controller's winning fight, including one that dies in that fight. Its
+ability joins the post-combat stack after state-based actions.
 
 Non-targeted player choices occur at resolution; their counts are exact unless
 a range is explicitly specified. Check `CardLoader.gd`, `Effect.gd`, and

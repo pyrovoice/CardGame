@@ -11,7 +11,6 @@ func requires_game(test_method: String) -> bool:
 	if test_method.begins_with("test_saboteur_contract_") \
 			or test_method in [
 				"test_combat_reset_during_strikes_skips_postcombat_context",
-				"test_new_combat_generation_during_postcombat_preserves_start_and_locks",
 				"test_retreating_child_rests_but_does_not_fight_or_grow",
 			]:
 		return false
@@ -21,10 +20,13 @@ func requires_game(test_method: String) -> bool:
 		return false
 	if test_method.begins_with("test_trample_"):
 		return false
+	if test_method.begins_with("test_fight_won_trigger_"):
+		return false
 	if test_method.begins_with("test_capture_review_"):
 		return false
 	return test_method not in [
 		"test_card_text_small_parsing_and_copy",
+		"test_card_loader_effect_parameter_dispatch",
 		"test_crumbling_skeleton_real_card_parsing",
 		"test_for_those_who_come_after_real_card_loads_and_parses",
 		"test_crumbling_skeleton_only_own_actual_damage",
@@ -1222,6 +1224,7 @@ func _check_saboteur_contract_outcome(runtime: MatchRuntime, opposing_damage: in
 	var blocker: CardData = _runtime_creature(runtime, "Durable blocker", GameZone.e.COMBAT_OPPONENT_1, false, 0)
 	blocker._toughness = 10
 	var drawn: CardData = _runtime_creature(runtime, "Outcome draw", GameZone.e.DECK_PLAYER, true, 1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 	await _saboteur_contract_damage(runtime, 0, opposing_damage, false)
 	await _saboteur_contract_damage(runtime, 1, 5, false)
 	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
@@ -1232,7 +1235,7 @@ func _check_saboteur_contract_outcome(runtime: MatchRuntime, opposing_damage: in
 				if winner == 1 else [],
 			GameZone.e.HAND_PLAYER if winner == 1 else GameZone.e.DECK_PLAYER,
 			0, GameZone.e.LOCATION_1_PLAYER_CAMP],
-			"Pre-combat effect damage determines a local win, tie or loss; only a win draws and schedules the penalty (%d)" % opposing_damage)
+			"Fight-window effect damage determines a local win, tie or loss; only a win draws and schedules the penalty (%d)" % opposing_damage)
 
 func test_saboteur_contract_source_leaves_after_attack() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -1296,7 +1299,7 @@ func test_saboteur_contract_replaced_damage_counts_actual_amount() -> bool:
 	runtime.shutdown()
 	return passed
 
-func test_saboteur_contract_necromancers_hand_uses_all_damage() -> bool:
+func test_saboteur_contract_necromancers_hand_uses_fight_winner() -> bool:
 	for player_pre_damage: int in [3, 0]:
 		var runtime := MatchRuntime.new(_RuntimePresentation.new())
 		var passed: bool = await _check_saboteur_contract_hand(runtime, player_pre_damage)
@@ -1319,12 +1322,15 @@ func _check_saboteur_contract_hand(runtime: MatchRuntime, player_pre_damage: int
 		await _saboteur_contract_damage(runtime, 0, 2, false)
 		_runtime_creature(runtime, "Player combat damage", GameZone.e.COMBAT_PLAYER_1, true, 1)
 	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
-	var player_wins: bool = player_pre_damage > 0
+	var player_wins: bool = player_pre_damage == 0
 	return assert_test_equal([runtime.data.fight_result(0), victim.current_zone, draw.current_zone,
-			runtime.data.get_combat_location(0).lingering_effects.size()],
-			[1 if player_wins else -1, GameZone.e.GRAVEYARD_PLAYER if player_wins else GameZone.e.GRAVEYARD_OPPONENT,
-			GameZone.e.HAND_PLAYER if player_wins else GameZone.e.DECK_PLAYER, 0],
-			"Hand uses total effect plus combat damage, not the combat-only leader")
+			runtime.data.get_combat_location(0).lingering_effects.size(),
+			runtime.data.get_combat_location(0).damage_received(false),
+			runtime.data.get_combat_location(0).damage_received(true)],
+			[1 if player_wins else -1, GameZone.e.GRAVEYARD_OPPONENT if not player_wins else GameZone.e.GRAVEYARD_PLAYER,
+			GameZone.e.HAND_PLAYER if player_wins else GameZone.e.DECK_PLAYER, 0,
+			3 if not player_wins else 1, 2],
+			"Hand follows the current fight's winner while cumulative damage remains available")
 
 func test_saboteur_contract_opponent_stacked_snapshot_turn_and_copy() -> bool:
 	var port := _CaptureDeferralPresentation.new()
@@ -1457,6 +1463,7 @@ func _check_saboteur_contract_opponent_outcome(runtime: MatchRuntime, player_pre
 	var blocker: CardData = _runtime_creature(runtime, "Player durable blocker", GameZone.e.COMBAT_PLAYER_1, true, 0)
 	blocker._toughness = 10
 	var draw: CardData = _runtime_creature(runtime, "Opponent outcome draw", GameZone.e.DECK_PLAYER, true, 1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 	await _saboteur_contract_damage(runtime, 0, player_pre_damage, true)
 	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	var winner: int = -1 if player_pre_damage == 0 else (0 if player_pre_damage == 1 else 1)
@@ -1508,18 +1515,18 @@ func test_combat_reset_during_strikes_skips_postcombat_context() -> bool:
 			return false
 	return true
 
-func test_new_combat_generation_during_postcombat_preserves_start_and_locks() -> bool:
+func test_refresh_during_postcombat_preserves_active_fight() -> bool:
 	var all_passed: bool = true
 	for restart_window: String in ["Rest", "Return"]:
 		var port := _CaptureDeferralPresentation.new()
 		var runtime := MatchRuntime.new(port)
-		var passed: bool = await _check_new_combat_generation_during_postcombat(runtime, port, restart_window)
+		var passed: bool = await _check_refresh_during_postcombat(runtime, port, restart_window)
 		port.on_move = Callable()
 		runtime.shutdown()
 		all_passed = passed and all_passed
 	return all_passed
 
-func _check_new_combat_generation_during_postcombat(runtime: MatchRuntime,
+func _check_refresh_during_postcombat(runtime: MatchRuntime,
 		port: _CaptureDeferralPresentation, restart_window: String) -> bool:
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
 	var first: CardData = _runtime_creature(runtime, "First generation fighter",
@@ -1538,11 +1545,7 @@ func _check_new_combat_generation_during_postcombat(runtime: MatchRuntime,
 	var restart: Callable = func() -> void:
 		if not restarts.is_empty():
 			return
-		# Reopen the location for a genuine new start, without resetting life
-		# or turn state. There are no opponent campers, so declare_attackers finishes
-		# synchronously in this presentation callback.
-		location.isCombatStarted = false
-		location.isCombatResolved.value = false
+		runtime.combat.refresh_combat(0, true)
 		runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 		restarts.append([location.combat_generation, location.reset_revision,
 			location.isCombatStarted,
@@ -1565,18 +1568,18 @@ func _check_new_combat_generation_during_postcombat(runtime: MatchRuntime,
 	runtime.card_rested.disconnect(on_rest)
 	runtime.end_of_combat.disconnect(on_end)
 	port.on_move = Callable()
-	if not assert_test_equal(restarts, [[old_generation + 1, old_reset_revision, true, true, true]],
-			"%s callback must synchronously start a newer generation without a location reset" % restart_window):
+	if not assert_test_equal(restarts, [[old_generation, old_reset_revision, true, true, true]],
+			"%s refresh must not start a new generation during the current fight" % restart_window):
 		return false
-	var actual: Array = [returns, first.current_zone, second.current_zone,
+	var actual: Array = [returns.size(), first.current_zone, second.current_zone,
 			location.isCombatStarted, location.isCombatResolved.value,
 			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
-			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1), endings]
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1), endings.size(),
+			location.combat_available, location.combat_reward_charges]
 	return assert_test_equal(actual,
-		[[] if restart_window == "Rest" else [first],
-			GameZone.e.COMBAT_PLAYER_1 if restart_window == "Rest" else GameZone.e.LOCATION_1_PLAYER_CAMP,
-			GameZone.e.COMBAT_PLAYER_1, true, false, true, true, []],
-		"%s restart stops old returns and END_OF_COMBAT without clearing the newer start or either lock; actual %s" % [
+		[2, GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_PLAYER_CAMP,
+			false, false, false, false, 1, true, 1],
+		"%s refresh completes the current fight before enabling another; actual %s" % [
 			restart_window, actual])
 
 func _check_combat_reset_skips_postcombat(runtime: MatchRuntime, reset_event: String) -> bool:
@@ -3092,7 +3095,7 @@ func test_match_runtime_combat_and_location_replacements_without_scene() -> bool
 	if not assert_test_equal(location.opponent_life.value, 10, "Unblocked location damage must still pass through replacements"):
 		return false
 	runtime.replacements.unregister_replacement_effect(replacement)
-	location.isCombatResolved.value = false
+	runtime.combat.refresh_combat(1, false)
 	await runtime.execute_move_card(unblocked, GameZone.e.COMBAT_PLAYER_2)
 	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	if not assert_test_equal(location.opponent_life.value, 6, "Without prevention, unblocked power must damage the indexed location"):
@@ -5889,6 +5892,223 @@ func _shared_rejected_casts(session: InteractionCoordinator.Session, runtime: Ma
 		CardCastCoordinator.Mode.EFFECT, context, session)
 	return [busy.status, foreign.status, unrelated.status]
 
+func _fight_won_trigger_fixture() -> CardData:
+	return CardLoaderAL.parse_card_data(
+		"Name:Fight won witness\nTypes:Creature\nPower:1\nToughness:5\n" +
+		"T:Mode$ Phase | Phase$ FightWon | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Reward\n" +
+		"SVar:Reward$ AddGold | Amount$ 1")
+
+func test_fight_won_trigger_living_participant_and_other_locations() -> bool:
+	var template: CardData = _fight_won_trigger_fixture()
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"FightWon fixture must parse as one triggered ability"):
+		return false
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var winner: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var camper: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var neighbor: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_2, true)
+	var gold: int = runtime.data.player_gold.value
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var sources: Array = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.ADD_GOLD and record.get("success", false):
+			sources.append(record.get("source"))
+	var passed: bool = assert_test_equal([
+		runtime.data.fight_result(0), runtime.data.player_gold.value - gold, sources,
+		winner.current_zone, camper.current_zone, neighbor.current_zone,
+		runtime.trigger_queue.has_resolvables(),
+	], [
+		1, 1, [winner], GameZone.e.LOCATION_1_PLAYER_CAMP,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_2, false,
+	], "Only the living participant in this winning fight gets one reward")
+	runtime.shutdown()
+	return passed
+
+func test_fight_won_trigger_dying_winner_records_result_before_death() -> bool:
+	var template: CardData = _fight_won_trigger_fixture()
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"FightWon fixture must parse as one triggered ability"):
+		return false
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var winner: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	winner._toughness = 1
+	_runtime_creature(runtime, "Unblocked winning ally", GameZone.e.COMBAT_PLAYER_1, true, 2)
+	var blocker: CardData = _runtime_creature(runtime, "Lethal blocker", GameZone.e.COMBAT_OPPONENT_1, false, 2)
+	blocker._toughness = 10
+	var gold: int = runtime.data.player_gold.value
+	var deaths: Array = []
+	var rewards: Array = []
+	var on_move: Callable = func(card: CardData, _origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == winner and destination == GameZone.e.GRAVEYARD_PLAYER:
+			deaths.append([runtime.data.has_fight_result(0), runtime.data.fight_result(0),
+				runtime.data.player_gold.value - gold])
+	var on_gold: Callable = func(value: int, _old: int) -> void:
+		rewards.append([value - gold, winner.current_zone, deaths.size()])
+	runtime.card_changed_zones.connect(on_move)
+	runtime.data.player_gold.value_changed.connect(on_gold)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.card_changed_zones.disconnect(on_move)
+	runtime.data.player_gold.value_changed.disconnect(on_gold)
+	var sources: Array = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.ADD_GOLD and record.get("success", false):
+			sources.append(record.get("source"))
+	var passed: bool = assert_test_equal([deaths, rewards, sources,
+			winner.current_zone, runtime.trigger_queue.has_resolvables()],
+		[[[true, 1, 0]], [[1, GameZone.e.GRAVEYARD_PLAYER, 1]], [winner],
+			GameZone.e.GRAVEYARD_PLAYER, false],
+		"The winning result exists at SBA death; the dead participant's reward resolves afterward")
+	runtime.shutdown()
+	return passed
+
+func test_fight_won_trigger_loss_and_tie_do_not_reward() -> bool:
+	var template: CardData = _fight_won_trigger_fixture()
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"FightWon fixture must parse as one triggered ability"):
+		return false
+	for loss: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var fighter: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+		var blocker: CardData = _runtime_creature(runtime, "Tie or loss blocker", GameZone.e.COMBAT_OPPONENT_1, false, 0)
+		blocker._toughness = 10
+		if loss:
+			_runtime_creature(runtime, "Unblocked opponent", GameZone.e.COMBAT_OPPONENT_1, false, 2)
+		var gold: int = runtime.data.player_gold.value
+		await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+		var passed: bool = assert_test_equal([
+			runtime.data.has_fight_result(0), runtime.data.fight_result(0),
+			runtime.data.player_gold.value - gold, fighter.current_zone,
+			runtime.trigger_queue.has_resolvables(),
+		], [
+			true, -1 if loss else 0, 0, GameZone.e.LOCATION_1_PLAYER_CAMP, false,
+		], "A participating creature gets no FightWon reward on a loss or tie; loss=%s" % loss)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_fight_won_trigger_repeated_wins_are_per_combat() -> bool:
+	var template: CardData = _fight_won_trigger_fixture()
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"FightWon fixture must parse as one triggered ability"):
+		return false
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var fighter: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var gold: int = runtime.data.player_gold.value
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var outcomes: Array = [[runtime.data.fight_result(0), runtime.data.player_gold.value - gold]]
+	runtime.combat.refresh_combat(0, false)
+	await runtime.execute_move_card(fighter, GameZone.e.COMBAT_PLAYER_1)
+	var blocker: CardData = _runtime_creature(runtime, "Middle fight blocker", GameZone.e.COMBAT_OPPONENT_1, false, 0)
+	blocker._toughness = 10
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	outcomes.append([runtime.data.fight_result(0), runtime.data.player_gold.value - gold])
+	await runtime.execute_move_card(blocker, GameZone.e.EXILE_OPPONENT)
+	runtime.combat.refresh_combat(0, false)
+	await runtime.execute_move_card(fighter, GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	outcomes.append([runtime.data.fight_result(0), runtime.data.player_gold.value - gold])
+	var passed: bool = assert_test_equal([outcomes, runtime.data.fights_won_this_turn(true),
+			runtime.trigger_queue.has_resolvables()],
+		[[[1, 1], [0, 1], [1, 2]], 2, false],
+		"Two wins reward twice without exhausting; the intervening tie cannot reuse an earlier win")
+	runtime.shutdown()
+	return passed
+
+func test_fight_won_trigger_is_discarded_when_postcombat_resets() -> bool:
+	var template: CardData = _fight_won_trigger_fixture()
+	for window: String in ["Draw", "Rest", "Return", "Close"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var location: CombatLocationData = runtime.data.get_combat_location(0)
+		var fighter: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+		var camper: CardData = _runtime_creature(runtime, "Resting reset witness",
+			GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
+		camper.damage = 1
+		_runtime_creature(runtime, "Combat reward", GameZone.e.DECK_PLAYER, true, 1)
+		var gold: int = runtime.data.player_gold.value
+		var resets: Array = []
+		var reset: Callable = func() -> void:
+			resets.append(window)
+			location.reset_life()
+		var on_draw: Callable = func(_card: CardData, _details: Dictionary) -> void:
+			if window == "Draw":
+				reset.call()
+		var on_rest: Callable = func(card: CardData) -> void:
+			if window == "Rest" and card == camper:
+				reset.call()
+		var on_move: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+			if window == "Return" and card == fighter and origin == GameZone.e.COMBAT_PLAYER_1 \
+					and destination == GameZone.e.LOCATION_1_PLAYER_CAMP:
+				reset.call()
+		var on_started: Callable = func() -> void:
+			if window == "Close" and not location.isCombatStarted and resets.is_empty():
+				reset.call()
+		runtime.card_drawn.connect(on_draw)
+		runtime.card_rested.connect(on_rest)
+		runtime.card_changed_zones.connect(on_move)
+		location.combat_started_changed.connect(on_started)
+		await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+		runtime.card_drawn.disconnect(on_draw)
+		runtime.card_rested.disconnect(on_rest)
+		runtime.card_changed_zones.disconnect(on_move)
+		location.combat_started_changed.disconnect(on_started)
+		var passed: bool = assert_test_equal([
+			resets, runtime.data.has_fight_result(0), runtime.data.player_gold.value - gold,
+			runtime.trigger_queue.has_resolvables(),
+		], [[window], false, 0, false],
+			"A %s reset discards the fight result and its prepared win trigger" % window)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_fight_won_trigger_keeps_its_order_with_combat_deaths() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Fight and death witness\nTypes:Creature\nPower:1\nToughness:1\n" +
+		"T:Mode$ Phase | Phase$ FightWon | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Win\n" +
+		"T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ Death\n" +
+		"SVar:Win$ AddGold | Amount$ 1\nSVar:Death$ AddGold | Amount$ 2")
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	_runtime_creature(runtime, "Unblocked winning ally", GameZone.e.COMBAT_PLAYER_1, true, 2)
+	var blocker: CardData = _runtime_creature(runtime, "Lethal blocker", GameZone.e.COMBAT_OPPONENT_1, false, 2)
+	blocker._toughness = 10
+	var last_gold: Array[int] = [runtime.data.player_gold.value]
+	var gains: Array[int] = []
+	var on_gold: Callable = func(value: int, _old: int) -> void:
+		gains.append(value - last_gold[0])
+		last_gold[0] = value
+	runtime.data.player_gold.value_changed.connect(on_gold)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.data.player_gold.value_changed.disconnect(on_gold)
+	var passed: bool = assert_test_equal(gains, [2, 1],
+		"Death and fight-win abilities share a stack, ordered by when they occurred")
+	runtime.shutdown()
+	return passed
+
+func test_fight_won_trigger_opponent_participant() -> bool:
+	var template: CardData = _fight_won_trigger_fixture()
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"FightWon fixture must parse as one triggered ability"):
+		return false
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var lieutenant = runtime.data.lieutenant_datas[0]
+	var fighter: CardData = runtime.createCardData(template, GameZone.e.COMBAT_OPPONENT_1,
+		false, null, lieutenant.role)
+	var player_gold: int = runtime.data.player_gold.value
+	var opponent_gold: int = lieutenant.gold.value
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([
+		runtime.data.fight_result(0), runtime.data.player_gold.value - player_gold,
+		lieutenant.gold.value - opponent_gold, fighter.current_zone,
+		runtime.trigger_queue.has_resolvables(),
+	], [-1, 0, 1, GameZone.e.LOCATION_1_OPPONENT_CAMP, false],
+		"An opponent participant rewards its own controller, not the player")
+	runtime.shutdown()
+	return passed
+
 func test_fight_results_control_combat_draw_and_reset_without_scene() -> bool:
 	for side: int in [1, -1, 0]:
 		var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -6549,6 +6769,149 @@ func test_late_hero_fixture_fight_wins_and_x_without_scene() -> bool:
 	runtime.card_changed_zones.disconnect(on_move)
 	var passed: bool = assert_test_equal([zero_played, entries, runtime.data.player_gold.value],
 			[true, [[0, 0, 0]], 0], "X=0 must enter as 0/0 without spending gold")
+	runtime.shutdown()
+	return passed
+
+func test_card_loader_effect_parameter_dispatch() -> bool:
+	var parameters: Dictionary = CardLoaderAL._parse_effect_parameters_from_parts([
+		"Draw", "NumDmg$ Card.Remembered.Power", "NumCard$ 3", "Pow$ -2",
+		"SourceValidTargets$Creature", "ChoiceMode$Random", "Optional$TrUe",
+		"Mandatory$ False", "RefreshReward$True", "TrackExile$ False",
+		"AlternativeResolve$ Fallback", "IfNotFound$ Retry", "FollowUp$ Follow",
+		"IfPaid$ Paid", "AlternativeCustom$ alpha$beta", "AlternativeEmpty$",
+		"Amount$42", "Unknown$ ignored", "TargetCondition$ Self.Power>=3",
+	])
+	if not assert_test_equal(parameters, {
+			"NumDamage": "Card.Remembered.Power", "NumCard": 3, "PowerBonus": -2,
+			"SourceValidTargets": "Creature", "ChoiceMode": "Random", "Optional": true,
+			"Mandatory": false, "RefreshReward": true, "TrackExile": false,
+			"alternativeResolve": "Retry", "followUp": "Follow", "ifPaid": "Paid",
+			"AlternativeCustom": "alpha$beta", "Amount": "2", "TargetCondition": "Self.Power>=3",
+		}, "Dispatch preserves field values, aliases, boolean parsing, and alternative prefixes"):
+		return false
+	for field: String in ["IfYouDo", "WhenYouDo", "IfYouDont"]:
+		var parsed: Dictionary = CardLoaderAL._parse_effect_parameters_from_parts([field + "$ Next"])
+		var mode: String = "if_success" if field == "IfYouDo" else \
+			("when_success" if field == "WhenYouDo" else "if_failure")
+		if not assert_test_equal(parsed, {"subAbility": "Next", "subAbility_mode": mode},
+				"Conditional follow-up preserves its resolution mode"):
+			return false
+	return true
+
+func test_refresh_late_hero_entry_checks_its_controllers_wins() -> bool:
+	var file: FileAccess = FileAccess.open("res://Cards/Cards/Punglynd/Late Hero.txt", FileAccess.READ)
+	if not assert_test_not_null(file, "The real Late Hero card must be readable"):
+		return false
+	var template: CardData = CardLoaderAL.parse_card_data(file.get_as_text())
+	file.close()
+	if not assert_test_not_null(template, "The real Late Hero card must parse"):
+		return false
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	for index: int in range(3):
+		runtime.data.record_fight_result(index, 0, 1, 0)
+	for index: int in range(2):
+		runtime.data.record_fight_result(index, 1, 0, 1)
+	var hero: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	await runtime.execute_move_card(hero, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	await runtime.resolve_queue()
+	var refreshes: Array = port.records.filter(func(record: Dictionary) -> bool:
+		return record.get("event_type") == EffectType.Type.REFRESH_COMBAT)
+	if not assert_test_equal(refreshes.size(), 0, "Opponent wins must not satisfy the two-win player's threshold"):
+		runtime.shutdown()
+		return false
+	await runtime.execute_move_card(hero, GameZone.e.HAND_PLAYER)
+	runtime.data.record_fight_result(2, 1, 0, 1)
+	await runtime.execute_move_card(hero, GameZone.e.LOCATION_3_PLAYER_CAMP)
+	await runtime.resolve_queue()
+	refreshes = port.records.filter(func(record: Dictionary) -> bool:
+		return record.get("event_type") == EffectType.Type.REFRESH_COMBAT)
+	var outcome: Array = []
+	for record: Dictionary in refreshes:
+		outcome.append([record["success"], record["data"]])
+	var passed: bool = assert_test_equal(outcome,
+		[[true, {"location_index": 2, "refresh_reward": true}]],
+		"The third player win enables the real entry ability at its new location")
+	runtime.shutdown()
+	return passed
+
+func test_refresh_effect_preserves_trigger_location_and_replacements() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var source: CardData = _runtime_creature(runtime, "Refresh source", GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	var replacement := _CountingReplacementEffect.new(source, {"EventType": EffectType.Type.REFRESH_COMBAT}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	for refresh_reward: bool in [false, true]:
+		await EffectFactory.execute_effect(EffectType.Type.REFRESH_COMBAT, {
+			"Location": "Source", "RefreshReward": refresh_reward,
+			"EventContext": {"event_type": TriggeredAbility.GameEventType.CARD_ENTERED_PLAY,
+				"SourceLocationIndex": 0},
+		}, source, runtime)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	var outcomes: Array = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.REFRESH_COMBAT:
+			outcomes.append([record["success"], record["data"]])
+	var passed: bool = assert_test_equal([replacement.fire_count, outcomes,
+			runtime.data.get_combat_location(0).combat_reward_charges,
+			runtime.data.get_combat_location(2).combat_reward_charges], [2, [
+		[true, {"location_index": 0, "refresh_reward": false}],
+		[true, {"location_index": 0, "refresh_reward": true}],
+	], 2, 1], "Refresh uses the trigger location, preserves an unused charge, and follows replacements")
+	runtime.shutdown()
+	return passed
+
+func test_refresh_repeated_fights_track_damage_and_reward_charges() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	for index: int in range(3):
+		_runtime_creature(runtime, "Reward %d" % index, GameZone.e.DECK_PLAYER, true, 1)
+	_runtime_creature(runtime, "First winner", GameZone.e.COMBAT_PLAYER_1, true, 3)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.combat.refresh_combat(0, false)
+	var enemy: CardData = _runtime_creature(runtime, "Later winner", GameZone.e.COMBAT_OPPONENT_1, false, 1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([runtime.data.fight_result(0), runtime.data.fights_won_this_turn(true),
+			runtime.data.fights_won_this_turn(false), location.opponent_combat_damage_received,
+			location.player_combat_damage_received, location.combat_reward_charges,
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()],
+			[-1, 1, 1, 3, 1, 0, 1],
+			"The second fight uses its own damage despite the first fight's larger cumulative player damage"):
+		runtime.shutdown()
+		return false
+	await runtime.execute_move_card(enemy, GameZone.e.EXILE_OPPONENT)
+	runtime.combat.refresh_combat(0, false)
+	_runtime_creature(runtime, "Unrewarded winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([runtime.data.fights_won_this_turn(true), location.combat_reward_charges,
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [2, 0, 1],
+			"Refreshing without a reward permits another win but no extra draw"):
+		runtime.shutdown()
+		return false
+	runtime.combat.refresh_combat(0, false)
+	_runtime_creature(runtime, "Active winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	runtime.combat.refresh_combat(0, true)
+	runtime.combat.refresh_combat(0, true)
+	if not assert_test_equal([location.isCombatStarted, location.combat_available, location.combat_reward_charges],
+			[true, true, 2], "Refreshing an active fight stacks charges without interrupting it"):
+		runtime.shutdown()
+		return false
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	_runtime_creature(runtime, "Refreshed winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var copy: GameData = runtime.data.duplicate_state()
+	var serialized: Dictionary = runtime.data.serialize()
+	var passed: bool = assert_test_equal([
+			runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false),
+			location.combat_reward_charges, runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
+			copy.fights_won_this_turn(true), serialized["fight_result_history"][0].size()],
+			[4, 1, 0, 3, 4, 5], "Each fight counts and stacked charges award exactly two further draws")
+	runtime.data.start_new_turn()
+	runtime.data.reset_combat_resolution_flags()
+	passed = assert_test_equal([runtime.data.fights_won_this_turn(true), location.combat_reward_charges,
+			location.combat_available, copy.fights_won_this_turn(true)],
+			[0, 1, true, 4], "A new turn resets live results and charges without mutating the snapshot") and passed
 	runtime.shutdown()
 	return passed
 

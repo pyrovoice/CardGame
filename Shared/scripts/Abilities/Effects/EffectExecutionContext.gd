@@ -131,6 +131,15 @@ func target_condition_matches(condition: String, target: CardData) -> bool:
 func fights_won(player_side: bool) -> int:
 	return _game.data.fights_won_this_turn(player_side)
 
+func source_location(parameters: Dictionary) -> int:
+	var event_context: Dictionary = parameters.get("EventContext", {})
+	if event_context.has("event_type"):
+		return int(event_context.get("SourceLocationIndex", -1))
+	if parameters.has("SourceLocationIndex"):
+		return int(parameters["SourceLocationIndex"])
+	var view: SourceCardView = source_view()
+	return view.location_index if view else -1
+
 func valid_location(index: int) -> bool:
 	return index >= 0 and index < _game.data.combatLocationDatas.size()
 
