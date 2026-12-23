@@ -29,6 +29,16 @@ static func get_node_definition(tree_id: String, node_id: String) -> Dictionary:
 				return node
 	return {}
 
+static func spent_resource(player: PlayerData) -> int:
+	var spent: int = 0
+	# Only currently registered definitions have a cost, including trees whose
+	# archetypes are unavailable. Unknown saved IDs are left untouched.
+	for tree: Dictionary in TREES:
+		for node: Dictionary in tree["nodes"]:
+			if player.is_node_unlocked(tree["id"], node["id"]):
+				spent += int(node["cost"])
+	return spent
+
 static func can_unlock_node(player: PlayerData, tree_id: String, node_id: String) -> bool:
 	var node: Dictionary = get_node_definition(tree_id, node_id)
 	if node.is_empty() or (tree_id != "common" and not player.is_archetype_unlocked(tree_id)):
@@ -45,15 +55,29 @@ static func unlock_node(player: PlayerData, storage: PlayerDataStorage, tree_id:
 	if storage == null or storage.player_data != player:
 		return "Progress storage is unavailable; nothing was spent."
 	var previous_nodes: Dictionary = player.unlocked_nodes.duplicate(true)
-	var previous_spent: int = player.metadata_resource_spent
 	var nodes: Array = player.unlocked_nodes.get(tree_id, []).duplicate()
 	nodes.append(node_id)
 	player.unlocked_nodes[tree_id] = nodes
-	player.metadata_resource_spent += int(get_node_definition(tree_id, node_id)["cost"])
 	if not storage.save_current_data():
 		player.unlocked_nodes = previous_nodes
-		player.metadata_resource_spent = previous_spent
 		return "Could not save progress; nothing was spent."
+	storage.notify_saved_change()
+	return ""
+
+# Reset only this registered tree, including saved IDs no longer defined in it.
+static func reset_tree(player: PlayerData, storage: PlayerDataStorage, tree_id: String) -> String:
+	if get_tree(tree_id).is_empty():
+		return "Cannot reset an unknown tree."
+	var nodes: Array = player.unlocked_nodes.get(tree_id, [])
+	if nodes.is_empty():
+		return "This tree has no unlocked nodes to reset."
+	if storage == null or storage.player_data != player:
+		return "Progress storage is unavailable; nothing was reset."
+	var previous_nodes: Dictionary = player.unlocked_nodes.duplicate(true)
+	player.unlocked_nodes.erase(tree_id)
+	if not storage.save_current_data():
+		player.unlocked_nodes = previous_nodes
+		return "Could not save progress; nothing was reset."
 	storage.notify_saved_change()
 	return ""
 
