@@ -1748,7 +1748,6 @@ func test_ritualist_minimum_x_prompt_and_selection() -> bool:
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
 
-<<<<<<< HEAD
 func test_location_background_tracks_real_runtime_transitions_and_reset() -> bool:
 	var runtime: MatchRuntime = game.runtime
 	var zones: Array[CombatZone] = game.game_view.combat_zones
@@ -2371,7 +2370,6 @@ func _create_view_graveyard_card(runtime: MatchRuntime, source: CardData,
 
 func _tracked_exile_display(runtime: MatchRuntime, source: CardData) -> String:
 	return runtime.data.resolve_display_value(source, {"Query": "TrackedExileCount"})
-=======
 class RejectingViewMetaStorage extends PlayerDataStorage:
 	func save_current_data() -> bool:
 		return false
@@ -2461,7 +2459,6 @@ func test_meta_tree_screen_selected_reset_and_failure() -> bool:
 				if not assert_test_equal(cleanup_error, OK, "Only the isolated view fixture may be removed"):
 					cleanup_passed = false
 	return passed and cleanup_passed
->>>>>>> feat/adventure
 
 func test_meta_tree_screen_hides_locked_nodes_and_selects_trees() -> bool:
 	var path: String = "user://meta_tree_view_test_%d_%d.json" % [
