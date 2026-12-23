@@ -45,8 +45,115 @@ var _capture_defer_counts: Dictionary = {}
 ## Holds capture advancement until the first post-combat stack has drained.
 var post_combat_stack_pending: bool = false
 
+class PendingPresentation extends RefCounted:
+	var members: Array[ResolvableQueue.QueuedResolvable] = []
+	var announced: bool = false
+	var presenting: bool = false
+	var scope: InteractionCoordinator.CancellationScope
+
+var _pending_presentations: Dictionary = {}
+
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
+	trigger_queue.resolvable_added.connect(_on_resolvable_added)
+	trigger_queue.resolvable_discarded.connect(_on_resolvable_discarded)
+	trigger_queue.cleared.connect(_on_queue_cleared)
+	game.interactions.changed.connect(_on_interaction_changed)
+
+func shutdown() -> void:
+	trigger_queue.clear()
+	if _game.interactions.changed.is_connected(_on_interaction_changed):
+		_game.interactions.changed.disconnect(_on_interaction_changed)
+	trigger_queue.resolvable_added.disconnect(_on_resolvable_added)
+	trigger_queue.resolvable_discarded.disconnect(_on_resolvable_discarded)
+	trigger_queue.cleared.disconnect(_on_queue_cleared)
+
+## This descriptor is shared by enqueue and resolution. Dynamic resolution
+## validity is checked separately, without changing the queued game effect.
+func _trigger_descriptor(queued: ResolvableQueue.QueuedResolvable) -> Dictionary:
+	var text: Variant = null
+	var origin: Variant = null
+	if queued.ability is LingeringEffect:
+		var lingering: LingeringEffect = queued.ability
+		if not lingering.is_player_facing():
+			return {}
+		if not lingering.description.is_empty():
+			text = lingering.description
+		origin = queued.event_context.get("PresentationOrigin")
+	elif queued.ability is TriggeredAbility:
+		var ability: TriggeredAbility = queued.ability
+		if not ability.is_player_facing():
+			return {}
+		if not ability.description.is_empty():
+			text = ability.description
+	elif queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
+		if not queued.source_card_data or not TriggeredAbility.effect_is_player_facing(
+				queued.ability["effect_type"], queued.event_context):
+			return {}
+	else:
+		return {}
+	return {"text": text, "origin": origin}
+
+func _on_resolvable_added(queued: ResolvableQueue.QueuedResolvable) -> void:
+	var descriptor: Dictionary = _trigger_descriptor(queued)
+	if descriptor.is_empty():
+		return
+	var ticket: TriggeredAbility.PresentationTicket = queued.event_context.get("TriggerPresentationTicket")
+	var identity: RefCounted = ticket if ticket else RefCounted.new()
+	queued.presentation_identity = identity
+	var pending: PendingPresentation = _pending_presentations.get(identity)
+	if not pending:
+		pending = PendingPresentation.new()
+		pending.scope = _game.interactions.cancellation_scope()
+		_pending_presentations[identity] = pending
+	pending.members.append(queued)
+	if not pending.announced and not (ticket and ticket.acknowledged) \
+			and not pending.scope.is_cancelled():
+		pending.announced = true
+		_game.presentation.queue_trigger_presentation(identity, queued.source_card_data,
+			descriptor["text"], descriptor["origin"])
+	elif pending.announced and not pending.presenting:
+		_game.presentation.reorder_queued_trigger(identity)
+
+func _on_resolvable_discarded(queued: ResolvableQueue.QueuedResolvable) -> void:
+	_forget_presentation_member(queued)
+	var pending: PendingPresentation = _pending_presentations.get(queued.presentation_identity) \
+		if queued.presentation_identity else null
+	if pending and pending.announced:
+		_sync_pending_presentation_order()
+
+func _sync_pending_presentation_order() -> void:
+	# A discarded grouped member may have been newer than another trigger,
+	# while the group's remaining member is older than it.
+	for queued: ResolvableQueue.QueuedResolvable in trigger_queue.get_all_resolvables():
+		var identity: RefCounted = queued.presentation_identity
+		var pending: PendingPresentation = _pending_presentations.get(identity) if identity else null
+		if pending and pending.announced and not pending.presenting:
+			_game.presentation.reorder_queued_trigger(identity)
+
+func _forget_presentation_member(queued: ResolvableQueue.QueuedResolvable) -> void:
+	var identity: RefCounted = queued.presentation_identity
+	if not identity:
+		return
+	var pending: PendingPresentation = _pending_presentations.get(identity)
+	if not pending:
+		return # Queue clear can run while a popped effect is resolving.
+	pending.members.erase(queued)
+	if pending.members.is_empty():
+		if pending.announced:
+			_game.presentation.discard_trigger_presentation(identity)
+		_pending_presentations.erase(identity)
+
+func _on_queue_cleared() -> void:
+	_pending_presentations.clear()
+	_game.presentation.clear_trigger_presentations()
+
+func _on_interaction_changed() -> void:
+	for identity: RefCounted in _pending_presentations.keys():
+		var pending: PendingPresentation = _pending_presentations.get(identity)
+		if pending and pending.announced and pending.scope.is_cancelled():
+			pending.announced = false
+			_game.presentation.discard_trigger_presentation(identity)
 
 func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) -> OperationResult:
 	var context: ResolutionContext = ResolutionContext.from_parameters(parameters)
@@ -113,12 +220,14 @@ func _settle_state_checks() -> void:
 func resolve_queue() -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
 	if cancellation.is_cancelled():
+		_on_interaction_changed()
 		_game.outcomes.cancel_pending_captures()
 		return
 	if _resolving_immediate:
 		return
 	await resolve_immediate(cancellation)
 	if cancellation.is_cancelled():
+		_on_interaction_changed()
 		_game.outcomes.cancel_pending_captures()
 		return
 	trigger_queue.publish_batches()
@@ -129,6 +238,7 @@ func resolve_queue() -> void:
 	is_resolving_triggers = true
 	await _drain_queue(cancellation)
 	if cancellation.is_cancelled():
+		_on_interaction_changed()
 		_game.outcomes.cancel_pending_captures()
 	is_resolving_triggers = false
 	if not cancellation.is_cancelled():
@@ -194,7 +304,8 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 			if not await _present_queued_trigger(queued, cancellation) or cancellation.is_cancelled():
 				if queued.ability is LingeringEffect and queued.ability.cancel_on_presentation_failure:
 					cancellation.cancelled = true
-				_game.presentation.finish_trigger_presentation(queued.source_card_data, false)
+				_on_interaction_changed()
+				_finish_queued_presentation(queued, false)
 				return
 			var previous_ending: Dictionary = _game.combat.ending_context()
 			var effect_resolved: bool = true
@@ -212,7 +323,7 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 				print("  ⚡ Resolving: ", queued.source_card_data.cardName, " - ", queued.ability.get_description())
 				await _execute_queued_ability(queued)
 			_game.combat.restore_ending_context(previous_ending)
-			_game.presentation.finish_trigger_presentation(queued.source_card_data,
+			_finish_queued_presentation(queued,
 				effect_resolved and not cancellation.is_cancelled() and not _game.is_gameplay_cancelled())
 			continue
 		if not countdown_sacrifices.is_empty():
@@ -229,42 +340,63 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 
 func _present_queued_trigger(queued: ResolvableQueue.QueuedResolvable,
 		cancellation: InteractionCoordinator.CancellationScope) -> bool:
-	var text: Variant = null
-	var ticket: TriggeredAbility.PresentationTicket
-	var origin: Variant = null
-	if queued.ability is LingeringEffect:
-		var lingering: LingeringEffect = queued.ability
-		if not lingering.can_resolve(_game) or not lingering.is_player_facing():
-			return true
-		ticket = queued.event_context.get("TriggerPresentationTicket")
-		if ticket and ticket.acknowledged:
-			return true
-		if not lingering.description.is_empty():
-			text = lingering.description
-		origin = queued.event_context.get("PresentationOrigin")
-	elif queued.ability is TriggeredAbility:
-		var ability: TriggeredAbility = queued.ability
-		if not ability.is_player_facing():
-			return true
-		ticket = queued.event_context.get("TriggerPresentationTicket")
-		if ticket and ticket.acknowledged:
-			return true
-		if not ability.description.is_empty():
-			text = ability.description
-	elif queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
-		# WhenYouDo$ queues a new triggered instruction, unlike immediate
-		# SubAbility$/IfYouDo$ continuations. Its own description is not defined.
-		var context: ResolutionContext = queued.event_context.get("ResolutionContext")
-		if (context and context.is_cancelled()) or not queued.source_card_data \
-				or not TriggeredAbility.effect_is_player_facing(
-					queued.ability["effect_type"], queued.event_context):
-			return true
-	else:
+	var identity: RefCounted = queued.presentation_identity
+	if not identity:
 		return true
-	var presented: bool = await present_trigger_card(queued.source_card_data, cancellation, text, origin)
+	var pending: PendingPresentation = _pending_presentations.get(identity)
+	if not pending:
+		push_error("ResolutionCoordinator: missing queued trigger presentation record")
+		return false
+	if not pending.announced:
+		return true
+	var ticket: TriggeredAbility.PresentationTicket = queued.event_context.get("TriggerPresentationTicket")
+	if ticket and ticket.acknowledged:
+		_game.presentation.discard_trigger_presentation(identity)
+		pending.announced = false
+		return true
+	if queued.ability is LingeringEffect and not queued.ability.can_resolve(_game):
+		return true
+	var context: ResolutionContext = queued.event_context.get("ResolutionContext")
+	if queued.ability is Dictionary and context and context.is_cancelled():
+		return true
+	var descriptor: Dictionary = _trigger_descriptor(queued)
+	if descriptor.is_empty():
+		return true
+	var presented: bool = true
+	if cancellation.is_cancelled():
+		presented = false
+	elif _game.presentation.should_present_triggers():
+		pending.presenting = true
+		var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.TRIGGER,
+			_present_queued.bind(identity, queued.source_card_data, descriptor["text"],
+				cancellation, descriptor["origin"]), queued.source_card_data, _game.interactions.current())
+		presented = result == true and not cancellation.is_cancelled()
+	else:
+		pending.announced = false
+		_game.presentation.discard_trigger_presentation(identity)
 	if presented and ticket:
 		ticket.acknowledged = true
 	return presented
+
+func _present_queued(session: InteractionCoordinator.Session, identity: RefCounted,
+		source: CardData, text: Variant, cancellation: InteractionCoordinator.CancellationScope,
+		origin: Variant) -> bool:
+	session.cancellation_target = cancellation
+	return await _game.presentation.present_queued_trigger(session, identity, source, text, origin)
+
+func _finish_queued_presentation(queued: ResolvableQueue.QueuedResolvable, resolved: bool) -> void:
+	var identity: RefCounted = queued.presentation_identity
+	var pending: PendingPresentation = _pending_presentations.get(identity) if identity else null
+	var was_presenting: bool = pending != null and pending.presenting
+	if pending and pending.presenting:
+		pending.presenting = false
+		if pending.announced:
+			pending.announced = false
+			_game.presentation.finish_queued_trigger(identity, queued.source_card_data, resolved)
+	_forget_presentation_member(queued)
+	pending = _pending_presentations.get(identity) if identity else null
+	if not was_presenting and pending and pending.announced:
+		_sync_pending_presentation_order()
 
 func present_trigger_card(source: CardData, cancellation: InteractionCoordinator.CancellationScope,
 		text: Variant = null, origin: Variant = null) -> bool:

@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 PROJECT = Path(__file__).resolve().parent.parent
 PREFIX = "CARDGAME_TEST_RESULT:"
@@ -164,6 +165,7 @@ def run_test_batch(godot, suite, names, timeout):
 
 
 def main(argv=None):
+    started = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"),
                         help="Godot executable (default: GODOT_BIN or godot on PATH)")
@@ -175,14 +177,18 @@ def main(argv=None):
                            help="Run matching test names (shell glob; repeat to select multiple groups)")
     parser.add_argument("--timeout", type=float, default=30,
                         help="Maximum seconds per Godot process (default: 30)")
-    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
-                        help="Maximum concurrent Godot processes (default: up to 4; 1 for serial)")
+    parser.add_argument("--jobs", type=int,
+                        help="Maximum concurrent Godot processes (default: up to 8; "
+                             "up to 4 for graphical; 1 for serial)")
     parser.add_argument("--batch-size", type=int,
-                        help="Tests per Godot process (default: 32 for controller, 8 for view; "
+                        help="Tests per Godot process (default: 64 for controller, 16 for view, "
+                             "8 for graphical; "
                              "1 for process-per-test isolation)")
     parser.add_argument("--log-dir", type=Path, help="Save Godot output per test and discovery")
     parser.add_argument("--verbose", action="store_true", help="Print complete Godot output")
     args = parser.parse_args(argv)
+    if args.jobs is None:
+        args.jobs = min(4 if args.suite == "graphical" else 8, os.cpu_count() or 1)
     if args.timeout <= 0 or not args.timeout < float("inf"):
         parser.error("--timeout must be a positive finite number")
     if args.jobs < 1:
@@ -252,7 +258,8 @@ def main(argv=None):
             if not tests:
                 continue
         print(f"\nRunning {len(tests)} {suite} test(s) with up to {args.jobs} workers", flush=True)
-        batch_size = args.batch_size if args.batch_size is not None else (32 if suite == "controller" else 8)
+        default_batch_size = {"controller": 64, "view": 16, "graphical": 8}[suite]
+        batch_size = args.batch_size if args.batch_size is not None else default_batch_size
         batches = [tests[index:index + batch_size]
                    for index in range(0, len(tests), batch_size)]
         with ThreadPoolExecutor(max_workers=args.jobs) as executor:
@@ -300,6 +307,7 @@ def main(argv=None):
           f"{infrastructure_failures} process/discovery errors, "
           f"{tests_with_engine_errors} tests with Godot errors, "
           f"{sum(error_counts.values())} Godot error messages")
+    print(f"Elapsed: {time.monotonic() - started:.2f}s")
     return 1 if failed or infrastructure_failures or error_counts else 0
 
 

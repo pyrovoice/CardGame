@@ -13,6 +13,7 @@ var _movement_batch_stagger: int = 0
 var _flushing_movement_batch: bool = false
 var _effect_scroll_stack: Array[bool] = []
 var _effect_scrolled_before_flush: bool = false
+var _unshown_triggers: Dictionary = {}
 var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
@@ -252,6 +253,44 @@ func capture_combat_lingering_origin(source: CardData, location_index: int) -> V
 			or location_index >= _game.game_view.combat_zones.size():
 		return null
 	return _game.game_view.get_lingering_presentation_origin(source, location_index)
+
+func queue_trigger_presentation(identity: RefCounted, source: CardData,
+		text: Variant = null, origin: Variant = null) -> void:
+	if not should_present_triggers():
+		_unshown_triggers[identity] = true
+		return
+	_game.prompts.queue_trigger_presentation(identity, source, text, origin)
+
+func reorder_queued_trigger(identity: RefCounted) -> void:
+	if not _unshown_triggers.has(identity):
+		_game.prompts.reorder_queued_trigger(identity)
+
+func discard_trigger_presentation(identity: RefCounted) -> void:
+	if _unshown_triggers.erase(identity):
+		return
+	_game.prompts.discard_trigger_presentation(identity)
+
+func clear_trigger_presentations() -> void:
+	_unshown_triggers.clear()
+	_game.prompts.clear_trigger_presentations()
+
+func present_queued_trigger(session: InteractionCoordinator.Session, identity: RefCounted,
+		_source: CardData, _text: Variant = null, _origin: Variant = null) -> bool:
+	await _flush_movements()
+	if not session.is_open:
+		return false
+	if _unshown_triggers.has(identity):
+		return true
+	if not should_present_triggers():
+		_game.prompts.discard_trigger_presentation(identity)
+		_unshown_triggers[identity] = true
+		return true
+	return await _game.prompts.present_queued_trigger(session, identity)
+
+func finish_queued_trigger(identity: RefCounted, _source: CardData, effect_resolved: bool) -> void:
+	if _unshown_triggers.erase(identity):
+		return
+	_game.prompts.finish_queued_trigger(identity, effect_resolved)
 
 func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null,
 		origin: Variant = null) -> bool:

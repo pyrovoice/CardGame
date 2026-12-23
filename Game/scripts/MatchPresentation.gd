@@ -57,6 +57,28 @@ func should_present_triggers() -> bool:
 func capture_combat_lingering_origin(_source: CardData, _location_index: int) -> Variant:
 	return null
 
+## Queue notifications are synchronous and must never wait for presentation.
+## The identity is one occurrence, or a shared printed-trigger ticket.
+func queue_trigger_presentation(_identity: RefCounted, _source: CardData,
+		_text: Variant = null, _origin: Variant = null) -> void:
+	pass
+
+func reorder_queued_trigger(_identity: RefCounted) -> void:
+	pass
+
+func discard_trigger_presentation(_identity: RefCounted) -> void:
+	pass
+
+func clear_trigger_presentations() -> void:
+	pass
+
+func present_queued_trigger(session: InteractionCoordinator.Session, _identity: RefCounted,
+		source: CardData, text: Variant = null, origin: Variant = null) -> bool:
+	return await present_trigger(session, source, text, origin)
+
+func finish_queued_trigger(_identity: RefCounted, source: CardData, effect_resolved: bool) -> void:
+	finish_trigger_presentation(source, effect_resolved)
+
 ## null text means the complete source display, including its keyword text.
 func present_trigger(_session: InteractionCoordinator.Session, _source: CardData, _text: Variant = null,
 		_origin: Variant = null) -> bool:

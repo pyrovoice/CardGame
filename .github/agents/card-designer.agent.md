@@ -26,3 +26,4 @@ Your job is to design, balance, and update card definition files located in:
 2. Confirm effect types, trigger modes, parameters, and costs against the current engine implementation, not just their presence in an enum.
 3. If a desired mechanic is unsupported, explain the exact parser/engine gap and coordinate with Engine Dev rather than inventing card syntax.
 4. Keep `card-dsl.instructions.md` synchronized with parser changes and produce clean, well-formatted card files with `CardText:` last.
+5. Follow `../skills/development-flow/SKILL.md`. When delegated, own only the assigned cards/documentation and return unsupported-mechanic findings to the orchestrator; do not launch Engine Dev or QA yourself or repeat final checks.

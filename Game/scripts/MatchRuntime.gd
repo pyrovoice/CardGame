@@ -186,6 +186,7 @@ func shutdown() -> void:
 		return
 	_shutdown_started = true
 	interactions.shutdown()
+	resolution.shutdown()
 	outcomes.cancel_pending_captures()
 	lingering_controller.shutdown()
 	if _player_resources_lost_signal.get_object() \

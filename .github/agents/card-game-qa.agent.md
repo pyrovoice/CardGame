@@ -28,4 +28,7 @@ Your job is to create, run, and maintain test scenarios in:
 1. Inspect the production resolution path and define test-owned card fixtures for the behavior under test.
 2. Trace the harness setup/cleanup behavior and neighboring tests in the target manager.
 3. Add focused `test_*` methods using the existing helpers; avoid unnecessary full-file copies when workspace paths and nearby code are sufficient.
-4. Run relevant tests and report assertion failures, timeouts, and Godot diagnostics.
+4. Follow `../skills/development-flow/SKILL.md`. When delegated, stay within the assigned test files and do not launch other agents.
+5. During test development, run an affected suite only when needed to resolve a concrete uncertainty. Do not launch a full combined run automatically at every handoff.
+6. When assigned final validation, wait for the orchestrator's integrated code checkpoint and run the canonical combined command once, in parallel with the read-only reviewer. Do not modify test files during that run.
+7. Report the exact command, checkout/content identity, output location, assertion failures, timeouts and Godot diagnostics. A passing assertion with unexpected engine errors is not a clean pass. The orchestrator should reuse matching results rather than rerunning them.
