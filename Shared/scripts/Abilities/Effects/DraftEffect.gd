@@ -9,15 +9,15 @@ class_name DraftEffect
 ##                          Also executed by the sequencer when the player skips (Mandatory$ false)
 ##   SubAbility$          — SVar to run after a successful draft (the drafted card is remembered)
 
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
+func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> bool:
 	# Base class handles pre-selected targets, conditions, and ValidTargets checks
-	if not super.can_execute(parameters, source_card_data, game_context):
+	if not super.can_execute(parameters, context):
 		return false
 	
 	# Draft-specific check: pool must not be empty
 	return not _get_draft_pool(parameters).is_empty()
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# mandatory, archetype, and alternative_resolve are already parsed by _parse_parameters()
 	var pool = _get_draft_pool(parameters)
 
@@ -25,7 +25,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	pool.shuffle()
 	var choices: Array[CardData] = []
 	choices.assign(pool.slice(0, min(3, pool.size())))
-	var choice: Variant = await game_context.choose_card(choices, not mandatory, source_card_data)
+	var choice: Variant = await context.choose_card(choices, not mandatory)
 	if choice == null:
 		return []
 	var chosen_index: int = choice
@@ -37,10 +37,11 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["CardPool"] = [choices[chosen_index]]
 	event_params["NumCard"] = 1
-	event_params["DestinationZone"] = GameZone.e.HAND_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.HAND_COMMANDER
+	var recipient: GameEventScript.Owner = GameEventScript.recipient_owner(parameters, event_owner)
+	event_params["DestinationZone"] = GameZone.e.HAND_PLAYER if recipient != GameEventScript.Owner.OPPONENT else GameZone.e.HAND_COMMANDER
 	event_params["OwnerHand"] = true
 	event_params["OwnerDestinationZone"] = event_params["DestinationZone"]
-	return [GameEventScript.new(EffectType.Type.DRAFT, event_params, source_card_data)]
+	return [context.event(EffectType.Type.DRAFT, event_params)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Archetype")

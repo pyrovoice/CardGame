@@ -349,13 +349,13 @@ func test_card_fixture_catalog_script_templates() -> bool:
 			graveyard.zone_query_modifiers.size(), graveyard.display_values.size()],
 			[true, 2, 1, 1], "Graveyard fixture must retain tracked-exile metadata"):
 		return false
-	if not assert_test_equal([hand.location_choice, hand.general_timing, hand.lingering_trigger,
-			hand.spell_effects.size()], ["Strongest", "AfterLieutenants", "OpponentWinsCombat", 1],
+	if not assert_test_equal([hand.location_choice, hand.general_timing, hand.hasType(CardData.CardType.SPELL),
+			hand.spell_effects.size()], ["Strongest", "AfterLieutenants", true, 1],
 			"Hand fixture must retain its General response"):
 		return false
-	if not assert_test_equal([wrath.castingConditions.size(), wrath.lingering_trigger,
-			wrath.spell_effects.size(), wrath.lingering_remove_on_capture],
-			[2, "EndOfTurn", 1, true],
+	if not assert_test_equal([wrath.castingConditions.size(), wrath.hasType(CardData.CardType.SPELL),
+			wrath.spell_effects.size(), wrath.spell_effects[0].get("effect_type")],
+			[2, true, 1, EffectType.Type.CREATE_DELAYED_EFFECT],
 			"Wrath fixture must retain its conditions, effect, and capture-removal opt-in"):
 		return false
 	if not assert_test_equal([for_those.spell_effects.size(),

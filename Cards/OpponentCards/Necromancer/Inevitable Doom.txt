@@ -1,6 +1,8 @@
 Name:Inevitable Doom
+ManaCost:2
 Types:Artifact
 Countdown:1
+CC:$ LocationCount<=0:Name<Inevitable Doom>
 T:Mode$ CountdownZero | ValidCard$ Card.Self | Execute$ InevitableDoomDestroy
 SVar:InevitableDoomDestroy$ Destroy | Affected$ Card.PlayerCreaturesAtSourceLocation
 A:AB$ RaiseCountdown | Cost$ SacHere<1:Creature+NonToken> | Cost$ SacHere<1:Creature+NonToken+Power>3> | Activator$ Any | Amount$ 1 | AlternativeAmount$ 2

@@ -9,9 +9,12 @@ func applies_to_specific(effect_context: Dictionary, game_context: MatchRuntime)
 	var location_index: int = effect_context.get("location_index", -1)
 	if not attacking_card or location_index < 0:
 		return false
+	var source_view: SourceCardView = source_view_for(game_context)
+	if not source_view:
+		return false
 
 	# Only blocks the opposing side, and only at its own location
-	if attacking_card.playerControlled == source_card_data.playerControlled:
+	if attacking_card.playerControlled == source_view.player_controlled:
 		return false
 	var defender_zone: GameZone.e = game_context.game_data.get_card_zone(source_card_data)
 	return GameZone.is_combat_zone(defender_zone) and GameZone.location_index_of(defender_zone) == location_index

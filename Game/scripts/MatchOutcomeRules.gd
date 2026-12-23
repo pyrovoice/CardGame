@@ -19,7 +19,7 @@ class CaptureResolution:
 	var cleanup_complete: bool = false
 
 var _captures: Array[CaptureResolution] = []
-var capture_window_active: bool = false
+var capture_step_active: bool = false
 var _post_combat_check_pending: bool = false
 var _runtime_ref: WeakRef
 var _runtime: MatchRuntime:
@@ -39,7 +39,7 @@ func result() -> Result:
 		return Result.VICTORY
 	return Result.ONGOING
 
-func apply_location_damage(index: int, damage: int, by_player: bool) -> void:
+func apply_location_damage(index: int, damage: int, by_player: bool, combat_damage: bool = false) -> void:
 	if damage <= 0:
 		return
 	var location: CombatLocationData = _data.get_combat_location(index)
@@ -48,43 +48,44 @@ func apply_location_damage(index: int, damage: int, by_player: bool) -> void:
 	if _runtime.is_gameplay_cancelled():
 		return
 	var life: SignalInt = location.opponent_life if by_player else location.player_life
+	location.record_damage(damage, by_player, combat_damage)
 	life.value -= damage
 	_runtime.request_state_based_actions()
 
 func check_captures() -> void:
-	await resolve_capture_window()
+	await resolve_capture_step()
 
 ## Nested combat can finish inside an effect or trigger. The outer queue must
-## settle first; an active capture window already takes another snapshot.
+## settle first; an active capture step already takes another snapshot.
 func request_post_combat_captures() -> void:
-	if _runtime.is_gameplay_cancelled() or capture_window_active:
+	if _runtime.is_gameplay_cancelled() or capture_step_active:
 		return
 	_post_combat_check_pending = true
 	await flush_post_combat_captures()
 
 func flush_post_combat_captures() -> void:
 	if not _post_combat_check_pending or _runtime.is_gameplay_cancelled() \
-			or capture_window_active or _runtime.combat.is_resolving_combat() \
+			or capture_step_active or _runtime.combat.is_resolving_combat() \
 			or _runtime.resolution.is_resolving_triggers or _runtime.resolution.is_checking_state \
 			or _runtime.resolution.effect_depth > 0 or _runtime.event_batch_depth > 0 \
 			or _runtime.state_based_defer_depth > 0:
 		return
 	_post_combat_check_pending = false
-	await resolve_capture_window()
+	await resolve_capture_step()
 
 ## Ordinary state checks never capture locations.
-func resolve_capture_window() -> bool:
+func resolve_capture_step() -> bool:
 	if _runtime.is_gameplay_cancelled():
 		return false
-	# The current window will take another snapshot after its triggers settle.
-	if capture_window_active:
+	# The current step will take another snapshot after its triggers settle.
+	if capture_step_active:
 		return false
 	if _runtime.resolution.is_resolving_triggers or _runtime.resolution.is_checking_state \
 			or _runtime.resolution.effect_depth > 0 \
 			or _runtime.event_batch_depth > 0 or _runtime.state_based_defer_depth > 0:
-		push_error("Cannot begin a capture window while resolution is busy")
+		push_error("Cannot begin a capture step while resolution is busy")
 		return false
-	capture_window_active = true
+	capture_step_active = true
 	var completed: bool = true
 	var waves: int = 0
 	while not _runtime.is_gameplay_cancelled():
@@ -92,18 +93,18 @@ func resolve_capture_window() -> bool:
 		if not has_pending_captures():
 			break
 		if waves >= MAX_CAPTURE_WAVES:
-			push_error("Capture window exceeded %d waves; stopping the match" % MAX_CAPTURE_WAVES)
+			push_error("Capture step exceeded %d waves; stopping the match" % MAX_CAPTURE_WAVES)
 			_runtime.shutdown()
 			completed = false
 			break
 		waves += 1
 		await _runtime.resolve_queue()
 		if has_pending_captures() and not _runtime.is_gameplay_cancelled():
-			push_error("Capture window could not advance its pending wave; stopping the match")
+			push_error("Capture step could not advance its pending wave; stopping the match")
 			_runtime.shutdown()
 			completed = false
 			break
-	capture_window_active = false
+	capture_step_active = false
 	if _runtime.is_gameplay_cancelled():
 		return false
 	if completed:
@@ -177,9 +178,7 @@ func advance_capture() -> void:
 		_runtime.request_state_based_actions()
 		return
 	if not pending.cleanup_complete:
-		for lingering: CardData in pending.location.lingering_effects.duplicate():
-			if lingering.lingering_remove_on_capture:
-				pending.location.remove_lingering(lingering)
+		_runtime.lingering_controller.cleanup_capture(pending.index)
 		var cards: Array[CardData] = []
 		for zone: GameZone.e in GameZone.zones_at_location(pending.index):
 			cards.append_array(_data.get_cards_in_zone(zone))
@@ -197,9 +196,13 @@ func advance_capture() -> void:
 			context.bind_interaction(_runtime.interactions)
 			context.event_owner = GameEventScript.Owner.PLAYER if card.playerControlled else GameEventScript.Owner.OPPONENT
 			context.owner_role = "" if card.playerControlled else card.lieutenant_role
-			await _runtime.execute_move_card(card,
-				GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT,
-				origin, -1, "Sacrifice", null, context, true)
+			var request := MoveRequest.new(card,
+				GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT)
+			request.origin = origin
+			request.cause = "Sacrifice"
+			request.context = context
+			request.capture_sacrifice = true
+			await _runtime.execute_move_request(request)
 		_runtime.event_batch_depth -= 1
 		await _runtime.presentation.finish_movement_batch()
 		pending.cleanup_complete = true

@@ -3,7 +3,7 @@ class_name CreateCardEffect
 
 ## Effect that creates a card from an archetype pool and adds it to hand
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# pool, include_legendary, num_cards, and modif are already parsed by _parse_parameters()
 	if pool.is_empty():
 		print("❌ No Pool specified for card creation")
@@ -34,13 +34,22 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	
 	var destination: GameZone.e = GameZone.e.HAND_PLAYER
 	var owner_hand: bool = true
+	var recipient: GameEventScript.Owner = GameEventScript.recipient_owner(parameters, event_owner)
 	if parameters.has("Destination"):
 		destination = dest_zone
 		owner_hand = GameZone.is_hand_zone(destination)
-	elif event_owner == GameEventScript.Owner.OPPONENT:
-		var role: String = parameters.get("eventOwnerRole", source_card_data.lieutenant_role if source_card_data and not source_card_data.playerOwned else "")
-		var lieutenant = game_context.game_data.get_lieutenant_data_by_role(role)
-		destination = lieutenant.hand_zone if lieutenant else GameZone.e.HAND_COMMANDER
+	elif recipient == GameEventScript.Owner.OPPONENT:
+		var role: String = context.recipient_role(parameters, event_owner)
+		if role.is_empty() and parameters.get("_SourceControllerMetadataUnavailable", false) \
+				and parameters.get("_EffectRecipient", "Controller") == "Controller" \
+				and event_owner == GameEventScript.Owner.OPPONENT:
+			var source_view: SourceCardView = context.source_view()
+			if not source_view:
+				_event_creation_failed = true
+				push_error("CreateCardEffect: source role is unavailable in permitted zones")
+				return []
+			role = source_view.lieutenant_role
+		destination = context.hand_zone_for_role(role)
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["CardPool"] = card_pool
 	event_params["NumCard"] = num_cards
@@ -48,7 +57,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 	event_params["OwnerHand"] = owner_hand
 	event_params["OwnerDestinationZone"] = destination
 	event_params["Modif"] = modif
-	return [GameEventScript.new(EffectType.Type.CREATE_CARD, event_params, source_card_data)]
+	return [context.event(EffectType.Type.CREATE_CARD, event_params)]
 
 func _parse_archetype_pool(pool_string: String) -> CardLoader.Archetype:
 	"""Parse pool string like 'Archetype.Punglynd' into CardLoader.Archetype enum"""

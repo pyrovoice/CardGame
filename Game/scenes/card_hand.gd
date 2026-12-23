@@ -143,7 +143,7 @@ func refresh_groups() -> void:
 				continue
 			var leader: Card = null
 			for candidate: Card in leaders:
-				if _equivalent(candidate.cardData, card.cardData):
+				if candidate.cardData.is_equal(card.cardData):
 					leader = candidate
 					break
 			if leader == null:
@@ -169,111 +169,6 @@ func _can_group(card: Card) -> bool:
 		return false
 	var animator: CardAnimator = card.getAnimator()
 	return not animator.is_being_dragged() and animator.current_animation_priority < CardAnimator.Priority.GAMEPLAY
-
-# Only compare explicitly understood value state. Object-bearing parameters and
-# replacement abilities are deliberately left ungrouped.
-func _equivalent(a: CardData, b: CardData) -> bool:
-	if a.get_script() != CardData or b.get_script() != CardData:
-		return false
-	if not a.temporary_effects.is_empty() or not b.temporary_effects.is_empty() \
-			or not a.replacement_abilities.is_empty() or not b.replacement_abilities.is_empty():
-		return false
-	if a.cardArt != b.cardArt:
-		return false
-	var a_state: Array = [a.cardName, a.goldCost, a.colors, a.rarity, a.durability, a.countdown,
-		a._types, a._subtypes, a._power, a._toughness, a.text_box, a.text_box_small, a._keywords, a.printed_keywords,
-		a.additionalCosts, a.castingConditions, a.spell_effects, a.playerControlled,
-		a.playerOwned, a.lieutenant_role, a.hasAttackedThisTurn, a.isToken,
-		a.current_zone, a.last_battlefield_location, a.damage, a.is_facedown, a._original_stats]
-	var b_state: Array = [b.cardName, b.goldCost, b.colors, b.rarity, b.durability, b.countdown,
-		b._types, b._subtypes, b._power, b._toughness, b.text_box, b.text_box_small, b._keywords, b.printed_keywords,
-		b.additionalCosts, b.castingConditions, b.spell_effects, b.playerControlled,
-		b.playerOwned, b.lieutenant_role, b.hasAttackedThisTurn, b.isToken,
-		b.current_zone, b.last_battlefield_location, b.damage, b.is_facedown, b._original_stats]
-	return _same_values(a_state, b_state) \
-		and _same_abilities(a.triggered_abilities, b.triggered_abilities, a, b) \
-		and _same_abilities(a.activated_abilities, b.activated_abilities, a, b) \
-		and _same_abilities(a.static_abilities, b.static_abilities, a, b)
-
-func _same_abilities(first: Array, second: Array, owner_a: CardData, owner_b: CardData) -> bool:
-	if first.size() != second.size():
-		return false
-	for index: int in range(first.size()):
-		var a: CardAbility = first[index]
-		var b: CardAbility = second[index]
-		if not a or not b or a.get_script() != b.get_script() or a.get_owner() != owner_a or b.get_owner() != owner_b:
-			return false
-		var state_a: Array = [a.effect_type, a.effect_parameters, a.targeting_requirements,
-			a.description, a.exhausted, a.refreshes_on_turn_start, a.exhausts_on_use, a.is_one_time, a._used_up]
-		var state_b: Array = [b.effect_type, b.effect_parameters, b.targeting_requirements,
-			b.description, b.exhausted, b.refreshes_on_turn_start, b.exhausts_on_use, b.is_one_time, b._used_up]
-		if a.get_script() == TriggeredAbility:
-			var ta: TriggeredAbility = a as TriggeredAbility
-			var tb: TriggeredAbility = b as TriggeredAbility
-			state_a.append_array([ta.game_event_trigger, ta.trigger_conditions, ta.one_shot, ta.cleanup_at_end_of_turn])
-			state_b.append_array([tb.game_event_trigger, tb.trigger_conditions, tb.one_shot, tb.cleanup_at_end_of_turn])
-			if not _same_runtime(ta.game_ref, tb.game_ref):
-				return false
-			var runtime: MatchRuntime = ta.game_ref.get_ref() as MatchRuntime if ta.game_ref else null
-			if runtime:
-				var signal_name: String = TriggeredAbility.EVENT_TO_SIGNAL.get(ta.game_event_trigger, "")
-				var other_signal: String = TriggeredAbility.EVENT_TO_SIGNAL.get(tb.game_event_trigger, "")
-				if signal_name != other_signal or (not signal_name.is_empty() and runtime.has_signal(signal_name) and \
-						runtime.is_connected(signal_name, ta._event_callback()) != runtime.is_connected(signal_name, tb._event_callback())) \
-						or runtime.is_connected("between_turns", ta._on_refresh_signal) != runtime.is_connected("between_turns", tb._on_refresh_signal):
-					return false
-		elif a.get_script() == ActivatedAbility:
-			var aa: ActivatedAbility = a as ActivatedAbility
-			var ab: ActivatedAbility = b as ActivatedAbility
-			state_a.append_array([aa.activation_costs, aa.alternative_activation_costs, aa.can_be_activated_by_any_player])
-			state_b.append_array([ab.activation_costs, ab.alternative_activation_costs, ab.can_be_activated_by_any_player])
-			if not _same_runtime(aa.game_ref, ab.game_ref):
-				return false
-			var runtime: MatchRuntime = aa.game_ref.get_ref() as MatchRuntime if aa.game_ref else null
-			if runtime and runtime.is_connected("between_turns", aa._on_refresh_signal) != runtime.is_connected("between_turns", ab._on_refresh_signal):
-				return false
-		elif a.get_script() == StaticAbility:
-			var sa: StaticAbility = a as StaticAbility
-			var sb: StaticAbility = b as StaticAbility
-			if not sa.affected_cards.is_empty() or not sb.affected_cards.is_empty() or not _same_runtime(sa._game_ref, sb._game_ref):
-				return false
-			var runtime: MatchRuntime = sa._game_ref.get_ref() as MatchRuntime if sa._game_ref else null
-			if runtime and runtime.is_connected("readiness_changed", sa._refresh_display) != runtime.is_connected("readiness_changed", sb._refresh_display):
-				return false
-		else:
-			return false
-		if not _same_values(state_a, state_b):
-			return false
-	return true
-
-func _same_runtime(a: WeakRef, b: WeakRef) -> bool:
-	if not a or not b:
-		return a == b
-	var first: Object = a.get_ref()
-	var second: Object = b.get_ref()
-	return first != null and first == second and first is MatchRuntime
-
-func _same_values(a: Variant, b: Variant, depth: int = 0) -> bool:
-	if typeof(a) != typeof(b) or depth > 16:
-		return false
-	if a is Array:
-		if a.size() != b.size():
-			return false
-		for index: int in range(a.size()):
-			if not _same_values(a[index], b[index], depth + 1):
-				return false
-		return true
-	if a is Dictionary:
-		if a.size() != b.size():
-			return false
-		for key: Variant in a:
-			if typeof(key) not in [TYPE_STRING, TYPE_STRING_NAME, TYPE_INT] or not b.has(key) \
-					or not _same_values(a[key], b[key], depth + 1):
-				return false
-		return true
-	if typeof(a) not in [TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_STRING_NAME]:
-		return false
-	return a == b
 
 func get_card_positions(exiting_node: Node = null, additional_cards: Array[Card] = []) -> Dictionary[Card, Vector3]:
 	var cards: Array[Card] = []

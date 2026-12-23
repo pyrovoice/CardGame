@@ -5,46 +5,47 @@ const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent
 const EventRuleScript = preload("res://Shared/scripts/Abilities/Events/EventRule.gd")
 const Owner = GameEventScript.Owner
 
-const BUILTIN_RULES: Dictionary = {
-	EffectType.Type.ADD_GOLD: "res://Shared/scripts/Abilities/Events/Rules/AddGoldRule.gd",
-	EffectType.Type.CAST: "res://Shared/scripts/Abilities/Events/Rules/CastCardRule.gd",
-	EffectType.Type.CREATE_TOKEN: "res://Shared/scripts/Abilities/Events/Rules/CreateTokensRule.gd",
-	EffectType.Type.DEAL_DAMAGE: "res://Shared/scripts/Abilities/Events/Rules/DealDamageRule.gd",
-	EffectType.Type.REDIRECT_DAMAGE: "res://Shared/scripts/Abilities/Events/Rules/RedirectDamageRule.gd",
-	EffectType.Type.CREATE_DELAYED_EFFECT: "res://Shared/scripts/Abilities/Events/Rules/DelayedAbilityRule.gd",
-	EffectType.Type.DRAW: "res://Shared/scripts/Abilities/Events/Rules/DrawCardRule.gd",
-	EffectType.Type.RELIC_DURABILITY_TICK: "res://Shared/scripts/Abilities/Events/Rules/DurabilityRule.gd",
-	EffectType.Type.HEAL: "res://Shared/scripts/Abilities/Events/Rules/HealRule.gd",
-	EffectType.Type.MOVE_CARD: "res://Shared/scripts/Abilities/Events/Rules/MoveCardRule.gd",
-	EffectType.Type.CHANNEL: "res://Shared/scripts/Abilities/Events/Rules/ChannelRule.gd",
-	EffectType.Type.RECYCLE_CARD: "res://Shared/scripts/Abilities/Events/Rules/RecycleCardRule.gd",
-	EffectType.Type.REMOVE_CARD_FROM_PLAY: "res://Shared/scripts/Abilities/Events/Rules/RemoveCardRule.gd",
-	EffectType.Type.SWITCH_POSITIONS: "res://Shared/scripts/Abilities/Events/Rules/SwitchPositionsRule.gd",
-	EffectType.Type.ADD_TYPE: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
-	EffectType.Type.ADD_KEYWORD: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
-	EffectType.Type.CHANGE_ART: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
-	EffectType.Type.REDUCE_COST: "res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd",
-	EffectType.Type.CREATE_CARD: "res://Shared/scripts/Abilities/Events/Rules/CreateCardsRule.gd",
-	EffectType.Type.DRAFT: "res://Shared/scripts/Abilities/Events/Rules/CreateCardsRule.gd",
-	EffectType.Type.PUMP: "res://Shared/scripts/Abilities/Events/Rules/PowerChangeRule.gd",
-	EffectType.Type.WEAKEN: "res://Shared/scripts/Abilities/Events/Rules/PowerChangeRule.gd",
-	EffectType.Type.REST: "res://Shared/scripts/Abilities/Events/Rules/RestRule.gd",
-	EffectType.Type.COUNTDOWN_TICK: "res://Shared/scripts/Abilities/Events/Rules/CountdownRule.gd",
-	EffectType.Type.RAISE_COUNTDOWN: "res://Shared/scripts/Abilities/Events/Rules/CountdownRule.gd",
+const BUILTIN_RULES: Dictionary[EffectType.Type, Script] = {
+	EffectType.Type.ADD_GOLD: preload("res://Shared/scripts/Abilities/Events/Rules/AddGoldRule.gd"),
+	EffectType.Type.LOSE_GOLD: preload("res://Shared/scripts/Abilities/Events/Rules/LoseGoldRule.gd"),
+	EffectType.Type.CAST: preload("res://Shared/scripts/Abilities/Events/Rules/CastCardRule.gd"),
+	EffectType.Type.CREATE_TOKEN: preload("res://Shared/scripts/Abilities/Events/Rules/CreateTokensRule.gd"),
+	EffectType.Type.DEAL_DAMAGE: preload("res://Shared/scripts/Abilities/Events/Rules/DealDamageRule.gd"),
+	EffectType.Type.REDIRECT_DAMAGE: preload("res://Shared/scripts/Abilities/Events/Rules/RedirectDamageRule.gd"),
+	EffectType.Type.CREATE_DELAYED_EFFECT: preload("res://Shared/scripts/Abilities/Events/Rules/DelayedAbilityRule.gd"),
+	EffectType.Type.DRAW: preload("res://Shared/scripts/Abilities/Events/Rules/DrawCardRule.gd"),
+	EffectType.Type.RELIC_DURABILITY_TICK: preload("res://Shared/scripts/Abilities/Events/Rules/DurabilityRule.gd"),
+	EffectType.Type.HEAL: preload("res://Shared/scripts/Abilities/Events/Rules/HealRule.gd"),
+	EffectType.Type.MOVE_CARD: preload("res://Shared/scripts/Abilities/Events/Rules/MoveCardRule.gd"),
+	EffectType.Type.CHANNEL: preload("res://Shared/scripts/Abilities/Events/Rules/ChannelRule.gd"),
+	EffectType.Type.RECYCLE_CARD: preload("res://Shared/scripts/Abilities/Events/Rules/RecycleCardRule.gd"),
+	EffectType.Type.REMOVE_CARD_FROM_PLAY: preload("res://Shared/scripts/Abilities/Events/Rules/RemoveCardRule.gd"),
+	EffectType.Type.SWITCH_POSITIONS: preload("res://Shared/scripts/Abilities/Events/Rules/SwitchPositionsRule.gd"),
+	EffectType.Type.ADD_TYPE: preload("res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd"),
+	EffectType.Type.ADD_KEYWORD: preload("res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd"),
+	EffectType.Type.CHANGE_ART: preload("res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd"),
+	EffectType.Type.REDUCE_COST: preload("res://Shared/scripts/Abilities/Events/Rules/CardPropertyRule.gd"),
+	EffectType.Type.CREATE_CARD: preload("res://Shared/scripts/Abilities/Events/Rules/CreateCardsRule.gd"),
+	EffectType.Type.DRAFT: preload("res://Shared/scripts/Abilities/Events/Rules/CreateCardsRule.gd"),
+	EffectType.Type.PUMP: preload("res://Shared/scripts/Abilities/Events/Rules/PowerChangeRule.gd"),
+	EffectType.Type.WEAKEN: preload("res://Shared/scripts/Abilities/Events/Rules/PowerChangeRule.gd"),
+	EffectType.Type.REST: preload("res://Shared/scripts/Abilities/Events/Rules/RestRule.gd"),
+	EffectType.Type.COUNTDOWN_TICK: preload("res://Shared/scripts/Abilities/Events/Rules/CountdownRule.gd"),
+	EffectType.Type.RAISE_COUNTDOWN: preload("res://Shared/scripts/Abilities/Events/Rules/CountdownRule.gd"),
 }
 
-var _rules: Dictionary = BUILTIN_RULES.duplicate()
+var _rules: Dictionary[EffectType.Type, Script] = BUILTIN_RULES.duplicate()
 
 static func numeric_parameters_for(type: EffectType.Type) -> Dictionary:
 	if not BUILTIN_RULES.has(type):
 		return {}
-	var script: Script = load(BUILTIN_RULES[type])
+	var script: Script = BUILTIN_RULES[type]
 	return script.numeric_parameters(type)
 
 func numeric_parameters(type: EffectType.Type) -> Dictionary:
 	if not _rules.has(type):
 		return {}
-	var script: Script = load(_rules[type]) if _rules[type] is String else _rules[type]
+	var script: Script = _rules[type]
 	return script.numeric_parameters(type)
 
 func supports_event(type: EffectType.Type) -> bool:
@@ -79,7 +80,7 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 		push_error("EventResolver: no rule registered for " + EffectType.type_to_string(event.event_type))
 		event.result = OperationResult.new(OperationResult.Status.FAILED)
 		return []
-	var rule_script: Script = load(_rules[event.event_type]) if _rules[event.event_type] is String else _rules[event.event_type]
+	var rule_script: Script = _rules[event.event_type]
 	var rule: EventRuleScript = rule_script.new(event)
 	rule.resolver = self
 	if not rule.can_begin(game_context):
@@ -112,23 +113,25 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 			if replacement not in lineage and replacement.applies_to(event.event_type, event.parameters, game_context):
 				matching = replacement
 				break
+		if not rule.can_continue(game_context):
+			event.result = OperationResult.new(OperationResult.Status.FAILED)
+			replaced = true
+			break
 		if not matching:
 			break
 		lineage.append(matching)
 		matching.mark_applied()
-		var previous_role: String = event.parameters.get("eventOwnerRole", "")
-		var previous_parameters: Dictionary = event.parameters.duplicate()
-		event.parameters = matching.apply_modification(event.parameters, game_context)
-		# A later redirect supersedes the earlier compartment assignment.
-		if previous_parameters.has("CompartmentSource") \
-				and event.parameters.get("DestinationZone") != previous_parameters.get("DestinationZone") \
-				and event.parameters.get("CompartmentSource") == previous_parameters["CompartmentSource"]:
-			event.parameters.erase("CompartmentSource")
-		event.parameters["SourceCard"] = event.source
-		var modified_owner: Owner = GameEventScript.infer_owner(event.parameters, event.source)
-		if modified_owner != event.eventOwner and event.parameters.get("eventOwnerRole", "") == previous_role:
-			event.parameters["eventOwnerRole"] = ""
-		event.eventOwner = modified_owner
+		if not rule.can_continue(game_context):
+			event.result = OperationResult.new(OperationResult.Status.FAILED)
+			replaced = true
+			break
+		event.patch(matching.apply_modification(event.parameters, game_context))
+		# A replacement can synchronously invalidate a combat-end rule action.
+		# Do not run further replacements or its replacement chain afterwards.
+		if not rule.can_continue(game_context):
+			event.result = OperationResult.new(OperationResult.Status.FAILED)
+			replaced = true
+			break
 		if event.parameters.get("event_was_replaced", false):
 			replaced = true
 			var replacement_data: Dictionary = matching.modifications.get("svar_data", {})
@@ -169,22 +172,15 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 
 func resolve_replacement_chain(event: GameEventScript, data: Dictionary, replaced_card: CardData, lineage: Array, game_context: MatchRuntime) -> OperationResult:
 	var type: EffectType.Type = EffectType.string_to_type(data.get("effect_type", ""))
-	var effect: Effect = EffectFactory.create_effect(type)
-	if not effect:
-		return OperationResult.new(OperationResult.Status.FAILED)
 	var parameters: Dictionary = data.get("parameters", {}).duplicate()
-	var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
-	context.lineage.assign(lineage)
-	parameters["ResolutionContext"] = context
-	parameters["eventOwner"] = event.eventOwner
-	parameters["eventOwnerRole"] = event.parameters.get("eventOwnerRole", "")
 	if replaced_card:
 		parameters["ReplacedCard"] = replaced_card
-	if event.parameters.has("EventContext") and not parameters.has("EventContext"):
-		parameters["EventContext"] = event.parameters["EventContext"]
-	if not parameters.has("Cause"):
-		parameters["Cause"] = event.parameters.get("DrawCause", event.parameters.get("Cause", "Effect"))
-	var result: OperationResult = await effect._resolve(parameters, event.source, game_context)
+	var replacement: GameEventScript = event.replaced_with(type, parameters)
+	if not replacement:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var context: ResolutionContext = ResolutionContext.from_parameters(replacement.parameters)
+	context.lineage.assign(lineage)
+	var result: OperationResult = await replacement.resolve_instruction(game_context)
 	if result.success:
 		result.status = OperationResult.Status.REPLACED
 	return result

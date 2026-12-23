@@ -3,6 +3,26 @@ extends RefCounted
 # Test-owned templates. These strings are deliberately independent of Cards/;
 # changes to playable cards must not implicitly change test scenarios.
 const DEFINITIONS: Dictionary = {
+	"declaration saboteur": (
+		"Name:Declaration Saboteur\nTypes:Creature Punglynd\nPower:2\nToughness:3\n" +
+		"T:Mode$ AttackerDeclaration | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Damage\n" +
+		"SVar:Damage$ DealDamage | NumDmg$ 1 | Affected$ OpponentLife | Location$ Source | SubAbility$ Penalty\n" +
+		"SVar:Penalty$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ Test combat penalty. | Effect$ LoseGold | Timing$ NextTurn | Recipient$ OpponentAtLocation | AmountFrom$ CombatDecision.OpponentLifeDamage"),
+	"lki trigger source": (
+		"Name:LKI Trigger Source\nColor:Red\nTypes:Creature Witness\nPower:2\nToughness:20\n" +
+		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ PowerHit\n" +
+		"SVar:PowerHit$ DealDamage | Affected$ OpponentLife | Location$ Source | NumDmg$ Card.Source.Power"),
+	"lki layered source": (
+		"Name:LKI Layered Source\nColor:Red\nTypes:Creature Witness\nPower:2\nToughness:20\nK:Trample\n" +
+		"S:AB$ Pump | PowerBonus$ 1 | ToughnessBonus$ 2 | CountValid$ Creature"),
+	"lki spell source": "Name:LKI Spell Source\nTypes:Creature Witness\nPower:2\nToughness:20",
+	"lki spell victim": (
+		"Name:LKI Spell Victim\nTypes:Creature Witness\nPower:1\nToughness:30\n" +
+		"T:Mode$ DamageTaken | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ NoticeHit\n" +
+		"SVar:NoticeHit$ AddGold | Amount$ 1"),
+	"lki compound spell": (
+		"Name:LKI Compound Spell\nManaCost:1\nTypes:Spell\n" +
+		"E:$ DealDamage | SourceValidTargets$ Creature+Card.YouCtrl | ValidTgts$ Creature+Card.OppCtrl | NumDmg$ Card.SourceTarget.Power"),
 	"goblin": "Name:goblin\nTypes:Creature Goblin\nPower:1\nToughness:1",
 	"bone": "Name:Bone\nTypes:Artifact Skeleton",
 	"upper half": "Name:Upper half\nTypes:Creature Zombie\nPower:1\nToughness:1",
@@ -100,7 +120,7 @@ const DEFINITIONS: Dictionary = {
 		"SVar:TrigSteal$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Creature | Condition$ IfAlive | AlternativeResolve$ TrigStealLibrary\n" +
 		"SVar:TrigStealLibrary$ MoveCard | Origin$ Deck.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Creature | Condition$ IfAlive"),
 	"inevitable doom": (
-		"Name:Inevitable Doom\nTypes:Artifact\nCountdown:1\n" +
+		"Name:Inevitable Doom\nManaCost:2\nTypes:Artifact\nCountdown:1\n" +
 		"T:Mode$ CountdownZero | ValidCard$ Card.Self | Execute$ InevitableDoomDestroy\n" +
 		"SVar:InevitableDoomDestroy$ Destroy | Affected$ Card.PlayerCreaturesAtSourceLocation\n" +
 		"A:AB$ RaiseCountdown | Cost$ SacHere<1:Creature+NonToken> | Cost$ SacHere<1:Creature+NonToken+Power>3> | Activator$ Any | Amount$ 1 | AlternativeAmount$ 2"),
@@ -117,14 +137,13 @@ const DEFINITIONS: Dictionary = {
 		"DV:GY$ TrackedExileCount\n" +
 		"CardText:Play at a random location only if no Graveyard is in play. Steals cards going into discard."),
 	"necromancer's hand": (
-		"Name:Necromancer's Hand\nManaCost:0\nTypes:Lingering\nK:Free\nLocationChoice:Strongest\n" +
-		"GeneralTiming:AfterLieutenants\nLingeringTrigger:OpponentWinsCombat\n" +
-		"E:$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
+		"Name:Necromancer's Hand\nManaCost:0\nTypes:Spell\nK:Free\nLocationChoice:Strongest\n" +
+		"GeneralTiming:AfterLieutenants\n" +
+		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ If the Necromancer wins combat there this turn, steal three random cards from the player's graveyard into the Necromancer's graveyard. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
 	"wrath of above": (
-		"Name:Wrath of Above\nManaCost:3\nTypes:Lingering\n" +
-		"CC:$ LocationDanger>=5\nCC:$ LocationCount>=4:Creature+YouCtrl\nLingeringTrigger:EndOfTurn\n" +
-		"LingeringRemoveOnCapture:True\n" +
-		"E:$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation"),
+		"Name:Wrath of Above\nManaCost:3\nTypes:Spell\n" +
+		"CC:$ LocationDanger>=5\nCC:$ LocationCount>=4:Creature+YouCtrl\n" +
+		"E:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Location$ Source | LingeringText$ Play only at a location with danger 5 or greater where the player controls four or more creatures. At the end of this turn, destroy all creatures at that location. Remove this effect if the location is captured. | RemoveOnCapture$ True | Effect$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation"),
 	"for those who come after": (
 		"Name:For those who come after\nColor:Red\nRarity:Common\nTypes:Spell\nManaCost:1\n" +
 		"E:$ CreateDelayedEffect | TriggerEvent$ CardDies | TriggerValid$ Creature | TriggerLocation$ Source | LingeringText$ Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location. | Effect$ CreateToken | TokenScript$ Punglynd Child\n" +

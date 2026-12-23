@@ -6,11 +6,11 @@ Types:Creature Punglynd
 Power:2
 Toughness:2
 AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.1+Creature | ValidCardAlt$ Card.YouCtrl+Cost.1+Grown-up | AddReduction 1
-T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ Whenever CARDNAME enters or attack, a Punglynd Child is born.
-T:Mode$ StartAttack | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ Whenever CARDNAME enters or attack, a Punglynd Child is born.
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ Whenever CARDNAME enters play or is declared as an attacker, a Punglynd Child is born.
+T:Mode$ AttackerDeclaration | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ Whenever CARDNAME enters play or is declared as an attacker, a Punglynd Child is born.
 SVar:TrigToken$ CreateToken | TokenScript$ Punglynd Child
 A:AB$ RedirectDamage | ValidTargets$ Creature | Duration$ EndOfTurn | Description$ I receive all damage that would be dealt to target creature this turn.
-CardTextSmall: Replace 1, or Grown-up 2. creates Punglynd Child on enter and attack.
+CardTextSmall: Replace 1, or Grown-up 2. Creates Punglynd Child on enter and attacker declaration.
 CardText: Replace 1-Cost. If the replaced creature was a Punglynd Grown-up, my cost is reduced by an additional 1.
-Whenever CARDNAME enters or attack, a Punglynd Child is born.
+Whenever CARDNAME enters play or is declared as an attacker, a Punglynd Child is born.
 {0}: I receive all damage that would be dealt to target creature this turn.

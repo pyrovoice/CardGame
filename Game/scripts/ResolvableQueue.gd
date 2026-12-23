@@ -7,6 +7,7 @@ class QueuedResolvable:
 	var ability  # The ability that is resolving (CardAbility or Dictionary for backward compatibility)
 	var event_context: Dictionary  # Context about the triggering event (e.g., which card triggered it)
 	var batch_id: int = -1
+	var targets_prepared: bool = false
 	
 	func _init(p_source: CardData, p_ability, p_context: Dictionary = {}):
 		source_card_data = p_source
@@ -15,9 +16,12 @@ class QueuedResolvable:
 		for key: String in ["EventContext", "PreviousResult"]:
 			if p_context.get(key) is Dictionary:
 				event_context[key] = p_context[key].duplicate(true)
-		for key: String in ["Targets", "TargetCards", "SpellTargets"]:
+		for key: String in ["Targets", "TargetCards", "SpellTargets", "SpellSourceTargets"]:
 			if p_context.get(key) is Array:
 				event_context[key] = p_context[key].duplicate()
+		for key: String in ["SpellTargetGroups", "SpellTargetParameters"]:
+			if p_context.get(key) is Array:
+				event_context[key] = p_context[key].duplicate(true)
 		if p_context.get("ResolutionContext") is ResolutionContext:
 			event_context["ResolutionContext"] = p_context["ResolutionContext"].snapshot()
 
@@ -34,6 +38,7 @@ var _batches: Array[TriggerBatch] = []
 var _current_batch: TriggerBatch
 var _batch_depth: int = 0
 var _next_batch_id: int = 0
+var defer_immediate_depth: int = 0
 
 func begin_batch() -> void:
 	if _batch_depth == 0:
@@ -57,6 +62,9 @@ func add_immediate(source: CardData, ability: TriggeredAbility, context: Diction
 	if not _current_batch:
 		push_error("ResolvableQueue: immediate trigger requires an active batch")
 		return
+	if defer_immediate_depth > 0:
+		add_resolvable(source, ability, context)
+		return
 	var resolvable := QueuedResolvable.new(source, ability, context)
 	resolvable.batch_id = _current_batch.id
 	_current_batch.immediate.append(resolvable)
@@ -66,6 +74,24 @@ func next_immediate() -> QueuedResolvable:
 		if not batch.immediate.is_empty():
 			return batch.immediate.pop_front()
 	return null
+
+func next_unprepared() -> QueuedResolvable:
+	for batch: TriggerBatch in _batches:
+		for pending: QueuedResolvable in batch.immediate + batch.pending:
+			if not pending.targets_prepared:
+				pending.targets_prepared = true
+				return pending
+	for pending: QueuedResolvable in queue:
+		if not pending.targets_prepared:
+			pending.targets_prepared = true
+			return pending
+	return null
+
+func discard_resolvable(resolvable: QueuedResolvable) -> void:
+	queue.erase(resolvable)
+	for batch: TriggerBatch in _batches:
+		batch.pending.erase(resolvable)
+		batch.immediate.erase(resolvable)
 
 func publish_batches() -> void:
 	while not _batches.is_empty():

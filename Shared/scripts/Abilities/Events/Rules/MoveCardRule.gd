@@ -1,6 +1,8 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
 func can_begin(game_context: MatchRuntime) -> bool:
+	if not can_continue(game_context):
+		return false
 	var targets: Array = event.parameters.get("Targets", [])
 	if targets.size() != 1 or not targets[0] is CardData:
 		push_error("MoveCardEvent: expected exactly one valid target")
@@ -19,7 +21,8 @@ func can_begin(game_context: MatchRuntime) -> bool:
 func destination_zone(game_context: MatchRuntime) -> GameZone.e:
 	var destination: GameZone.e = event.parameters.get("DestinationZone", GameZone.e.UNKNOWN)
 	if event.parameters.has("OwnerRelativeDestination") and destination == event.parameters.get("OwnerDestinationZone", destination):
-		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], event.eventOwner == Owner.PLAYER)
+		var recipient: Owner = GameEventScript.recipient_owner(event.parameters, event.eventOwner)
+		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], recipient == Owner.PLAYER)
 	if event.parameters.get("OwnerHand", false) and destination == event.parameters.get("OwnerDestinationZone", destination):
 		destination = owner_hand_zone(game_context)
 	return destination
@@ -38,8 +41,8 @@ func prepare_event(game_context: MatchRuntime) -> GameEventScript:
 	var draw_params: Dictionary = {
 		"Amount": 1, "Cause": event.parameters.get("Cause", "Move"),
 		"DrawMovementParameters": event.parameters.duplicate(),
-		"ResolutionContext": ResolutionContext.from_parameters(event.parameters).snapshot(),
-		"eventOwner": Owner.PLAYER if destination == GameZone.e.HAND_PLAYER else Owner.OPPONENT
+		"eventOwner": Owner.PLAYER if destination == GameZone.e.HAND_PLAYER else Owner.OPPONENT,
+		"eventOwnerRole": "", "_EffectRecipient": "Controller"
 	}
 	draw_params["DrawMovementParameters"]["OwnerHand"] = true
 	draw_params["DrawMovementParameters"]["DestinationZone"] = destination
@@ -49,10 +52,12 @@ func prepare_event(game_context: MatchRuntime) -> GameEventScript:
 		if lieutenant.hand_zone == destination:
 			draw_params["eventOwnerRole"] = lieutenant.role
 	draw_params["DrawMovementOwnerRole"] = draw_params.get("eventOwnerRole", "")
-	var draw_script = GameEventScript
-	return draw_script.new(EffectType.Type.DRAW, draw_params, event.source)
+	return event.child_event(EffectType.Type.DRAW, draw_params)
 
 func apply(game_context: MatchRuntime) -> Array[CardData]:
+	if not can_continue(game_context):
+		application_succeeded = false
+		return []
 	var prepared: GameEventScript = prepare_event(game_context)
 	if prepared:
 		var cards: Array[CardData] = await resolver.resolve(prepared, game_context, active_lineage)
@@ -76,7 +81,8 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
 	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1),
 			deck_to_hand, event.parameters.get("AllowedCombatColumns"), event.eventOwner,
-			compartment_source, ResolutionContext.from_parameters(event.parameters)):
+			compartment_source, ResolutionContext.from_parameters(event.parameters),
+			event.parameters.get("CombatReturn", false), combat_end_context):
 		if event.parameters.get("TrackExile", false) \
 				and destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT] \
 				and game_context.game_data.get_card_zone(card) == destination \

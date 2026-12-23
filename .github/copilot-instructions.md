@@ -37,7 +37,15 @@ When encountering contradictions between different parts of the codebase:
 
 ## Test Verification
 
-- During development, run focused tests for the affected behavior using `--test` or `--match`; combine related selections where practical.
-- After final changes to a feature or code modification, run both full suites once from the project root: `python3 Test/run_tests.py --godot /path/to/godot --suite both --timeout 120`. Alternatively, set `GODOT_BIN` or have `godot` on `PATH`. Rerun the full suites if subsequent fixes invalidate the results. See `README.txt` for setup, selection and logging.
+- Use only these three exact commands to run tests, each as a standalone shell invocation from the project root:
+
+  ```sh
+  python3 Test/run_tests.py --godot /Applications/Godot.app/Contents/MacOS/Godot --suite controller --timeout 120
+  python3 Test/run_tests.py --godot /Applications/Godot.app/Contents/MacOS/Godot --suite view --timeout 120
+  python3 Test/run_tests.py --godot /Applications/Godot.app/Contents/MacOS/Godot --suite both --timeout 120
+  ```
+
+- During development, choose the controller or view suite for the affected behavior. After final feature or code changes, run both suites once; rerun if subsequent fixes invalidate the results.
+- Preserve the exact executable paths, arguments, and argument order to keep command approvals reusable. Do not add `--test`, `--match`, `--log-dir`, environment assignments, redirects, wrappers, or chained commands. If a different test command is necessary, explain the blocker and obtain explicit user approval first; do not silently substitute another invocation.
 - Examine assertion failures, timeouts and Godot errors; a passing assertion alone does not mean the run was clean. Report the results and any existing failures or blockers explicitly.
 - Assess whether each failing test reflects an unintended regression or a deliberate behavior change. Do not silently change tests to make them pass; follow the conflict-resolution guidance above and ask the user when requirements or conflicting expectations are unclear.

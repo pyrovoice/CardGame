@@ -8,7 +8,14 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		push_error("DurabilityEvent: source card is required")
 		application_succeeded = false
 		return []
-	if not event.source.hasSubtype("Artifact") or not GameZone.is_in_play(game_context.game_data.get_card_zone(event.source)):
+	var source_view: SourceCardView = Effect.resolve_source_view(
+		event.parameters, event.source, game_context)
+	if not source_view:
+		push_error("DurabilityEvent: source data is unavailable in permitted zones")
+		application_succeeded = false
+		return []
+	if not source_view.has_subtype("Artifact") or not GameZone.is_in_play(
+			game_context.game_data.get_card_zone(event.source)):
 		application_succeeded = false
 		failure_status = OperationResult.Status.DECLINED
 		return []

@@ -57,11 +57,10 @@ static func on_combat_received(corrupted_card: CardData, attacker: CardData, gam
 # ---------------------------------------------------------------------------
 
 static func _register_death_trigger(card: CardData, game: MatchRuntime) -> void:
-	var ability := TriggeredAbility.new(
+	var ability: LingeringEffect = LingeringEffect.new(
 		card,
 		TriggeredAbility.GameEventType.CARD_DIED,
-		EffectType.Type.CREATE_CARD,
-		game
+		EffectType.Type.CREATE_CARD
 	)
 	# Pool$ Archetype.Punglynd_Corrupted → CreateCardEffect picks a random card from that pool
 	ability.effect_parameters = {
@@ -69,5 +68,5 @@ static func _register_death_trigger(card: CardData, game: MatchRuntime) -> void:
 		"Num":  1,
 	}
 	ability.one_shot = true
-	game.register_orphaned_ability(ability)
+	game.lingering_controller.register(ability)
 	print("  💀  Death trigger registered for: ", card.cardName)

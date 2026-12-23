@@ -46,6 +46,9 @@ func applies_to(effect_type: EffectType.Type, effect_context: Dictionary, game_c
 	if active_zones != "Any":
 		if not _is_zone_valid(active_zones, source_zone):
 			return false
+	var source_view: SourceCardView = source_view_for(game_context)
+	if not source_view:
+		return false
 	
 	# Check event type match
 	var required_event_type = conditions.get("EventType", EffectType.Type.NONE)
@@ -71,7 +74,8 @@ func applies_to(effect_type: EffectType.Type, effect_context: Dictionary, game_c
 					return false
 			_:
 				return false
-	if not _matches_valid_card(effect_context) or not _matches_valid_token(effect_context):
+	if not _matches_valid_card(effect_context, source_view) \
+			or not _matches_valid_token(effect_context, source_view):
 		return false
 	
 	var ability: ReplacementAbility = owning_ability.get_ref() if owning_ability else null
@@ -93,7 +97,7 @@ func mark_applied() -> void:
 func applies_to_specific(effect_context: Dictionary, game_context: MatchRuntime) -> bool:
 	return true
 
-func _matches_valid_card(context: Dictionary) -> bool:
+func _matches_valid_card(context: Dictionary, source_view: SourceCardView) -> bool:
 	var valid_card: String = conditions.get("ValidCard", "Any")
 	if valid_card == "Any":
 		return true
@@ -103,9 +107,24 @@ func _matches_valid_card(context: Dictionary) -> bool:
 		event_card = event_targets[0]
 	if not event_card:
 		return false
-	return _matches_filter(event_card, valid_card, event_card.playerControlled, event_card.isToken)
+	return _matches_filter(event_card, valid_card, event_card.playerControlled,
+		event_card.isToken, true, source_view.player_controlled)
 
-func _matches_valid_token(context: Dictionary) -> bool:
+func source_view_for(game_context: MatchRuntime) -> SourceCardView:
+	var source: CardData = source_card_data
+	if not source or not game_context:
+		return null
+	var ability: ReplacementAbility = owning_ability.get_ref() if owning_ability else null
+	if ability and ability.get_owner() != source:
+		return null
+	var active_zones: String = str(conditions.get("ActiveZones", "Any"))
+	var permitted_zones: Array = GameZone.e.values()
+	permitted_zones.erase(GameZone.e.UNKNOWN)
+	if active_zones != "Any":
+		permitted_zones = GameZone.parse_trigger_zones(active_zones)
+	return SourceCardView.resolve(source, game_context, permitted_zones)
+
+func _matches_valid_token(context: Dictionary, source_view: SourceCardView) -> bool:
 	var valid_token: String = conditions.get("ValidToken", "Any")
 	if valid_token == "Any":
 		return true
@@ -116,21 +135,26 @@ func _matches_valid_token(context: Dictionary) -> bool:
 	if not token:
 		return false
 	var owner: int = context.get("eventOwner", Effect.GameEventScript.Owner.UNASSIGNED)
-	return _matches_filter(token, valid_token, owner == Effect.GameEventScript.Owner.PLAYER, true, owner != Effect.GameEventScript.Owner.UNASSIGNED)
+	return _matches_filter(token, valid_token, owner == Effect.GameEventScript.Owner.PLAYER,
+		true, owner != Effect.GameEventScript.Owner.UNASSIGNED, source_view.player_controlled)
 
-func _matches_filter(card: CardData, filter: String, player_controlled: bool, is_token: bool, owner_known: bool = true) -> bool:
+func _matches_filter(card: CardData, filter: String, player_controlled: bool, is_token: bool,
+		owner_known: bool = true, source_player_controlled: bool = false) -> bool:
 	for part: String in filter.split("+"):
-		if not _matches_filter_part(card, part.strip_edges(), player_controlled, is_token, owner_known):
+		if not _matches_filter_part(card, part.strip_edges(), player_controlled, is_token,
+				owner_known, source_player_controlled):
 			return false
 	return true
 
-func _matches_filter_part(card: CardData, part: String, player_controlled: bool, is_token: bool, owner_known: bool) -> bool:
+func _matches_filter_part(card: CardData, part: String, player_controlled: bool,
+		is_token: bool, owner_known: bool, source_player_controlled: bool) -> bool:
 	if part.begins_with("!"):
 		if not _valid_filter_part(part.substr(1)):
 			return false
 		if not owner_known and part.trim_prefix("!") in ["Card.YouCtrl", "YouCtrl", "Card.OppCtrl", "OppCtrl"]:
 			return false
-		return not _matches_filter_part(card, part.substr(1), player_controlled, is_token, owner_known)
+		return not _matches_filter_part(card, part.substr(1), player_controlled, is_token,
+			owner_known, source_player_controlled)
 	if not _valid_filter_part(part):
 		return false
 	match part:
@@ -141,9 +165,9 @@ func _matches_filter_part(card: CardData, part: String, player_controlled: bool,
 		"Card.Other", "Other":
 			return card != source_card_data
 		"Card.YouCtrl", "YouCtrl":
-			return owner_known and player_controlled == source_card_data.playerControlled
+			return owner_known and player_controlled == source_player_controlled
 		"Card.OppCtrl", "OppCtrl":
-			return owner_known and player_controlled != source_card_data.playerControlled
+			return owner_known and player_controlled != source_player_controlled
 		"Token":
 			return is_token
 		"NonToken":

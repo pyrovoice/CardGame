@@ -4,15 +4,15 @@ class_name SwitchPositionsEffect
 ## Effect that switches positions between two cards in combat
 ## Used by the Elusive keyword
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
-	if not source_card_data:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
+	if not context.has_source():
 		push_error("SwitchPositionsEffect: an original source is required")
 		return []
 	# switch_with, only_same_location, and triggered_card_data are already parsed by _parse_parameters()
-	print("🔄 [SWITCH] ", source_card_data.cardName, " switching positions with: ", switch_with)
+	print("🔄 [SWITCH] Source switching positions with: ", switch_with)
 	
 	# Verify source card is in a combat zone
-	var source_zone = game_context.game_data.get_card_zone(source_card_data)
+	var source_zone: GameZone.e = context.source_live_zone()
 	if not GameZone.is_combat_zone(source_zone):
 		print("⚠️ Source card is not in a combat zone")
 		return []
@@ -26,17 +26,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 			print("⚠️ No TriggeredCardData in parameters")
 			return []
 	elif switch_with == "LastOther":
-		var cards_in_zone = game_context.game_data.get_cards_in_zone(source_zone)
-		
-		if cards_in_zone.size() <= 1:
-			print("⚠️ No other cards in combat zone to switch with")
-			return []
-		
-		for i in range(cards_in_zone.size() - 1, -1, -1):
-			if cards_in_zone[i] != source_card_data:
-				target_card_data = cards_in_zone[i]
-				break
-		
+		target_card_data = context.last_other_in_source_combat()
 		if not target_card_data:
 			print("⚠️ Could not find another card to switch with")
 			return []
@@ -45,7 +35,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 		return []
 	
 	# Verify target card is in a combat zone
-	var target_zone = game_context.game_data.get_card_zone(target_card_data)
+	var target_zone: GameZone.e = context.target_zone(target_card_data)
 	if not GameZone.is_combat_zone(target_zone):
 		print("⚠️ Triggered card is not in a combat zone")
 		return []
@@ -57,9 +47,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 			return []
 	
 	var event_params: Dictionary = parameters.duplicate()
-	event_params["TargetCard"] = target_card_data
-	event_params["Targets"] = [source_card_data, target_card_data]
-	return [GameEventScript.new(EffectType.Type.SWITCH_POSITIONS, event_params, source_card_data)]
+	return [context.source_and_target_event(EffectType.Type.SWITCH_POSITIONS, event_params, target_card_data)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("SwitchWith")

@@ -9,7 +9,12 @@ func _init(p_event: GameEventScript) -> void:
 	super(p_event)
 	requested_amount = resolve_numeric(event.parameters.get("Amount", 1))
 
+func can_begin(game_context: MatchRuntime) -> bool:
+	return rest_snapshot_is_current(game_context)
+
 func apply(game_context: MatchRuntime) -> Array[CardData]:
+	if not rest_snapshot_is_current(game_context):
+		return []
 	var event_targets: Array = event.parameters.get("Targets", [])
 	if event_targets.size() != 1 or not event_targets[0] is CardData:
 		push_error("HealEvent: expected exactly one valid target")

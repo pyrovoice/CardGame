@@ -124,10 +124,6 @@ var combat_finished: bool:
 		runtime.finished = value
 		outcomes.finished = value
 
-var orphaned_abilities: Array[TriggeredAbility]:
-	get:
-		return orphaned_registry.abilities
-
 # MVC Architecture
 var game_data: GameData:
 	get:
@@ -167,9 +163,9 @@ var outcomes := BattleOutcomeCoordinator.new(self)
 var casting: CardCastCoordinator:
 	get:
 		return runtime.casting
-var orphaned_registry: OrphanedAbilityRegistry:
+var lingering_controller: LingeringEffectController:
 	get:
-		return runtime.orphaned_registry
+		return runtime.lingering_controller
 signal player_command_settled(command: PlayerCommand)
 var player_commands := PlayerCommandQueue.new(self)
 var pending_player_commands: Array[PlayerCommand]:
@@ -315,14 +311,14 @@ func execute_move_card(cardData: CardData, destination_zone: GameZone.e, origin_
 	return await runtime.execute_move_card(cardData, destination_zone, origin_zone_enum, index, cause, source, context)
 
 func _resolve_card_movement(cardData: CardData, destination_zone: GameZone.e, origin_zone_enum: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> OperationResult:
-	return await movement.resolve_move(cardData, destination_zone, origin_zone_enum, index, cause, source, context)
+	return await runtime._resolve_card_movement(cardData, destination_zone, origin_zone_enum, index, cause, source, context)
 
 func apply_card_movement(cardData: CardData, destination_zone: GameZone.e, origin_zone: GameZone.e, index: int = -1, defer_draw_view: bool = false) -> bool:
 	return await movement.apply_move(cardData, destination_zone, origin_zone, index, defer_draw_view)
 
 
-func check_effect_condition(condition: String, source_card_data: CardData) -> bool:
-	return runtime.check_effect_condition(condition, source_card_data)
+func check_effect_condition(condition: String, source_card_data: CardData, source_zones: Array) -> bool:
+	return runtime.check_effect_condition(condition, source_card_data, source_zones)
 
 func _process_creature_death(card_data: CardData):
 	return await runtime._process_creature_death(card_data)
@@ -414,8 +410,11 @@ func tryPlayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.
 func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 	return runtime._default_combat_zone_for_opponent_card(cardData)
 
-func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
-	return await runtime._executeCardPlay(cardData, spell_targets, destination_zone, context)
+func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData],
+		destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null,
+		spell_source_targets: Array[CardData] = []) -> OperationResult:
+	return await runtime._executeCardPlay(cardData, spell_targets, destination_zone, context,
+		spell_source_targets)
 
 func _resolve_permanent_play(card: CardData, destination: GameZone.e, source: CardData, context: ResolutionContext) -> OperationResult:
 	return await runtime._resolve_permanent_play(card, destination, source, context)
@@ -438,11 +437,11 @@ func resolveCombats():
 func resolve_unresolved_combats():
 	await combat.resolve_unresolved()
 
-func start_combat_for_zone(combat_zone_enum: GameZone.e) -> void:
-	await combat.start_zone(combat_zone_enum)
+func declare_attackers_for_zone(combat_zone_enum: GameZone.e) -> void:
+	await combat.declare_attackers(combat_zone_enum)
 
 func resolve_combat_for_zone(combat_zone_enum: GameZone.e):
-	await combat.resolve_zone(combat_zone_enum)
+	await combat.resolve_combat(combat_zone_enum)
 
 func reset_all_card_turn_tracking():
 	return runtime.reset_all_card_turn_tracking()
@@ -689,7 +688,7 @@ func submit_player_combat(zone: GameZone.e) -> PlayerCommand:
 	var command := PlayerCommand.new()
 	command.destination = zone
 	var location: CombatLocationData = game_data.get_combat_location(GameZone.location_index_of(zone))
-	command.kind = PlayerCommand.Kind.START_COMBAT if location and not location.isCombatStarted else PlayerCommand.Kind.RESOLVE_COMBAT
+	command.kind = PlayerCommand.Kind.DECLARE_ATTACKERS if location and not location.isCombatStarted else PlayerCommand.Kind.RESOLVE_COMBAT
 	return submit_player_action(command)
 
 func submit_player_end_turn() -> PlayerCommand:
@@ -770,15 +769,6 @@ func exchange_card_positions_in_combat(card1_data: CardData, card2_data: CardDat
 
 func trigger_phase(phase_name: String):
 	await turns.trigger_phase(phase_name)
-
-func register_orphaned_ability(ability: TriggeredAbility):
-	orphaned_registry.register(ability)
-
-func unregister_orphaned_ability(ability: TriggeredAbility):
-	orphaned_registry.unregister(ability)
-
-func _cleanup_one_shot_orphaned_abilities():
-	orphaned_registry.cleanup_end_of_turn()
 
 func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) -> OperationResult:
 	return await resolution.resolve_effect(effect, parameters, source)

@@ -37,9 +37,10 @@ func _check_completion():
 	var req_min = request.effective_min()
 	var req_max = request.effective_max()
 	
-	# If optional, selection is always complete (even with 0 cards)
+	# Optional permits declining, not an incomplete nonempty selection.
 	if request.is_optional:
-		is_complete = selected_cards.size() <= req_max
+		is_complete = (selected_cards.is_empty() or selected_cards.size() >= req_min) \
+			and selected_cards.size() <= req_max
 		return
 	
 	# For exact match requirements (like "exactly 2 goblins")
@@ -53,6 +54,12 @@ func _check_completion():
 func get_requirement_description() -> String:
 	var n = request.count
 	var card_filter = request.description if not request.description.is_empty() else "Any"
+	if (selection_type == "instruction_choice" or selection_type == "target") \
+			and request.effective_min() != request.effective_max():
+		var verb: String = "Target " if selection_type == "target" else "Choose "
+		if request.effective_min() == 0:
+			return verb + "up to " + str(request.effective_max()) + " " + card_filter
+		return verb + str(request.effective_min()) + " to " + str(request.effective_max()) + " " + card_filter
 	
 	match selection_type:
 		"sacrifice":

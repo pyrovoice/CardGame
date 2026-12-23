@@ -226,7 +226,7 @@ func update_display():
 	compact_name_background.visible = compact_art
 	cost_background.visible = not hide_cost
 	_update_cost_display()
-	type_label.text = cardData.getFullTypeString()
+	type_label.text = str(cardData.get_meta("presentation_type_label", cardData.getFullTypeString()))
 	type_label.visible = not compact_art
 	card_border.visible = not compact_art
 	text_label.visible = text_display_context == TextDisplayContext.FULL

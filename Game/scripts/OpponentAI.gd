@@ -213,8 +213,6 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 		loopCount -= 1
 		# Find castable cards within budget
 		var castable_cards = _get_castable_cards(hand_cards, _get_lieutenant_combat_zone(lieutenant))
-		if lieutenant.gold.getValue() <= 0:
-			castable_cards = castable_cards.filter(_can_cast_without_budget)
 		
 		if castable_cards.is_empty():
 			print("🚫 ", lieutenant.role, ": no more castable cards within budget (", lieutenant.gold.getValue(), ")")
@@ -244,15 +242,6 @@ func _execute_lieutenant_main_phase(lieutenant: LieutenantData):
 func _get_lieutenant_hand_cards(lieutenant: LieutenantData) -> Array[CardData]:
 	"""Get all cards in this Lieutenant's own hand"""
 	return game.game_data.get_cards_in_zone(lieutenant.hand_zone).duplicate()
-
-func _can_cast_without_budget(card: CardData) -> bool:
-	if card.x_cost_count > 0:
-		return true
-	if game.game_data.fights_won_this_turn(card.playerControlled) > 0:
-		for cost: Dictionary in card.additionalCosts:
-			if cost.get("cost_type", "") == "CostReduction" and cost.get("amount_formula", "") == "FightsWonThisTurn":
-				return true
-	return false
 
 func _get_castable_cards(hand_cards: Array[CardData], destination: GameZone.e) -> Array[CardData]:
 	"""Get all cards from a Lieutenant's hand that can be cast within its remaining gold pool"""

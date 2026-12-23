@@ -22,7 +22,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			var child_params: Dictionary = event.parameters.duplicate()
 			child_params["DrawStage"] = "Card"
 			child_params["Amount"] = 1
-			var child = GameEventScript.new(EffectType.Type.DRAW, child_params, event.source)
+			var child: GameEventScript = event.child_event(EffectType.Type.DRAW, child_params)
 			cards.append_array(await resolver.resolve(child, game_context, active_lineage))
 			additional_records.append_array(child.result.events)
 			if not child.result.success:
@@ -32,8 +32,10 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		applied_data = {"draw_stage": "Instruction", "amount": drawn.size(), "requested_amount": count, "cards": drawn}
 		return cards
 	var hand_zone: GameZone.e = owner_hand_zone(game_context)
-	var deck_zone: GameZone.e = GameZone.e.DECK_PLAYER if event.eventOwner == Owner.PLAYER else GameZone.e.DECK_OPPONENT
-	var lieutenant: LieutenantData = game_context.game_data.get_lieutenant_data_by_role(event.parameters.get("eventOwnerRole", "")) if event.eventOwner == Owner.OPPONENT else null
+	var recipient: Owner = GameEventScript.recipient_owner(event.parameters, event.eventOwner)
+	var role: String = GameEventScript.recipient_role(event.parameters, event.eventOwner, game_context.data.lieutenant_datas)
+	var deck_zone: GameZone.e = GameZone.e.DECK_PLAYER if recipient == Owner.PLAYER else GameZone.e.DECK_OPPONENT
+	var lieutenant: LieutenantData = game_context.game_data.get_lieutenant_data_by_role(role) if recipient == Owner.OPPONENT else null
 	if lieutenant:
 		deck_zone = lieutenant.deck_zone
 	var move_params: Dictionary = event.parameters.get("DrawMovementParameters", {}).duplicate()
@@ -48,17 +50,18 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		application_succeeded = false
 		return []
 	var card: CardData = deck[0]
+	# The saved movement supplies payload, not stale execution bindings.
+	for key: String in ResolutionContext.INSTRUCTION_BINDINGS:
+		move_params.erase(key)
 	move_params.merge({
 		"Targets": [card], "OriginZone": deck_zone, "DestinationZone": hand_zone,
 		"Cause": "Draw", "DrawCause": event.parameters.get("Cause", "Effect"),
-		"ResolutionContext": ResolutionContext.from_parameters(event.parameters).snapshot(),
 		"eventOwner": event.eventOwner, "eventOwnerRole": event.parameters.get("eventOwnerRole", ""),
 		"OwnerHand": move_params.get("OwnerHand", true),
 		"OwnerDestinationZone": hand_zone, "DrawMovement": true,
 		"dying_card": card, "from_zone": deck_zone
 	}, true)
-	var move_script = GameEventScript
-	var movement = move_script.new(EffectType.Type.MOVE_CARD, move_params, event.source)
+	var movement: GameEventScript = event.child_event(EffectType.Type.MOVE_CARD, move_params)
 	var cards: Array[CardData] = await resolver.resolve(movement, game_context, active_lineage)
 	additional_records = movement.result.events
 	application_succeeded = movement.result.success

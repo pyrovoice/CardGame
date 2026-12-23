@@ -182,64 +182,182 @@ func collect_selections(card: CardData, preselected: MatchSelections.CardPlaySel
 			for sacrifice: CardData in sacrifices:
 				selections.add_sacrifice_target(sacrifice)
 	if card.hasType(CardData.CardType.SPELL):
-		var targets: MatchSelections.SpellTargetSelection = await select_spell_targets(card, [], random_targets)
+		var targets: MatchSelections.SpellTargetSelection = await select_spell_targets(card, [], random_targets, [])
 		if not targets.success:
 			selections.cancelled = true
 			selections.failure_status = targets.status
 			return selections
 		for target: CardData in targets.targets:
 			selections.add_spell_target(target)
+		for target: CardData in targets.source_targets:
+			selections.add_spell_source_target(target)
+		selections.spell_target_groups = targets.target_groups.duplicate(true)
+		selections.spell_target_parameters = targets.target_parameters.duplicate(true)
 	return selections
 
-func select_spell_targets(card: CardData, preselected: Array[CardData] = [], random_targets: bool = false) -> MatchSelections.SpellTargetSelection:
-	if not preselected.is_empty():
-		return validate_spell_targets(card, preselected)
+func select_spell_targets(card: CardData, preselected: Array[CardData] = [], random_targets: bool = false,
+		preselected_source_targets: Array[CardData] = []) -> MatchSelections.SpellTargetSelection:
+	if not preselected.is_empty() or not preselected_source_targets.is_empty():
+		return validate_spell_targets(card, preselected, preselected_source_targets)
 	var targets: Array[CardData] = []
+	var source_targets: Array[CardData] = []
+	var groups: Array = []
+	var frozen_parameters: Array[Dictionary] = []
 	for effect: Dictionary in card.spell_effects:
 		var parameters: Dictionary = effect.get("effect_parameters", {})
 		var filter: String = parameters.get("ValidTargets", "")
+		var source_filter: String = str(parameters.get("SourceValidTargets", ""))
 		if not Effect.requires_target(parameters):
+			if not source_filter.is_empty():
+				push_error("SourceValidTargets requires a normal ValidTargets recipient on " + card.cardName)
+				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
 			continue
 		var optional: bool = parameters.get("Optional", false)
-		var pool: Array[CardData] = resolve_spell_target_pool(filter, card)
-		if pool.is_empty():
-			if not optional:
-				print("No valid targets for mandatory effect")
+		if not source_filter.is_empty():
+			if optional:
+				push_error("SourceValidTargets requires both spell targets to be mandatory on " + card.cardName)
 				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
-			targets.append(null)
-			continue
-		if random_targets:
-			targets.append(pool.pick_random())
-			continue
-		var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(1) \
-			.with_min_count(0 if optional else 1).with_description(filter) \
-			.with_context("spell_target_" + card.cardName).with_casting_card(card)
-		var selected: Variant = await _game.select_cards(request)
-		if selected == null:
-			return MatchSelections.SpellTargetSelection.new(OperationResult.Status.DECLINED)
-		if not optional and selected.is_empty():
+			var source_pool: Array[CardData] = resolve_spell_source_pool(source_filter, card, true)
+			if source_pool.is_empty():
+				print("No valid source-power targets for mandatory effect")
+				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
+			var source_target: CardData
+			if random_targets:
+				source_target = source_pool.pick_random()
+			else:
+				var source_request: SelectionRequest = SelectionRequest.new().with_pool(source_pool).with_count(1) \
+					.with_description(source_filter).with_context("spell_source_target_" + card.cardName) \
+					.with_casting_card(card)
+				var selected_source: Variant = await _game.select_cards(source_request)
+				if selected_source == null:
+					return MatchSelections.SpellTargetSelection.new(OperationResult.Status.DECLINED)
+				if selected_source.is_empty():
+					return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
+				source_target = selected_source[0]
+			source_targets.append(source_target)
+		else:
+			source_targets.append(null)
+		var pool: Array[CardData] = resolve_spell_target_pool(
+			filter, card, not source_filter.is_empty())
+		var count_parameters: Dictionary = parameters.duplicate()
+		count_parameters[CardAbility.SOURCE_ZONES] = [_game.game_data.get_card_zone(card)]
+		if source_targets.back():
+			count_parameters["PowerSourceTarget"] = source_targets.back()
+		count_parameters["eventOwner"] = Effect.GameEventScript.Owner.PLAYER \
+			if card.playerControlled else Effect.GameEventScript.Owner.OPPONENT
+		var constraints: Dictionary = Effect.target_choice_constraints(count_parameters, card, _game, pool.size())
+		if constraints.is_empty():
 			return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
+		var minimum: int = constraints["min"]
+		var maximum: int = constraints["max"]
+		if minimum > pool.size() and not optional:
+			print("Not enough valid spell targets")
+			return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED, [], source_targets)
+		var selected: Array[CardData] = []
+		if maximum > 0 and not pool.is_empty():
+			if random_targets:
+				pool.shuffle()
+				selected.assign(pool.slice(0, maximum))
+			else:
+				var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(maximum) \
+					.with_min_count(minimum).with_max_count(maximum).with_description(filter) \
+					.with_context("spell_target_" + card.cardName).with_casting_card(card)
+				if optional:
+					request.optional()
+				var answer: Variant = await _game.select_cards(request)
+				if answer == null:
+					return MatchSelections.SpellTargetSelection.new(OperationResult.Status.DECLINED, [], source_targets)
+				selected.assign(answer)
+		groups.append(selected)
+		frozen_parameters.append(constraints["parameters"])
 		targets.append(selected[0] if not selected.is_empty() else null)
-	return MatchSelections.SpellTargetSelection.new(OperationResult.Status.COMPLETED, targets)
+	return MatchSelections.SpellTargetSelection.new(
+		OperationResult.Status.COMPLETED, targets, source_targets, groups, frozen_parameters)
 
-func validate_spell_targets(card: CardData, targets: Array[CardData]) -> MatchSelections.SpellTargetSelection:
+func validate_spell_targets(card: CardData, targets: Array[CardData],
+		source_targets: Array[CardData] = [], target_groups: Array = [],
+		target_parameters: Array[Dictionary] = []) -> MatchSelections.SpellTargetSelection:
 	var slots: Array[CardData] = []
+	var source_slots: Array[CardData] = []
+	var groups: Array = []
+	var frozen_parameters: Array[Dictionary] = []
 	for effect: Dictionary in card.spell_effects:
 		var parameters: Dictionary = effect.get("effect_parameters", {})
 		if not Effect.requires_target(parameters):
+			if not str(parameters.get("SourceValidTargets", "")).is_empty():
+				push_error("SourceValidTargets requires a normal ValidTargets recipient on " + card.cardName)
+				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
 			continue
 		var target: CardData = targets[slots.size()] if slots.size() < targets.size() else null
-		if target == null:
-			if not parameters.get("Optional", false):
-				print("Cannot cast ", card.cardName, ": missing mandatory spell target")
+		var selected: Array[CardData] = []
+		if groups.size() < target_groups.size():
+			selected.assign(target_groups[groups.size()])
+		elif target:
+			selected.append(target)
+		var source_filter: String = str(parameters.get("SourceValidTargets", ""))
+		var source_target: CardData = source_targets[slots.size()] \
+			if slots.size() < source_targets.size() else null
+		if not source_filter.is_empty():
+			if parameters.get("Optional", false):
+				push_error("SourceValidTargets requires both spell targets to be mandatory on " + card.cardName)
 				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
-		elif target not in resolve_spell_target_pool(parameters["ValidTargets"], card):
-			print("Cannot cast ", card.cardName, ": ineligible spell target ", target.cardName)
+			if source_target == null or source_target not in resolve_spell_source_pool(
+					source_filter, card, true):
+				print("Cannot cast ", card.cardName, ": missing or ineligible source-power target")
+				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
+		elif source_target != null:
+			push_error("Unexpected source-power target slot for " + card.cardName)
 			return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
-		slots.append(target)
-	return MatchSelections.SpellTargetSelection.new(OperationResult.Status.COMPLETED, slots)
+		var pool: Array[CardData] = resolve_spell_target_pool(
+			parameters["ValidTargets"], card, not source_filter.is_empty())
+		var count_parameters: Dictionary = parameters.duplicate()
+		if groups.size() < target_parameters.size():
+			count_parameters.merge(target_parameters[groups.size()], true)
+		if source_target:
+			count_parameters["PowerSourceTarget"] = source_target
+		count_parameters[CardAbility.SOURCE_ZONES] = [_game.game_data.get_card_zone(card)]
+		count_parameters["eventOwner"] = Effect.GameEventScript.Owner.PLAYER \
+			if card.playerControlled else Effect.GameEventScript.Owner.OPPONENT
+		var constraints: Dictionary = Effect.target_choice_constraints(count_parameters, card, _game, pool.size())
+		if constraints.is_empty():
+			return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED)
+		var optional: bool = bool(parameters.get("Optional", false))
+		if selected.size() > int(constraints["max"]) \
+				or (selected.size() < int(constraints["min"]) and not (optional and selected.is_empty())):
+			print("Cannot cast ", card.cardName, ": invalid spell target count")
+			return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED, [], source_slots)
+		var unique: Array[CardData] = []
+		for selected_card: CardData in selected:
+			if not selected_card or selected_card not in pool or selected_card in unique:
+				print("Cannot cast ", card.cardName, ": ineligible spell target")
+				return MatchSelections.SpellTargetSelection.new(OperationResult.Status.FAILED, [], source_slots)
+			unique.append(selected_card)
+		slots.append(selected[0] if not selected.is_empty() else null)
+		source_slots.append(source_target)
+		groups.append(selected)
+		frozen_parameters.append(constraints["parameters"])
+	return MatchSelections.SpellTargetSelection.new(
+		OperationResult.Status.COMPLETED, slots, source_slots, groups, frozen_parameters)
 
-func resolve_spell_target_pool(filter: String, source: CardData = null) -> Array[CardData]:
+func resolve_spell_target_pool(filter: String, source: CardData = null,
+		caster_relative: bool = false, source_zones: Variant = null) -> Array[CardData]:
+	if caster_relative and not source:
+		push_error("Caster-relative spell target filters require a casting card")
+		return []
+	var zones: Array = []
+	if source_zones is Array:
+		zones.assign(source_zones)
+	elif source_zones == null and source:
+		zones.append(_game.game_data.get_card_zone(source))
+	elif source_zones != null:
+		push_error("CardCastCoordinator: invalid spell source zones")
+		return []
+	var source_view: SourceCardView
+	if caster_relative:
+		source_view = SourceCardView.resolve(source, _game, zones)
+		if not source_view:
+			push_warning("CardCastCoordinator: spell source is unavailable for target filtering")
+			return []
 	var remaining: String = filter
 	var pool: Array[CardData] = []
 	const ZONES = [
@@ -251,7 +369,7 @@ func resolve_spell_target_pool(filter: String, source: CardData = null) -> Array
 	for zone: String in ZONES:
 		if filter.begins_with(zone):
 			var zone_enum: GameZone.e = _game.game_data.parse_zone_string_to_enum(zone, true)
-			pool = _game.game_data.get_cards_for_effect(zone_enum, source)
+			pool = _game.game_data.get_cards_for_effect(zone_enum, source, null, zones)
 			remaining = filter.substr(zone.length()).trim_prefix("+")
 			matched = true
 			break
@@ -262,9 +380,39 @@ func resolve_spell_target_pool(filter: String, source: CardData = null) -> Array
 	var criteria: Dictionary = GameUtility.parseCriteria(remaining)
 	var result: Array[CardData] = []
 	for card: CardData in pool:
-		if GameUtility.matchesCardDataCriteria(card, criteria):
+		var matches: bool = _matches_caster_relative_criteria(
+			card, criteria, source_view.player_controlled) if caster_relative \
+			else GameUtility.matchesCardDataCriteria(card, criteria)
+		if matches:
 			result.append(card)
 	return result
+
+func resolve_spell_source_pool(filter: String, source: CardData = null,
+		caster_relative: bool = false, source_zones: Variant = null) -> Array[CardData]:
+	var result: Array[CardData] = []
+	for card: CardData in resolve_spell_target_pool(filter, source, caster_relative, source_zones):
+		if GameZone.is_in_play(_game.game_data.get_card_zone(card)):
+			result.append(card)
+	return result
+
+func _matches_caster_relative_criteria(card: CardData, criteria: Dictionary,
+		caster_is_player: bool) -> bool:
+	var controller: String = str(criteria.get("controller", ""))
+	var ordinary_criteria: Dictionary = criteria.duplicate(true)
+	var exclusions: Array = ordinary_criteria.get("exclusions", [])
+	ordinary_criteria["controller"] = ""
+	ordinary_criteria["exclusions"] = []
+	if not GameUtility.matchesCardDataCriteria(card, ordinary_criteria):
+		return false
+	if controller == "YouCtrl" and card.playerControlled != caster_is_player:
+		return false
+	if controller == "OppCtrl" and card.playerControlled == caster_is_player:
+		return false
+	for exclusion: String in exclusions:
+		if _matches_caster_relative_criteria(card, GameUtility.parseCriteria(exclusion),
+				caster_is_player):
+			return false
+	return true
 
 func pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelections, pay_cost: bool = true, destination: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null, general_payment: bool = false, admin: bool = false) -> OperationResult:
 	if not card:
@@ -306,7 +454,9 @@ func _validate_recycle_payment(card: CardData, selections: MatchSelections.CardP
 	if not _game.payment.canMeetCastingConditions(card, destination) \
 			or not _game.payment.validate_recycle_cast_selections(card, selections):
 		return false
-	if card.hasType(CardData.CardType.SPELL) and not validate_spell_targets(card, selections.spell_targets).success:
+	if card.hasType(CardData.CardType.SPELL) and not validate_spell_targets(
+			card, selections.spell_targets, selections.spell_source_targets,
+			selections.spell_target_groups, selections.spell_target_parameters).success:
 		return false
 	var budget: int = 0
 	if general:
@@ -336,9 +486,13 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 		print("Cannot cast ", card.cardName, ": casting conditions are not met")
 		return OperationResult.new(OperationResult.Status.FAILED)
 	if card.hasType(CardData.CardType.SPELL):
-		var targets: MatchSelections.SpellTargetSelection = validate_spell_targets(card, selections.spell_targets)
+		var targets: MatchSelections.SpellTargetSelection = validate_spell_targets(
+			card, selections.spell_targets, selections.spell_source_targets,
+			selections.spell_target_groups, selections.spell_target_parameters)
 		if not targets.success:
 			return OperationResult.new(targets.status)
+		selections.spell_target_groups = targets.target_groups
+		selections.spell_target_parameters = targets.target_parameters
 	if card.x_cost_count > 0 and (pay_cost or general_payment):
 		var budget: int = 0
 		if general_payment:
@@ -354,7 +508,8 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 			return OperationResult.new(OperationResult.Status.FAILED)
 	if not pay_cost:
 		if not general_payment:
-			return await _game._executeCardPlay(card, selections.spell_targets, destination, context)
+			return await _game._executeCardPlay(card, selections.spell_targets, destination, context,
+				selections.spell_source_targets, selections.spell_target_groups, selections.spell_target_parameters)
 	var recycle_events: Array[GameEventScript] = []
 	var has_recycle: bool = _game.payment.has_recycle_cost(card)
 	if has_recycle:
@@ -368,14 +523,19 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 		var payment_context: ResolutionContext = cancellation.snapshot()
 		payment_context.event_owner = owner
 		payment_context.owner_role = card.lieutenant_role
+		var recycle_parameters: Dictionary = {
+				"eventOwner": owner, "eventOwnerRole": card.lieutenant_role, "ResolutionContext": payment_context,
+				CardAbility.SOURCE_ZONES: [_game.game_data.get_card_zone(card)]
+		}
+		var recycle_context: EffectExecutionContext = EffectExecutionContext.new(recycle_parameters, card, _game)
 		for candidate: CardData in candidates.slice(0, count):
-			recycle_events.append(RecycleEffect.make_recycle_event(candidate, graveyard, {
-				"eventOwner": owner, "eventOwnerRole": card.lieutenant_role, "ResolutionContext": payment_context
-			}, card, _game))
+			recycle_events.append(RecycleEffect.make_recycle_event(candidate, graveyard,
+				recycle_parameters, recycle_context))
 	if general_payment and not has_recycle:
 		if not _game.opponent_ai.pay_for_general_card(card, chosen_x):
 			return OperationResult.new(OperationResult.Status.FAILED)
-		return await _game._executeCardPlay(card, selections.spell_targets, destination, context)
+		return await _game._executeCardPlay(card, selections.spell_targets, destination, context,
+			selections.spell_source_targets, selections.spell_target_groups, selections.spell_target_parameters)
 	if selections.replace_target != null:
 		if not _game.payment.hasReplaceOption(card):
 			print("Card does not have Replace option")
@@ -431,7 +591,8 @@ func _pay_and_play(card: CardData, selections: MatchSelections.CardPlaySelection
 		await _game.execute_move_card(payment_card, destination_zone, GameZone.e.UNKNOWN, -1, "Exile" if is_replace else "Sacrifice", card)
 		if cancellation.is_cancelled():
 			return OperationResult.new(OperationResult.Status.CANCELLED)
-	return await _game._executeCardPlay(card, selections.spell_targets, destination, context)
+	return await _game._executeCardPlay(card, selections.spell_targets, destination, context,
+		selections.spell_source_targets, selections.spell_target_groups, selections.spell_target_parameters)
 
 func select_additional_costs(card: CardData, costs: Array[Dictionary], preselected: Array[CardData] = []) -> Array[CardData]:
 	if not preselected.is_empty():

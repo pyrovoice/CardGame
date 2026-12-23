@@ -78,12 +78,12 @@ var alternative_resolve_effect_type: String
 var alternative_resolve_parameters: Dictionary
 
 ## Construct events without applying them. The parent resolves them in order.
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	if event_type == EffectType.Type.NONE:
 		_event_creation_failed = true
 		push_error("Effect: specify an event type or implement create_events()")
 		return []
-	return [GameEventScript.new(event_type, parameters, source_card_data)]
+	return [context.event(event_type, parameters)]
 
 ## Resolve the full effect lifecycle: parse, select, create events, resolve, remember, follow up.
 func resolve(parameters: Dictionary, source_card_data: CardData, host: Object) -> OperationResult:
@@ -105,7 +105,7 @@ func validate_parameters(parameters: Dictionary) -> bool:
 ## run() fulfils each SelectionRequest via game_context.select_cards(request) and
 ## injects the result into parameters[request.result_key] before calling execute().
 ## Default: no selections needed.
-func declare_selections(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array:
+func declare_selections(parameters: Dictionary, context: EffectExecutionContext) -> Array:
 	return []
 
 ## Get a human-readable description of this effect
@@ -117,26 +117,35 @@ func get_description(parameters: Dictionary) -> String:
 ## Parse all parameters from the dictionary into instance variables.
 ## Called by resolve() before create_events(). Sets defaults for missing parameters.
 ## Child classes should NOT override this - all parsing is centralized here.
-func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> void:
+func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime,
+		parse_numeric: bool = true) -> void:
 	# Zone parameters
-	event_owner = GameEventScript.infer_owner(parameters, source_card_data)
-	if event_owner != GameEventScript.Owner.UNASSIGNED:
-		parameters["eventOwner"] = event_owner
+	event_owner = source_event_owner(parameters, source_card_data, game_context)
+	parameters["eventOwner"] = event_owner
+	if event_owner == GameEventScript.Owner.OPPONENT and not parameters.has("eventOwnerRole"):
+		var source_view: SourceCardView = resolve_source_view(parameters, source_card_data, game_context)
+		if source_view:
+			parameters["eventOwnerRole"] = source_view.lieutenant_role
+		else:
+			parameters["eventOwnerRole"] = ""
+			parameters["_SourceControllerMetadataUnavailable"] = true
 	var player_perspective: bool = event_owner != GameEventScript.Owner.OPPONENT
+	var recipient_is_player: bool = GameEventScript.recipient_owner(parameters, event_owner) != GameEventScript.Owner.OPPONENT
 	var destination_str: String = parameters.get("Destination", "Battlefield")
-	dest_zone = parse_destination(destination_str, player_perspective)
+	dest_zone = parse_destination(destination_str, recipient_is_player)
 	
 	var origin_str: String = parameters.get("Origin", "Graveyard.Player")
-	origin_zone = parse_destination(origin_str, player_perspective)
+	origin_zone = parse_destination(origin_str, recipient_is_player)
 	
 	# Quantity parameters (handle various names)
-	var count: Variant = parameters.get("NumCard", parameters.get("Num", parameters.get("tokens_to_create", 1)))
-	if count is String and count == "FightsWonThisTurn":
-		num_cards = game_context.data.fights_won_this_turn(player_perspective)
-	else:
-		num_cards = resolve_numeric(count, ResolutionContext.from_parameters(parameters))
-	amount = resolve_numeric(parameters.get("Amount", parameters.get("NumCards", 1)), ResolutionContext.from_parameters(parameters))
-	num_damage = resolve_numeric(parameters.get("NumDamage", 0), ResolutionContext.from_parameters(parameters))
+	if parse_numeric:
+		var count: Variant = parameters.get("NumCard", parameters.get("Num", parameters.get("tokens_to_create", 1)))
+		if count is String and count == "FightsWonThisTurn":
+			num_cards = game_context.data.fights_won_this_turn(player_perspective)
+		else:
+			num_cards = resolve_numeric(count, ResolutionContext.from_parameters(parameters))
+		amount = resolve_numeric(parameters.get("Amount", parameters.get("NumCards", 1)), ResolutionContext.from_parameters(parameters))
+		num_damage = resolve_numeric(parameters.get("NumDamage", 0), ResolutionContext.from_parameters(parameters))
 	
 	# Selection parameters
 	choice_type = parameters.get("Choice", "Random")
@@ -160,7 +169,8 @@ func _parse_parameters(parameters: Dictionary, source_card_data: CardData, game_
 	target = parameters.get("Target", "")
 	
 	# Modification
-	power_bonus = resolve_numeric(parameters.get("PowerBonus", 0), ResolutionContext.from_parameters(parameters))
+	if parse_numeric:
+		power_bonus = resolve_numeric(parameters.get("PowerBonus", 0), ResolutionContext.from_parameters(parameters))
 	types = parameters.get("Types", "")
 	keyword = parameters.get("KW", "")
 	
@@ -202,12 +212,9 @@ static func requires_target(parameters: Dictionary) -> bool:
 ## which causes AbilityManager to run the alternativeResolve fallback (if one is set).
 ## Override in subclasses for effects that have optional targets or conditions.
 ## @return: bool - True (default) means "go ahead and execute"
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
-	# Parse parameters to access instance variables for checking
-	_parse_parameters(parameters, source_card_data, game_context)
-	
+func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> bool:
 	# Check mandatory Condition$ if specified (use parsed instance variable)
-	if not condition.is_empty() and not game_context.check_effect_condition(condition, source_card_data):
+	if not condition.is_empty() and not context.condition_matches(condition):
 		print("🚫 [CAN_EXECUTE] Condition failed: ", condition)
 		return false
 
@@ -228,10 +235,14 @@ func can_execute(parameters: Dictionary, source_card_data: CardData, game_contex
 
 ## Resolve Card.Remembered or Card.InFrontOfMe to their affected cards.
 ## Otherwise returns an empty array — caller should fall through to its own targeting.
-static func resolve_affected(parameters: Dictionary, source_card_data: CardData = null, game_context: MatchRuntime = null) -> Array[CardData]:
+static func resolve_affected(parameters: Dictionary, source_card_data: CardData,
+		game_context: MatchRuntime) -> Array[CardData]:
 	if parameters.get("Affected", "") == "Card.Remembered":
 		return ResolutionContext.from_parameters(parameters).remembered_cards
-	if parameters.get("Affected", "") == "Card.InFrontOfMe" and source_card_data and game_context:
+	if parameters.get("Affected", "") == "Card.InFrontOfMe":
+		var source_view: SourceCardView = resolve_source_view(parameters, source_card_data, game_context)
+		if not source_view or not source_view.is_live:
+			return []
 		return game_context.get_creatures_in_front(source_card_data)
 	return []
 
@@ -249,20 +260,10 @@ func prepare_continuation(parameters: Dictionary, previous_result: Dictionary) -
 	if mode == "if_failure" and previous_result["success"]:
 		return {}
 	sub_params["PreviousResult"] = previous_result
-	if parameters.has("eventOwner"):
-		sub_params["eventOwner"] = parameters["eventOwner"]
-	if parameters.has("eventOwnerRole"):
-		sub_params["eventOwnerRole"] = parameters["eventOwnerRole"]
-	if parameters.has("EventContext"):
-		sub_params["EventContext"] = parameters["EventContext"].duplicate(true)
-	if parameters.has("TriggeredCardData"):
-		sub_params["TriggeredCardData"] = parameters["TriggeredCardData"]
-	if parameters.has("ReplacedCard"):
-		sub_params["ReplacedCard"] = parameters["ReplacedCard"]
 	return {"effect_type": sub_type, "parameters": sub_params, "queued": mode == "when_success"}
 
 static func _resolve_previous_values(parameters: Dictionary) -> void:
-	for key: String in ["Amount", "NumDamage", "NumCard", "Num", "NumCards", "PowerBonus"]:
+	for key: String in ["Amount", "NumDamage", "NumCard", "Num", "NumCards", "PowerBonus", "ChoiceMin", "ChoiceMax"]:
 		if not parameters.has(key) or not parameters[key] is String:
 			continue
 		var expression: String = parameters[key]
@@ -307,6 +308,49 @@ static func resolve_numeric(value, context: ResolutionContext = null) -> int:
 		push_warning("Effect.resolve_numeric: unknown formula '" + str(value) + "', defaulting to 0")
 		return 0
 	return 0
+
+## Resolve the two power formulas that intentionally have different source
+## semantics. A queued ability source may use LKI after leaving its expected zones; a cast-time
+## source target is an ordinary target and never falls back to LKI.
+static func resolve_power_formula(value: String, source: CardData, game: MatchRuntime,
+		parameters: Dictionary) -> Variant:
+	if value == "Card.SourceTarget.Power":
+		var source_target: CardData = parameters.get("PowerSourceTarget")
+		if not source_target or not GameZone.is_in_play(
+				game.game_data.get_card_zone(source_target)):
+			return null
+		return source_target.power
+	if value == "Card.Source.Power":
+		if parameters.has("BoundSourceCardData") and parameters["BoundSourceCardData"] != source:
+			return null
+		var source_view: SourceCardView = resolve_source_view(parameters, source, game)
+		return source_view.power if source_view else null
+	return null
+
+## Resolve only the effect's registered source. The zone policy is required
+## metadata; callers cannot silently fall back to a broader default.
+static func resolve_source_view(parameters: Dictionary, source: CardData,
+		game: MatchRuntime) -> SourceCardView:
+	if parameters.has("BoundSourceCardData") and parameters["BoundSourceCardData"] != source:
+		return null
+	var zone_value: Variant = parameters.get(CardAbility.SOURCE_ZONES)
+	if not zone_value is Array:
+		return null
+	var zones: Array = []
+	zones.assign(zone_value)
+	return SourceCardView.resolve(source, game, zones)
+
+static func default_source_zones() -> Array:
+	return GameZone.parse_trigger_zones("Battlefield")
+
+static func source_event_owner(parameters: Dictionary, source: CardData,
+		game: MatchRuntime) -> GameEventScript.Owner:
+	if parameters.has("eventOwner"):
+		return GameEventScript.infer_owner(parameters, null)
+	var source_view: SourceCardView = resolve_source_view(parameters, source, game)
+	if not source_view:
+		return GameEventScript.Owner.UNASSIGNED
+	return GameEventScript.Owner.PLAYER if source_view.player_controlled else GameEventScript.Owner.OPPONENT
 
 ## Parse a Destination$ parameter into a specific GameZone enum value.
 ## Takes into account the controller of the source card to determine player vs opponent zones.
@@ -382,34 +426,129 @@ func _has_valid_affected_cards(parameters: Dictionary, game_context: MatchRuntim
 ## @param source_card_data: CardData - The card that is the source of this effect
 ## @param game_context: MatchRuntime - The game context for accessing game state
 ## @return: Array[CardData] - Selected cards
-func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false, cancellation_target: InteractionCoordinator.CancellationScope = null) -> Array[CardData]:
+func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, _selection_context: String, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false, cancellation_target: InteractionCoordinator.CancellationScope = null, selection_parameters: Dictionary = {}) -> Array[CardData]:
 	var selected_cards: Array[CardData] = []
-	
-	if choice_type == "Random":
+	var choice: String = choice_type.to_lower()
+	if choice != "player" and (selection_parameters.has("ChoiceMode") \
+			or selection_parameters.has("ChoiceMin") or selection_parameters.has("ChoiceMax")):
+		push_error("Effect: choice count controls require Choice$ Player")
+		_event_creation_failed = true
+		return []
+
+	if choice == "random":
 		# Shuffle and take first N cards
 		filtered_cards.shuffle()
-		for i in range(num_to_select):
+		for i: int in range(mini(maxi(num_to_select, 0), filtered_cards.size())):
 			selected_cards.append(filtered_cards[i])
-	elif choice_type == "Player":
+	elif choice == "player":
+		var limits: Dictionary = _player_choice_limits(selection_parameters, num_to_select, filtered_cards.size())
+		if limits.is_empty():
+			_event_creation_failed = true
+			return []
+		var minimum: int = limits["min"]
+		var maximum: int = limits["max"]
+		if minimum > filtered_cards.size() or maximum == 0:
+			return []
 		var request: SelectionRequest = SelectionRequest.new()\
 				.with_pool(filtered_cards)\
-				.with_count(num_to_select)\
+				.with_count(maximum)\
+				.with_min_count(minimum)\
+				.with_max_count(maximum)\
 				.with_description(valid_card_type)\
-				.with_context(selection_context)\
+				.with_context("instruction_choice")\
 				.with_source_card(source_card_data)
+		request.cancellation_target = cancellation_target
 		if optional_selection:
 			request.optional()
-			request.cancellation_target = cancellation_target
 		var result: Variant = await game_context.select_cards(request)
-		_event_creation_declined = result == null or (optional_selection and result.is_empty())
+		_event_creation_declined = result == null or (optional_selection and result is Array and result.is_empty())
 		# Match cancellation is distinguished from decline by the resolution context.
-		selected_cards.assign(result if result != null else [])
+		if result == null:
+			return []
+		if not result is Array or result.size() > maximum \
+				or (result.size() < minimum and not (optional_selection and result.is_empty())):
+			push_error("Effect: invalid player choice count")
+			_event_creation_failed = true
+			return []
+		for card: Variant in result:
+			if not card is CardData or card not in filtered_cards or card in selected_cards:
+				push_error("Effect: invalid player choice card")
+				_event_creation_failed = true
+				return []
+			selected_cards.append(card)
 	else:
 		# Default: take first N cards
-		for i in range(num_to_select):
+		for i: int in range(mini(maxi(num_to_select, 0), filtered_cards.size())):
 			selected_cards.append(filtered_cards[i])
 	
 	return selected_cards
+
+## ChoiceMin/ChoiceMax narrow, never replace, the selected mode's range.
+static func _player_choice_limits(parameters: Dictionary, requested: int, pool_size: int) -> Dictionary:
+	var mode: String = str(parameters.get("ChoiceMode", "Exact")).to_lower()
+	if mode not in ["exact", "upto", "atleast"]:
+		push_error("Effect: invalid ChoiceMode '" + mode + "'")
+		return {}
+	var lower_bound: int = 0
+	var upper_bound: int = -1
+	for key: String in ["ChoiceMin", "ChoiceMax"]:
+		if not parameters.has(key):
+			continue
+		var value: Variant = parameters[key]
+		if not value is int and not (value is String and value.is_valid_int()):
+			push_error("Effect: " + key + " must resolve to a nonnegative integer")
+			return {}
+		var number: int = int(value)
+		if number < 0:
+			push_error("Effect: " + key + " cannot be negative")
+			return {}
+		if key == "ChoiceMin":
+			lower_bound = number
+		else:
+			upper_bound = number
+	var count: int = maxi(requested, 0)
+	var minimum: int = count if mode in ["exact", "atleast"] else 0
+	var maximum: int = count if mode != "atleast" or requested < 0 \
+		else maxi(pool_size, maxi(count, lower_bound))
+	minimum = maxi(minimum, lower_bound)
+	if upper_bound >= 0:
+		maximum = mini(maximum, upper_bound)
+	if minimum > maximum:
+		push_error("Effect: inconsistent player choice bounds")
+		return {}
+	return {"min": minimum, "max": mini(maximum, pool_size)}
+
+## Bind target counts when targets are selected, not when the effect resolves.
+## Return both the frozen values and the same constraints used for card choices.
+static func target_choice_constraints(parameters: Dictionary, source: CardData,
+		game: MatchRuntime, pool_size: int) -> Dictionary:
+	var values: Dictionary = {}
+	for key: String in ["NumCard", "ChoiceMode", "ChoiceMin", "ChoiceMax"]:
+		if parameters.has(key):
+			values[key] = parameters[key]
+	for key: String in ["eventOwner", "eventOwnerRole", "ResolutionContext", "PreviousResult",
+			"PowerSourceTarget", "BoundSourceCardData", CardAbility.SOURCE_ZONES]:
+		if parameters.has(key):
+			values[key] = parameters[key]
+	if not values.has(CardAbility.SOURCE_ZONES):
+		values[CardAbility.SOURCE_ZONES] = default_source_zones()
+	if not values.has("PreviousResult") and values.has("ResolutionContext"):
+		values["PreviousResult"] = ResolutionContext.from_parameters(values).previous_result.to_dictionary()
+	_resolve_previous_values(values)
+	if not InstructionSequence._resolve_power_formulas(values, source, game):
+		return {}
+	var requested: Variant = values.get("NumCard", 1)
+	if not requested is int:
+		push_error("Effect: target count must resolve to an integer")
+		return {}
+	var limits: Dictionary = _player_choice_limits(values, requested, pool_size)
+	if limits.is_empty():
+		return {}
+	var frozen: Dictionary = {"NumCard": requested}
+	for key: String in ["ChoiceMode", "ChoiceMin", "ChoiceMax"]:
+		if values.has(key):
+			frozen[key] = values[key]
+	return {"parameters": frozen, "min": limits["min"], "max": limits["max"]}
 
 ## Filter and select cards from a list based on effect parameters
 ## Handles ValidCard filtering and Choice selection.
@@ -424,6 +563,8 @@ func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dicti
 	var valid_card: String = parameters.get("ValidCard", "Card")
 	var choice_type: String = parameters.get("Choice", "Random")
 	var num_cards: int = parameters.get("NumCard", 1)
+	optional_selection = optional_selection or bool(parameters.get("Optional", false)) \
+		or not bool(parameters.get("Mandatory", true))
 	
 	# Filter cards by ValidCard criteria using GameUtility's filtering
 	var criteria = GameUtility.parseCriteria(valid_card)
@@ -437,7 +578,8 @@ func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dicti
 		return []
 	
 	# Limit number of cards to available cards
-	var cards_to_select = min(num_cards, filtered_cards.size())
+	var cards_to_select: int = num_cards if choice_type.to_lower() == "player" \
+		else mini(maxi(num_cards, 0), filtered_cards.size())
 	
 	# Select cards using the selection method
 	var selected_cards = await select_cards_from_list(
@@ -449,7 +591,8 @@ func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dicti
 		source_card_data,
 		game_context,
 		optional_selection,
-		ResolutionContext.from_parameters(parameters).cancellation if optional_selection else null
+		ResolutionContext.from_parameters(parameters).cancellation,
+		parameters
 	)
 	
 	return selected_cards

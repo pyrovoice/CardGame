@@ -86,7 +86,7 @@ func _validate(command: PlayerCommand, executing: bool) -> String:
 		return "Finish the current selection first"
 	if _pending.has(command):
 		return "Command already queued"
-	if command.kind in [PlayerCommand.Kind.START_COMBAT, PlayerCommand.Kind.RESOLVE_COMBAT, PlayerCommand.Kind.END_TURN]:
+	if command.kind in [PlayerCommand.Kind.DECLARE_ATTACKERS, PlayerCommand.Kind.RESOLVE_COMBAT, PlayerCommand.Kind.END_TURN]:
 		if command.card != null:
 			return "Unexpected source card"
 		for pending: PlayerCommand in _pending:

@@ -5,13 +5,22 @@ class SpellTargetSelection:
 	var status: OperationResult.Status
 	# One slot per targeting effect; null preserves a skipped optional effect.
 	var targets: Array[CardData] = []
+	# Parallel slots for optional, independent source-power targets.
+	var source_targets: Array[CardData] = []
+	var target_groups: Array = []
+	var target_parameters: Array[Dictionary] = []
 	var success: bool:
 		get:
 			return status == OperationResult.Status.COMPLETED
 
-	func _init(p_status: OperationResult.Status, p_targets: Array[CardData] = []) -> void:
+	func _init(p_status: OperationResult.Status, p_targets: Array[CardData] = [],
+			p_source_targets: Array[CardData] = [], p_target_groups: Array = [],
+			p_target_parameters: Array[Dictionary] = []) -> void:
 		status = p_status
 		targets = p_targets.duplicate()
+		source_targets = p_source_targets.duplicate()
+		target_groups = p_target_groups.duplicate(true)
+		target_parameters = p_target_parameters.duplicate(true)
 
 # Comprehensive selection data structure for pre-specifying all card play choices
 class CardPlaySelections:
@@ -19,7 +28,12 @@ class CardPlaySelections:
 	var replace_target: CardData = null  # Target for Replace mechanism (if using Replace casting)
 	var sacrifice_targets: Array[CardData] = []  # Cards to sacrifice for SacrificePermanent costs
 	var spell_targets: Array[CardData] = []  # Targeting-effect slots; null skips an optional effect.
+	var spell_source_targets: Array[CardData] = []  # Independent source-power targets, parallel to spell_targets.
+	var spell_target_groups: Array = []
+	var spell_target_parameters: Array[Dictionary] = []
 	var ability_targets: Array[CardData] = []
+	## Distinguishes a deliberately empty target set from an unfilled selection.
+	var ability_targets_chosen: bool = false
 	var x_value: int = -1
 	var cancelled: bool = false
 	var failure_status: OperationResult.Status = OperationResult.Status.DECLINED
@@ -43,9 +57,14 @@ class CardPlaySelections:
 		"""Add a spell target"""
 		spell_targets.append(card_data)
 
+	func add_spell_source_target(card_data: CardData):
+		"""Add the independent source-power target for a spell instruction."""
+		spell_source_targets.append(card_data)
+
 	func has_selections() -> bool:
 		"""Check if any selections have been made"""
 		return (additional_cost_selections.size() > 0 or
 				replace_target != null or
 				sacrifice_targets.size() > 0 or
-				spell_targets.size() > 0)
+				spell_targets.size() > 0 or
+				spell_source_targets.size() > 0)

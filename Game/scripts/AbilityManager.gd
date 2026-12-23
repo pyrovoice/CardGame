@@ -47,14 +47,17 @@ func executeSpellEffect(card_data: CardData, effect: Dictionary, host: Object):
 func isValidCardCondition(condition: String, triggerSource_data: CardData, abilityOwner_data: CardData) -> bool:
 	return _abilities.isValidCardCondition(condition, triggerSource_data, abilityOwner_data)
 
-func evaluateCondition(condition: String, triggeringCard_data: CardData, game: MatchRuntime = null, compare_card_data: CardData = null) -> bool:
-	return _abilities.evaluateCondition(condition, triggeringCard_data, game, compare_card_data)
+func evaluateCondition(condition: String, triggeringCard_data: CardData, game: MatchRuntime,
+		compare_card_data: CardData, source_zones: Array) -> bool:
+	return _abilities.evaluateCondition(condition, triggeringCard_data, game, compare_card_data, source_zones)
 
-func _resolve_condition_value(ref: String, self_card: CardData, target_card: CardData):
-	return _abilities._resolve_condition_value(ref, self_card, target_card)
+func _resolve_condition_value(ref: String, self_card: CardData, target_card: CardData,
+		source_view: SourceCardView, game: MatchRuntime) -> Variant:
+	return _abilities._resolve_condition_value(ref, self_card, target_card, source_view, game)
 
-func _is_alone_at_location(card_data: CardData, game: MatchRuntime) -> bool:
-	return _abilities._is_alone_at_location(card_data, game)
+func _is_alone_at_location(card_data: CardData, game: MatchRuntime,
+		source_view: SourceCardView) -> bool:
+	return _abilities._is_alone_at_location(card_data, game, source_view)
 
 static func place_token_at_location(token_card: Card, location: Node3D):
 	"""Place the token card at the specified location"""

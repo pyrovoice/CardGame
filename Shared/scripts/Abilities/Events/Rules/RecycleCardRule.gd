@@ -14,7 +14,8 @@ func can_begin(game_context: MatchRuntime) -> bool:
 	if origin in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 		var graveyard: GameZone.e = event.parameters.get("RecycleFromZone", GameZone.e.UNKNOWN)
 		return card in game_context.game_data.get_cards_for_effect(
-			graveyard, event.source, event.parameters.get("GeneralControllerIsPlayer"))
+			graveyard, event.source, event.parameters.get("GeneralControllerIsPlayer"),
+			event.parameters.get(CardAbility.SOURCE_ZONES, Effect.default_source_zones()))
 	if origin not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
 		print("Cannot recycle a card outside its original graveyard")
 		return false
@@ -33,8 +34,12 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			else GameZone.e.EXILE_OPPONENT
 		var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
 		context.lineage.assign(active_lineage)
-		var result: OperationResult = await game_context.movement.resolve_move(
-			card, exile, origin, -1, "Recycle", event.source, context)
+		var request := MoveRequest.new(card, exile)
+		request.origin = origin
+		request.cause = "Recycle"
+		request.source = event.source
+		request.context = context
+		var result: OperationResult = await game_context.movement.resolve_move(request)
 		additional_records = result.events
 		if not result.success or card not in result.affected_cards \
 				or game_context.game_data.get_card_zone(card) not in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:

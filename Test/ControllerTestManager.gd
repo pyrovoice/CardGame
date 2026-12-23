@@ -1,9 +1,20 @@
 extends BaseTestManager
 class_name ControllerTestManager
 
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
 # No @onready - UI references will be set by TestGameRunner
 
 func requires_game(test_method: String) -> bool:
+	if test_method.begins_with("test_lki_"):
+		return false
+	if test_method.begins_with("test_saboteur_contract_") \
+			or test_method in [
+				"test_combat_reset_during_strikes_skips_postcombat_context",
+				"test_new_combat_generation_during_postcombat_preserves_start_and_locks",
+				"test_retreating_child_rests_but_does_not_fight_or_grow",
+			]:
+		return false
 	if test_method.begins_with("test_survivor_"):
 		return false
 	if test_method.begins_with("test_refresh_"):
@@ -87,6 +98,9 @@ func requires_game(test_method: String) -> bool:
 		"test_general_budget_allocation_uses_shared_shortfall_rules",
 		"test_location_count_casting_condition_uses_card_filters",
 		"test_location_cast_conditions_match_destination_and_payment",
+		"test_location_count_at_most_checks_all_local_zones",
+		"test_location_count_at_most_cast_eligibility",
+		"test_lieutenant_doom_local_duplicate",
 		"test_created_lieutenant_card_uses_assigned_budget_and_location",
 		"test_general_payment_precedes_effect_resolution",
 		"test_wrath_of_above_rejects_nonqualifying_locations_and_shortage",
@@ -943,6 +957,795 @@ func _runtime_creature(runtime: MatchRuntime, card_name: String, zone: GameZone.
 	template.goldCost = cost
 	return runtime.createCardData(template, zone, player_side)
 
+func _saboteur_contract_template() -> CardData:
+	return get_test_card_template("declaration saboteur")
+
+func _saboteur_scheduled_summary(records: Array) -> Array:
+	var summary: Array = []
+	for pending: Dictionary in records:
+		var instructions: Array = pending.get("instructions", [])
+		if pending.get("timing_event") != &"TurnResourcesReady" or instructions.size() != 1 \
+				or instructions[0].get("effect_type") != EffectType.Type.LOSE_GOLD:
+			continue
+		var parameters: Dictionary = instructions[0].get("effect_parameters", {})
+		var snapshot: Dictionary = pending.get("schedule_context", {})
+		summary.append([
+			parameters.get("Amount"), pending.get("location_index"),
+			pending.get("scope_filters", {}).get("Recipient"),
+			pending.get("controller"), pending.get("controller_role"),
+			parameters.get("_EffectRecipient"), pending.get("recipient_location_index"),
+			snapshot.get("SourceControllerIsPlayer"), snapshot.get("SourceControllerRole"),
+			snapshot.get("SourceLocationIndex"),
+		])
+	return summary
+
+func _saboteur_pending_summary(data: GameData) -> Array:
+	return _saboteur_scheduled_summary(data.scheduled_effects)
+
+func _saboteur_contract_damage(runtime: MatchRuntime, index: int, amount: int, by_player: bool) -> void:
+	var event := Effect.GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+		"LocationIndex": index, "NumDamage": amount, "PlayerDamage": by_player,
+		"Cause": "Effect", "eventOwner": Effect.GameEventScript.Owner.PLAYER if by_player else Effect.GameEventScript.Owner.OPPONENT,
+	}, null)
+	await runtime.event_resolver.resolve(event, runtime)
+
+func test_saboteur_contract_attacker_declaration_precedes_combat() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_saboteur_attacker_declaration(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_saboteur_attacker_declaration(runtime: MatchRuntime) -> bool:
+	var template: CardData = _saboteur_contract_template()
+	var player: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var opponent: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var camper: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var neighbor: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_2, true)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var declarations: Array[CardData] = []
+	var strikes: Array[CardData] = []
+	var windows: Array[String] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declarations.append(card))
+	runtime.before_strike.connect(func(_card: CardData, _zone: GameZone.e) -> void: windows.append("Combat"))
+	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	runtime.end_of_combat.connect(func(_card: CardData, _zone: GameZone.e) -> void: windows.append("Post-combat"))
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([declarations, opponent.current_zone, location.damage_received(false),
+			location.damage_received(true), location.lingering_effects.size(), strikes, windows,
+			player.getDamage(), opponent.getDamage(), runtime.data.has_fight_result(0)],
+			[[player, opponent], GameZone.e.COMBAT_OPPONENT_1, 1, 1, 2, [], [], 0, 0, false],
+			"First click deploys opponents and resolves both declaration effects, without strikes or a combat result"):
+		return false
+	if not assert_test_true(player.hasAttackedThisTurn and not camper.hasAttackedThisTurn
+			and not neighbor.hasAttackedThisTurn,
+			"Only declared player fighters are marked as having attacked"):
+		return false
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	return assert_test_equal([declarations, location.damage_received(false), location.damage_received(true),
+			strikes, windows, player.getDamage(), opponent.getDamage(),
+			camper.current_zone, neighbor.current_zone],
+			[[player, opponent], 1, 1, [player, opponent], ["Combat", "Post-combat"], 2, 2,
+				GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_2],
+			"Second click strikes without repeating declaration damage; campers and other locations never declare")
+
+func test_saboteur_contract_removed_declarer_does_not_trigger() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(runtime, "Declaration remover", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var later: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	var remove := TriggeredAbility.new(first, TriggeredAbility.GameEventType.ATTACK_DECLARED, EffectType.Type.DESTROY)
+	remove.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	remove.effect_parameters = {"Targets": [later]}
+	first.triggered_abilities.append(remove)
+	remove.register_to_game(runtime)
+	var declarations: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declarations.append(card))
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([declarations, later.current_zone,
+			runtime.data.get_combat_location(0).damage_received(false),
+			runtime.data.get_combat_location(0).lingering_effects.size()],
+			[[first], GameZone.e.GRAVEYARD_PLAYER, 0, 0],
+			"A fighter removed by an earlier declaration effect must not subsequently declare or create a lingering")
+	remove.effect_parameters.erase("Targets")
+	runtime.shutdown()
+	return passed
+
+func test_saboteur_contract_declaration_reset_stops_and_unlocks() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(runtime, "Declaration resetter", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var later: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var declarations: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void:
+		declarations.append(card)
+		if card == first:
+			location.reset_life())
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([declarations, later.current_zone,
+			location.lingering_effects.size(), location.isCombatStarted, location.isCombatResolved.value,
+			runtime.data.has_fight_result(0), runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1),
+			runtime.playerControlLock.isLocked()],
+			[[first], GameZone.e.COMBAT_PLAYER_1, 0, false, false, false, false, false, false],
+			"A location reset interrupts declaration without later triggers, a combat result, or stale formation/control locks")
+	runtime.shutdown()
+	return passed
+
+func test_saboteur_contract_two_attacks_snapshot_and_budget() -> bool:
+	var port := _CaptureDeferralPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_saboteur_contract_two_attacks(runtime, port)
+	port.on_begin_combat = Callable()
+	runtime.shutdown()
+	return passed
+
+func _check_saboteur_contract_two_attacks(runtime: MatchRuntime, port: _CaptureDeferralPresentation) -> bool:
+	var template: CardData = _saboteur_contract_template()
+	if not assert_test_not_null(template, "The test-owned Saboteur DSL must parse"):
+		return false
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var first: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var second: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var drawn: CardData = _runtime_creature(runtime, "Decision draw", GameZone.e.DECK_PLAYER, true, 1)
+	var watcher: CardData = _runtime_creature(runtime, "Later damage watcher", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
+	var later := TriggeredAbility.new(watcher, TriggeredAbility.GameEventType.END_OF_COMBAT, EffectType.Type.DEAL_DAMAGE)
+	later.effect_parameters = {"Targets": [watcher], "LocationIndex": 0, "NumDamage": 1, "PlayerDamage": true}
+	watcher.triggered_abilities.append(later)
+	later.register_to_game(runtime)
+	await _saboteur_contract_damage(runtime, 0, 1, true)
+	await _saboteur_contract_damage(runtime, 1, 4, false)
+	var at_strikes: Array = []
+	port.on_begin_combat = func() -> void:
+		at_strikes.append([location.opponent_effect_damage_received, location.lingering_effects.size(),
+			location.lingering_effects.all(func(card: CardData) -> bool:
+				return card._types.is_empty() and card != first and card != second)])
+	var returns: Array = []
+	port.on_move = func(card: CardData, _origin: GameZone.e, destination: GameZone.e) -> void:
+		if card in [first, second] and destination == GameZone.e.LOCATION_1_PLAYER_CAMP:
+			returns.append([drawn.current_zone, runtime.data.fight_result(0),
+				location.damage_received(false), location.damage_received(true)])
+	var queued_lingerings: Array = []
+	var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
+		var entries: Array = []
+		for queued: ResolvableQueue.QueuedResolvable in runtime.trigger_queue.get_all_resolvables():
+			if queued.ability is LingeringEffect and queued.ability.timing_event == &"CombatCompleted":
+				entries.append([queued.source_card_data, queued.event_context.get("EventContext", {}).get("PlayerDamage")])
+		queued_lingerings.append(entries)
+	runtime.end_of_combat.connect(on_end)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.end_of_combat.disconnect(on_end)
+	port.on_move = Callable()
+	later.effect_parameters.erase("Targets")
+	if not assert_test_equal(at_strikes, [[3, 2, true]],
+			"Both attacks deal effect damage and create independent visible lingerings before strikes"):
+		return false
+	if not assert_test_equal(returns, [[GameZone.e.HAND_PLAYER, 1, 7, 0],
+			[GameZone.e.HAND_PLAYER, 1, 7, 0]],
+			"The all-damage decision and win draw precede both returns and later triggered damage"):
+		return false
+	if not assert_test_true(queued_lingerings.size() == 1 and queued_lingerings[0].size() == 2
+			and queued_lingerings[0][0][0] != queued_lingerings[0][1][0]
+			and queued_lingerings[0][0][1] == 7 and queued_lingerings[0][1][1] == 7,
+			"Two distinct lingering stack entries must retain the same decision snapshot"):
+		return false
+	if not assert_test_equal([location.opponent_effect_damage_received, location.opponent_combat_damage_received,
+			_saboteur_pending_summary(runtime.data),
+			location.lingering_effects.size()],
+			[4, 4, [
+				[7, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0],
+				[7, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0],
+			], 0], "Later damage cannot change either independent seven-damage snapshot"):
+		return false
+	var copy: GameData = runtime.data.duplicate_state()
+	if not assert_test_equal([_saboteur_pending_summary(copy),
+			copy.get_combat_location(0).opponent_effect_damage_received,
+			copy.get_combat_location(0).opponent_combat_damage_received], [
+				_saboteur_pending_summary(runtime.data), 4, 4,
+			],
+			"Copied state retains pending loss and the separated damage counters"):
+		return false
+	var serialized_losses: Array = copy.serialize().get("scheduled_effects", [])
+	if not assert_test_equal(_saboteur_scheduled_summary(serialized_losses),
+			_saboteur_pending_summary(runtime.data),
+			"Serialization preserves each pending loss independently"):
+		return false
+	var opponent_gold_before_setup: int = runtime.data.lieutenant_datas[0].gold.value
+	runtime.data.setOpponentGold()
+	if not assert_test_equal([_saboteur_pending_summary(runtime.data),
+			runtime.data.lieutenant_datas[0].gold.value > opponent_gold_before_setup],
+			[_saboteur_pending_summary(copy), true],
+			"Opponent budget setup must not resolve or consume the pending losses"):
+		return false
+	await runtime.turns.start_turn(false)
+	if not assert_test_equal([runtime.data.lieutenant_datas[0].gold.value,
+			runtime.data.lieutenant_datas[1].gold.value, _saboteur_pending_summary(runtime.data),
+			location.damage_received(false), runtime.data.get_combat_location(1).damage_received(true)],
+			[-11, 3, [], 0, 0], "Next turn consumes the local losses once, permits negative gold and resets turn damage; actual %s" % [
+				[runtime.data.lieutenant_datas[0].gold.value, runtime.data.lieutenant_datas[1].gold.value,
+					_saboteur_pending_summary(runtime.data), location.damage_received(false),
+					runtime.data.get_combat_location(1).damage_received(true)]]):
+		return false
+	runtime.data.setOpponentGold()
+	if not assert_test_equal(runtime.data.lieutenant_datas[0].gold.value, 4,
+			"The loss is not charged again on the next budget calculation"):
+		return false
+	copy.reset_game()
+	return assert_test_equal([_saboteur_pending_summary(copy),
+			copy.get_combat_location(0).damage_received(false),
+			_saboteur_pending_summary(runtime.data)], [[], 0, []],
+			"Match reset clears copied pending loss and turn damage")
+
+func test_saboteur_contract_win_tie_and_opponent_win() -> bool:
+	for opposing_damage: int in [0, 1, 2]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_saboteur_contract_outcome(runtime, opposing_damage)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_saboteur_contract_outcome(runtime: MatchRuntime, opposing_damage: int) -> bool:
+	var attacker: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	var blocker: CardData = _runtime_creature(runtime, "Durable blocker", GameZone.e.COMBAT_OPPONENT_1, false, 0)
+	blocker._toughness = 10
+	var drawn: CardData = _runtime_creature(runtime, "Outcome draw", GameZone.e.DECK_PLAYER, true, 1)
+	await _saboteur_contract_damage(runtime, 0, opposing_damage, false)
+	await _saboteur_contract_damage(runtime, 1, 5, false)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var winner: int = 1 if opposing_damage == 0 else (0 if opposing_damage == 1 else -1)
+	return assert_test_equal([runtime.data.fight_result(0), _saboteur_pending_summary(runtime.data), drawn.current_zone,
+			runtime.data.get_combat_location(0).lingering_effects.size(), attacker.current_zone],
+			[winner, [[1, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0]]
+				if winner == 1 else [],
+			GameZone.e.HAND_PLAYER if winner == 1 else GameZone.e.DECK_PLAYER,
+			0, GameZone.e.LOCATION_1_PLAYER_CAMP],
+			"Pre-combat effect damage determines a local win, tie or loss; only a win draws and schedules the penalty (%d)" % opposing_damage)
+
+func test_saboteur_contract_source_leaves_after_attack() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_saboteur_contract_source_leaves(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_saboteur_contract_source_leaves(runtime: MatchRuntime) -> bool:
+	var attacker: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, attacker)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	if not assert_test_equal([location.opponent_effect_damage_received, location.lingering_effects.size()], [1, 1],
+			"The attack must create a visible lingering before the source leaves"):
+		return false
+	await runtime.execute_move_card(attacker, GameZone.e.GRAVEYARD_PLAYER)
+	_runtime_creature(runtime, "Replacement fighter", GameZone.e.COMBAT_PLAYER_1, true, 2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	return assert_test_equal([attacker.current_zone, runtime.data.fight_result(0),
+			_saboteur_pending_summary(runtime.data), location.lingering_effects.size()],
+			[GameZone.e.GRAVEYARD_PLAYER, 1,
+			[[3, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0]], 0],
+			"The independent lingering survives its source and uses the completed combat snapshot")
+
+func test_saboteur_contract_prevented_attack_damage() -> bool:
+	var port := _CaptureDeferralPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var attacker: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	_runtime_creature(runtime, "Unprevented fighter", GameZone.e.COMBAT_PLAYER_1, true, 3)
+	var replacement := _TrampleDamageReplacement.new(attacker, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
+	replacement.mode = "location_prevent"
+	runtime.replacements.register_replacement_effect(replacement)
+	var lingering_counts: Array[int] = []
+	port.on_begin_combat = func() -> void:
+		lingering_counts.append(runtime.data.get_combat_location(0).lingering_effects.size())
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	port.on_begin_combat = Callable()
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal([lingering_counts, location.opponent_effect_damage_received,
+			location.opponent_combat_damage_received, runtime.data.fight_result(0),
+			_saboteur_pending_summary(runtime.data)], [[1], 0, 3, 1,
+			[[3, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0]]],
+			"Prevention excludes the Saboteur's damage but does not prevent its independent lingering")
+	runtime.shutdown()
+	return passed
+
+func test_saboteur_contract_replaced_damage_counts_actual_amount() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var attacker: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	var replacement := _TrampleDamageReplacement.new(attacker, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
+	replacement.mode = "location_increase"
+	runtime.replacements.register_replacement_effect(replacement)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal([location.opponent_effect_damage_received,
+			location.opponent_combat_damage_received, runtime.data.fight_result(0),
+			_saboteur_pending_summary(runtime.data)], [4, 4, 1,
+			[[8, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0]]],
+			"Replacement-modified effect and combat damage use actual amounts in the snapshot")
+	runtime.shutdown()
+	return passed
+
+func test_saboteur_contract_necromancers_hand_uses_all_damage() -> bool:
+	for player_pre_damage: int in [3, 0]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_saboteur_contract_hand(runtime, player_pre_damage)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_saboteur_contract_hand(runtime: MatchRuntime, player_pre_damage: int) -> bool:
+	var hand: CardData = runtime.createCardData(_necromancers_hand_template(), GameZone.e.HAND_AGGRO, false)
+	if not assert_test_true(await runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_1, null, false),
+			"Hand must cast through the ordinary coordinator"):
+		return false
+	var victim: CardData = _runtime_creature(runtime, "Hand grave fixture", GameZone.e.GRAVEYARD_PLAYER, true, 1)
+	var draw: CardData = _runtime_creature(runtime, "Hand draw fixture", GameZone.e.DECK_PLAYER, true, 1)
+	if player_pre_damage > 0:
+		await _saboteur_contract_damage(runtime, 0, player_pre_damage, true)
+		_runtime_creature(runtime, "Opponent combat damage", GameZone.e.COMBAT_OPPONENT_1, false, 2)
+	else:
+		await _saboteur_contract_damage(runtime, 0, 2, false)
+		_runtime_creature(runtime, "Player combat damage", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var player_wins: bool = player_pre_damage > 0
+	return assert_test_equal([runtime.data.fight_result(0), victim.current_zone, draw.current_zone,
+			runtime.data.get_combat_location(0).lingering_effects.size()],
+			[1 if player_wins else -1, GameZone.e.GRAVEYARD_PLAYER if player_wins else GameZone.e.GRAVEYARD_OPPONENT,
+			GameZone.e.HAND_PLAYER if player_wins else GameZone.e.DECK_PLAYER, 0],
+			"Hand uses total effect plus combat damage, not the combat-only leader")
+
+func test_saboteur_contract_opponent_stacked_snapshot_turn_and_copy() -> bool:
+	var port := _CaptureDeferralPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_saboteur_contract_opponent_stacked(runtime, port)
+	port.on_begin_combat = Callable()
+	runtime.shutdown()
+	return passed
+
+func _check_saboteur_contract_opponent_stacked(runtime: MatchRuntime, port: _CaptureDeferralPresentation) -> bool:
+	var template: CardData = _saboteur_contract_template()
+	if not assert_test_not_null(template, "The opponent Saboteur fixture must parse"):
+		return false
+	runtime.data.player_gold.value = 20
+	var location: CombatLocationData = runtime.data.get_combat_location(1)
+	var lieutenant: CardData = runtime.createCardData(template, GameZone.e.COMBAT_OPPONENT_2, false)
+	lieutenant.lieutenant_role = "control"
+	var general: CardData = runtime.createCardData(template, GameZone.e.COMBAT_OPPONENT_2, false)
+	general.played_by_general = true
+	var draw: CardData = _runtime_creature(runtime, "Opponent win draw fixture", GameZone.e.DECK_PLAYER, true, 1)
+	var watcher: CardData = _runtime_creature(runtime, "Opponent later damage", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 3)
+	watcher.lieutenant_role = "control"
+	var later := TriggeredAbility.new(watcher, TriggeredAbility.GameEventType.END_OF_COMBAT, EffectType.Type.DEAL_DAMAGE)
+	later.effect_parameters = {"Targets": [watcher], "LocationIndex": 1, "NumDamage": 1, "PlayerDamage": false}
+	watcher.triggered_abilities.append(later)
+	later.register_to_game(runtime)
+	await _saboteur_contract_damage(runtime, 1, 1, false)
+	await _saboteur_contract_damage(runtime, 1, 2, true)
+	await _saboteur_contract_damage(runtime, 0, 5, true)
+	var before_strikes: Array = []
+	port.on_begin_combat = func() -> void:
+		before_strikes.append([location.player_effect_damage_received, location.opponent_effect_damage_received,
+			location.lingering_effects.size(), runtime.data.player_gold.value,
+			location.lingering_effects.all(func(card: CardData) -> bool:
+				return card._types.is_empty() and not card.playerControlled)])
+	var queued_entries: Array = []
+	var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
+		var entries: Array = []
+		for queued: ResolvableQueue.QueuedResolvable in runtime.trigger_queue.get_all_resolvables():
+			if queued.ability is LingeringEffect and queued.ability.timing_event == &"CombatCompleted":
+				entries.append([queued.source_card_data, queued.event_context.get("EventContext", {}).get("PlayerDamage"),
+					queued.event_context.get("EventContext", {}).get("OpponentDamage")])
+		queued_entries.append(entries)
+	runtime.end_of_combat.connect(on_end)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
+	runtime.end_of_combat.disconnect(on_end)
+	port.on_begin_combat = Callable()
+	later.effect_parameters.erase("Targets")
+	if not assert_test_equal(before_strikes, [[3, 2, 2, 20, true]],
+			"Both General and Lieutenant attacks damage the player's local life and create visible lingerings"):
+		return false
+	if not assert_test_true(queued_entries.size() == 1 and queued_entries[0].size() == 2
+			and queued_entries[0][0][0] != queued_entries[0][1][0]
+			and queued_entries[0][0].slice(1) == [2, 7] and queued_entries[0][1].slice(1) == [2, 7],
+			"Both independent opponent lingerings must queue the seven-damage decision snapshot"):
+		return false
+	if not assert_test_equal([runtime.data.fight_result(1), draw.current_zone, location.player_combat_damage_received,
+			location.player_effect_damage_received, location.opponent_effect_damage_received,
+			runtime.data.player_gold.value, _saboteur_pending_summary(runtime.data), location.lingering_effects.size()],
+			[-1, GameZone.e.DECK_PLAYER, 4, 4, 2, 20, [
+				[7, 1, GameEventScript.Owner.PLAYER, GameEventScript.Owner.OPPONENT, "", "OpponentAtLocation", 1, false, "", 1],
+				[7, 1, GameEventScript.Owner.PLAYER, GameEventScript.Owner.OPPONENT, "control", "OpponentAtLocation", 1, false, "control", 1],
+			], 0],
+			"Opponent win schedules two seven-gold player losses; later damage cannot enlarge the snapshot: %s" % [
+				_saboteur_pending_summary(runtime.data)]):
+		return false
+	var copy: GameData = runtime.data.duplicate_state()
+	if not assert_test_equal([_saboteur_pending_summary(copy), copy.player_gold.value,
+			copy.get_combat_location(1).player_combat_damage_received,
+			copy.get_combat_location(1).player_effect_damage_received,
+			_saboteur_scheduled_summary(copy.serialize().get("scheduled_effects", []))],
+			[_saboteur_pending_summary(runtime.data), 20, 4, 4, _saboteur_pending_summary(runtime.data)],
+			"Copy and serialization preserve both pending player losses and the damage ledger"):
+		return false
+	copy.start_new_turn()
+	copy.start_new_turn()
+	copy.setOpponentGold()
+	if not assert_test_equal([_saboteur_pending_summary(copy), copy.player_gold.value,
+			_saboteur_pending_summary(runtime.data)], [_saboteur_pending_summary(runtime.data), 20,
+			_saboteur_pending_summary(runtime.data)],
+			"Data setup and turn counters do not resolve pending loss records"):
+		return false
+	var reset_copy: GameData = runtime.data.duplicate_state()
+	reset_copy.reset_game()
+	if not assert_test_equal([_saboteur_pending_summary(reset_copy), reset_copy.player_gold.value,
+			reset_copy.get_combat_location(1).damage_received(true), _saboteur_pending_summary(runtime.data)],
+			[[], 3, 0, _saboteur_pending_summary(runtime.data)],
+			"Reset clears the copy without altering the original pending player losses"):
+		return false
+	runtime.data.player_gold.value = 3
+	var prevent_first := _PreventFirstLoseGoldReplacement.new(watcher,
+		{"EventType": EffectType.Type.LOSE_GOLD}, {})
+	runtime.replacements.register_replacement_effect(prevent_first)
+	var loss_observer := _SaboteurOrderingObserver.new(watcher, {"EventType": EffectType.Type.LOSE_GOLD}, {})
+	runtime.replacements.register_replacement_effect(loss_observer)
+	await runtime.turns.start_turn(false)
+	runtime.replacements.unregister_replacement_effect(prevent_first)
+	runtime.replacements.unregister_replacement_effect(loss_observer)
+	if not assert_test_equal([runtime.data.player_gold.value, _saboteur_pending_summary(runtime.data),
+			prevent_first.fire_count, loss_observer.observations.size(), location.damage_received(true),
+			runtime.data.get_combat_location(0).damage_received(false)],
+			[-4, [], 1, 1, 0, 0],
+			"Next turn intercepts the first independent loss, applies the second to the player, and permits negative gold"):
+		return false
+	if not assert_test_equal(loss_observer.observations.map(func(entry: Array) -> Array:
+			return entry.slice(0, 5)),
+			[[7, GameEventScript.Owner.OPPONENT, "", 3, 0]],
+			"The remaining opponent-controlled loss resolves against the player after turn setup"):
+		return false
+	for card: CardData in [lieutenant, general, watcher]:
+		await runtime.execute_move_card(card, GameZone.e.GRAVEYARD_OPPONENT)
+	await runtime.turns.start_turn(false)
+	return assert_test_equal([runtime.data.player_gold.value, _saboteur_pending_summary(runtime.data)],
+			[-4, []], "The subsequent turn must not deduct either consumed loss again; actual %s" % [
+				[runtime.data.player_gold.value, _saboteur_pending_summary(runtime.data)]])
+
+func test_saboteur_contract_opponent_win_tie_and_loss() -> bool:
+	for player_pre_damage: int in [0, 1, 2]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_saboteur_contract_opponent_outcome(runtime, player_pre_damage)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_saboteur_contract_opponent_outcome(runtime: MatchRuntime, player_pre_damage: int) -> bool:
+	var attacker: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_OPPONENT_1, false)
+	attacker.lieutenant_role = "aggro"
+	attacker.playerOwned = true
+	var blocker: CardData = _runtime_creature(runtime, "Player durable blocker", GameZone.e.COMBAT_PLAYER_1, true, 0)
+	blocker._toughness = 10
+	var draw: CardData = _runtime_creature(runtime, "Opponent outcome draw", GameZone.e.DECK_PLAYER, true, 1)
+	await _saboteur_contract_damage(runtime, 0, player_pre_damage, true)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var winner: int = -1 if player_pre_damage == 0 else (0 if player_pre_damage == 1 else 1)
+	return assert_test_equal([runtime.data.fight_result(0), _saboteur_pending_summary(runtime.data),
+			runtime.data.player_gold.value, draw.current_zone,
+			runtime.data.get_combat_location(0).lingering_effects.size()],
+			[winner, [[1, 0, GameEventScript.Owner.PLAYER, GameEventScript.Owner.OPPONENT, "aggro", "OpponentAtLocation", 0, false, "aggro", 0]]
+				if winner == -1 else [], 3,
+			GameZone.e.HAND_PLAYER if winner == 1 else GameZone.e.DECK_PLAYER, 0],
+			"Control, not ownership, determines the opponent attack; only its local win schedules player gold loss (%d)" % player_pre_damage)
+
+class _SaboteurOrderingObserver extends ReplacementEffect:
+	var observations: Array = []
+
+	func apply_modification(context: Dictionary, runtime: MatchRuntime) -> Dictionary:
+		var aggro: LieutenantData = runtime.data.get_lieutenant_data_by_role("aggro")
+		observations.append([
+			context.get("Amount"), context.get("eventOwner"), context.get("eventOwnerRole", ""),
+			runtime.data.player_gold.value, aggro.gold.value, context.get("SourceCard"),
+			context.get("LocationIndex"), context.get("Timing"),
+		])
+		return context
+
+class _PreventFirstLoseGoldReplacement extends ReplacementEffect:
+	var fire_count: int = 0
+
+	func applies_to_specific(_context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return fire_count == 0
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		fire_count += 1
+		context["event_was_replaced"] = true
+		return context
+
+func test_saboteur_contract_post_combat_stack_before_capture() -> bool:
+	var port := _CaptureDeferralPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_saboteur_contract_post_combat_stack(runtime, port)
+	port.on_move = Callable()
+	runtime.shutdown()
+	return passed
+
+func test_combat_reset_during_strikes_skips_postcombat_context() -> bool:
+	for reset_event: String in ["BeforeStrike", "Strike"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_combat_reset_skips_postcombat(runtime, reset_event)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_new_combat_generation_during_postcombat_preserves_start_and_locks() -> bool:
+	var all_passed: bool = true
+	for restart_window: String in ["Rest", "Return"]:
+		var port := _CaptureDeferralPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_new_combat_generation_during_postcombat(runtime, port, restart_window)
+		port.on_move = Callable()
+		runtime.shutdown()
+		all_passed = passed and all_passed
+	return all_passed
+
+func _check_new_combat_generation_during_postcombat(runtime: MatchRuntime,
+		port: _CaptureDeferralPresentation, restart_window: String) -> bool:
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var first: CardData = _runtime_creature(runtime, "First generation fighter",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var second: CardData = _runtime_creature(runtime, "Remaining generation fighter",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var camper: CardData = _runtime_creature(runtime, "Generation rest callback",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
+	camper.damage = 1
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var old_generation: int = location.combat_generation
+	var old_reset_revision: int = location.reset_revision
+	var restarts: Array = []
+	var returns: Array[CardData] = []
+	var endings: Array = []
+	var restart: Callable = func() -> void:
+		if not restarts.is_empty():
+			return
+		# Reopen the location for a genuine new start, without resetting life
+		# or turn state. There are no opponent campers, so declare_attackers finishes
+		# synchronously in this presentation callback.
+		location.isCombatStarted = false
+		location.isCombatResolved.value = false
+		runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+		restarts.append([location.combat_generation, location.reset_revision,
+			location.isCombatStarted,
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1)])
+	var on_rest: Callable = func(card: CardData) -> void:
+		if restart_window == "Rest" and card == camper:
+			restart.call()
+	var on_end: Callable = func(card: CardData, zone: GameZone.e) -> void:
+		endings.append([card, zone])
+	port.on_move = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card in [first, second] and origin == GameZone.e.COMBAT_PLAYER_1 \
+				and destination == GameZone.e.LOCATION_1_PLAYER_CAMP:
+			returns.append(card)
+			if restart_window == "Return" and card == first:
+				restart.call()
+	runtime.card_rested.connect(on_rest)
+	runtime.end_of_combat.connect(on_end)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.card_rested.disconnect(on_rest)
+	runtime.end_of_combat.disconnect(on_end)
+	port.on_move = Callable()
+	if not assert_test_equal(restarts, [[old_generation + 1, old_reset_revision, true, true, true]],
+			"%s callback must synchronously start a newer generation without a location reset" % restart_window):
+		return false
+	var actual: Array = [returns, first.current_zone, second.current_zone,
+			location.isCombatStarted, location.isCombatResolved.value,
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1), endings]
+	return assert_test_equal(actual,
+		[[] if restart_window == "Rest" else [first],
+			GameZone.e.COMBAT_PLAYER_1 if restart_window == "Rest" else GameZone.e.LOCATION_1_PLAYER_CAMP,
+			GameZone.e.COMBAT_PLAYER_1, true, false, true, true, []],
+		"%s restart stops old returns and END_OF_COMBAT without clearing the newer start or either lock; actual %s" % [
+			restart_window, actual])
+
+func _check_combat_reset_skips_postcombat(runtime: MatchRuntime, reset_event: String) -> bool:
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var fighter: CardData = _runtime_creature(runtime, "Reset-window fighter",
+		GameZone.e.COMBAT_PLAYER_1, true, 3)
+	var camped: CardData = _runtime_creature(runtime, "Reset-window camper",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 4)
+	camped.damage = 2
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_true(location.isCombatStarted
+			and runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1)
+			and runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1),
+			"%s fixture must start combat with both rows locked before reset" % reset_event):
+		return false
+	var rests: Array[CardData] = []
+	var returns: Array = []
+	var end_combat_events: Array = []
+	var on_rest: Callable = func(card: CardData) -> void:
+		rests.append(card)
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == fighter and origin == GameZone.e.COMBAT_PLAYER_1 \
+				and destination == GameZone.e.LOCATION_1_PLAYER_CAMP:
+			returns.append([origin, destination])
+	var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
+		end_combat_events.append([_card, _zone])
+	runtime.card_rested.connect(on_rest)
+	runtime.card_changed_zones.connect(on_zone)
+	runtime.end_of_combat.connect(on_end)
+	var reset: Callable = func(_card: CardData, _zone: GameZone.e = GameZone.e.UNKNOWN) -> void:
+		location.reset_life()
+	if reset_event == "BeforeStrike":
+		runtime.before_strike.connect(reset, CONNECT_ONE_SHOT)
+	else:
+		runtime.strike.connect(func(card: CardData) -> void:
+			if card == fighter:
+				location.reset_life(), CONNECT_ONE_SHOT)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	if runtime.before_strike.is_connected(reset):
+		runtime.before_strike.disconnect(reset)
+	runtime.card_rested.disconnect(on_rest)
+	runtime.card_changed_zones.disconnect(on_zone)
+	runtime.end_of_combat.disconnect(on_end)
+	if not assert_test_false(runtime.data.has_fight_result(0),
+			"%s reset must leave no fight result, including no recorded tie" % reset_event):
+		return false
+	return assert_test_equal([
+		fighter.current_zone, camped.current_zone,
+		camped.getDamage(), rests, returns, end_combat_events,
+		location.isCombatStarted,
+		runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
+		runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1),
+	], [
+		GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_1_PLAYER_CAMP,
+		2, [], [], [], false, false, false,
+	], "%s reset skips rest, return and END_OF_COMBAT, closes combat and unlocks both rows" % reset_event)
+
+func test_retreating_child_rests_but_does_not_fight_or_grow() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_retreating_child_combat_context(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_retreating_child_combat_context(runtime: MatchRuntime) -> bool:
+	var template := CardData.new()
+	template.cardName = "Test Child with Combat Growth"
+	template.addType(CardData.CardType.CREATURE)
+	template.addSubtype("Punglynd")
+	template.addSubtype("Child")
+	template._power = 2
+	template._toughness = 5
+	var retreater: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var participant: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	var blocker: CardData = _runtime_creature(runtime, "Child combat blocker",
+		GameZone.e.COMBAT_OPPONENT_1, false, 1)
+	blocker._toughness = 5
+	retreater.damage = 2
+	var retreat := TriggeredAbility.new(retreater, TriggeredAbility.GameEventType.BEFORE_STRIKE,
+		EffectType.Type.MOVE_CARD)
+	retreat.effect_parameters = {
+		"Origin": "Battlefield", "Destination": "Battlefield", "Targets": [retreater],
+	}
+	retreater.triggered_abilities.append(retreat)
+	retreat.register_to_game(runtime)
+	for child: CardData in [retreater, participant]:
+		var grow := TriggeredAbility.new(child, TriggeredAbility.GameEventType.END_OF_COMBAT,
+			EffectType.Type.ADD_TYPE)
+		grow.trigger_conditions[TriggeredAbility.TriggerCondition.CONDITION] = "Self.Fought+ThisCombat"
+		grow.effect_parameters = {"Targets": [child], "Types": "Grown-up", "Duration": "Permanent"}
+		child.triggered_abilities.append(grow)
+		grow.register_to_game(runtime)
+	var transitions: Array = []
+	var fought_at_end: Array = []
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card in [retreater, participant]:
+			transitions.append([card, origin, destination])
+	var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
+		fought_at_end.append([runtime.combat.did_fight(retreater), runtime.combat.did_fight(participant)])
+	runtime.card_changed_zones.connect(on_zone)
+	runtime.end_of_combat.connect(on_end)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.card_changed_zones.disconnect(on_zone)
+	runtime.end_of_combat.disconnect(on_end)
+	if not assert_test_equal([retreater.current_zone, retreater.getDamage(),
+			retreater.hasSubtype("Grown-up"), participant.current_zone,
+			participant.getDamage(), participant.hasSubtype("Grown-up"), blocker.getDamage()],
+			[GameZone.e.LOCATION_1_PLAYER_CAMP, 1, false, GameZone.e.LOCATION_1_PLAYER_CAMP,
+				1, true, 2],
+			"BEFORE_STRIKE retreat rests without participating; only a post-damage participant grows"):
+		return false
+	if not assert_test_equal(transitions, [[participant, GameZone.e.COMBAT_PLAYER_1,
+			GameZone.e.LOCATION_1_PLAYER_CAMP]],
+			"Normal retreat stays model-only, while the actual combat return publishes a zone-change event"):
+		return false
+	return assert_test_equal(fought_at_end, [[false, true]],
+		"At END_OF_COMBAT the retreater is not a participant, while the actual fighter is")
+
+func _check_saboteur_contract_post_combat_stack(runtime: MatchRuntime, port: _CaptureDeferralPresentation) -> bool:
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	location.opponent_life.value = 3
+	var fighter: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
+	var resting: CardData = _runtime_creature(runtime, "Rest and draw observer", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
+	resting.damage = 1
+	var drawn: CardData = _runtime_creature(runtime, "Win draw", GameZone.e.DECK_PLAYER, true, 1)
+	var add_gold_deltas: Array[int] = []
+	var on_gold_changed: Callable = func(new_value: int, old_value: int) -> void:
+		add_gold_deltas.append(new_value - old_value)
+	runtime.data.player_gold.value_changed.connect(on_gold_changed)
+	for spec: Array in [
+			[resting, TriggeredAbility.GameEventType.CARD_DRAWN, 1],
+			[resting, TriggeredAbility.GameEventType.ON_REST, 2],
+			[fighter, TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, 4],
+			[resting, TriggeredAbility.GameEventType.END_OF_COMBAT, 8]]:
+		var source: CardData = spec[0]
+		var trigger := TriggeredAbility.new(source, spec[1], EffectType.Type.ADD_GOLD)
+		trigger.effect_parameters = {"Amount": spec[2]}
+		if spec[1] in [TriggeredAbility.GameEventType.ON_REST, TriggeredAbility.GameEventType.CARD_CHANGED_ZONES]:
+			trigger.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+		source.triggered_abilities.append(trigger)
+		trigger.register_to_game(runtime)
+	var observer := _SaboteurOrderingObserver.new(resting, {"EventType": EffectType.Type.LOSE_GOLD}, {})
+	runtime.replacements.register_replacement_effect(observer)
+	var queued_at_end: Array = []
+	var combat_returns: Array = []
+	var on_zone_change: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == fighter and origin == GameZone.e.COMBAT_PLAYER_1 \
+				and destination == GameZone.e.LOCATION_1_PLAYER_CAMP:
+			combat_returns.append([origin, destination])
+	var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
+		var entries: Array = []
+		for queued: ResolvableQueue.QueuedResolvable in runtime.trigger_queue.get_all_resolvables():
+			if queued.ability is LingeringEffect and queued.ability.timing_event == &"CombatCompleted":
+				entries.append("lingering")
+			elif queued.ability is TriggeredAbility:
+				entries.append(queued.ability.game_event_trigger)
+		queued_at_end.append(entries)
+	runtime.end_of_combat.connect(on_end)
+	runtime.card_changed_zones.connect(on_zone_change)
+	var captures: Array = []
+	var on_capture: Callable = func(index: int, _by_player: bool) -> void:
+		captures.append([index, observer.observations.size(), _saboteur_pending_summary(runtime.data)])
+	runtime.outcomes.location_capturing.connect(on_capture)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.end_of_combat.disconnect(on_end)
+	runtime.card_changed_zones.disconnect(on_zone_change)
+	runtime.outcomes.location_capturing.disconnect(on_capture)
+	runtime.data.player_gold.value_changed.disconnect(on_gold_changed)
+	if not assert_test_equal(queued_at_end.size(), 1, "The end event must be emitted once"):
+		return false
+	if not assert_test_equal(queued_at_end[0], [
+			TriggeredAbility.GameEventType.CARD_DRAWN,
+			TriggeredAbility.GameEventType.ON_REST,
+			TriggeredAbility.GameEventType.CARD_CHANGED_ZONES,
+			"lingering", TriggeredAbility.GameEventType.END_OF_COMBAT,
+		], "Draw, rest, return, end-of-combat and combat lingering share the ordered postcombat stack; actual %s" % [
+			queued_at_end[0]]):
+		return false
+	if not assert_test_equal(combat_returns, [[
+			GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_1_PLAYER_CAMP,
+		]], "The explicit combat-return cause publishes one zone-change event for return triggers"):
+		return false
+	if not assert_test_equal(add_gold_deltas, [8, 4, 2, 1],
+			"Ordinary AddGold triggers resolve on the postcombat stack in LIFO order"):
+		return false
+	if not assert_test_equal([observer.observations, _saboteur_pending_summary(runtime.data)],
+			[[], [[3, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0]]],
+			"LoseGold is scheduled from the completed combat snapshot but is not emitted during combat"):
+		return false
+	if not assert_test_true(captures == [[0, 0,
+			[[3, 0, GameEventScript.Owner.OPPONENT, GameEventScript.Owner.PLAYER, "", "OpponentAtLocation", 0, true, "", 0]]]]
+			and not port.calls.has("choice") and not port.calls.has("selection")
+			and not runtime.trigger_queue.has_resolvables(),
+			"Capture follows the fully resolved postcombat stack while pending LoseGold remains for next turn"):
+		return false
+	await runtime.turns.start_turn(false)
+	runtime.replacements.unregister_replacement_effect(observer)
+	return assert_test_equal([observer.observations.map(func(entry: Array) -> Array:
+			return entry.slice(0, 5)), _saboteur_pending_summary(runtime.data)],
+			[[[3, GameEventScript.Owner.PLAYER, "", 18, 3]], []],
+			"Only next-turn resolution emits LoseGold, against the recipient Lieutenant's new budget; actual %s" % [
+				[observer.observations, _saboteur_pending_summary(runtime.data)]])
+
 func _survivor_template(types: String = "Creature", printed: bool = true) -> CardData:
 	return CardLoaderAL.parse_card_data("Name:Synthetic Survivor\nTypes:%s\nPower:3\nToughness:3%s" % [
 		types, "\nK:Survivor" if printed else ""])
@@ -1263,7 +2066,7 @@ func _survivor_check_combat_strike(runtime: MatchRuntime, side: bool, token: boo
 	runtime.strike.connect(func(striker: CardData) -> void: strikes.append(striker))
 	var captures: Array[bool] = []
 	runtime.outcomes.location_capturing.connect(func(_index: int, by_player: bool) -> void: captures.append(by_player))
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(0, side))
 	return assert_test_equal([strikes.count(card), captures, deaths, card.current_zone, card.has_keyword("Survivor")],
 		[1, [side], [other], GameZone.camp_zone_for(0, side), false],
 		"An unblocked Survivor strike must conquer, return to camp, and replace only its own sacrifice (side=%s token=%s)" % [side, token])
@@ -1289,7 +2092,7 @@ func _survivor_check_post_combat(runtime: MatchRuntime, side: bool, token: bool)
 	runtime.outcomes.location_capturing.connect(func(_index: int, by_player: bool) -> void: captures.append(by_player))
 	var gold_before: int = runtime.data.player_gold.value
 	runtime.outcomes.apply_location_damage(0, 10, side)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	card.dirty_data.disconnect(on_dirty)
 	var label: String = "side=%s token=%s" % [side, token]
 	if not assert_test_equal([card.current_zone, card.has_keyword("Survivor"), other.current_zone],
@@ -1303,7 +2106,7 @@ func _survivor_check_post_combat(runtime: MatchRuntime, side: bool, token: bool)
 			"Only the other creature dies; Survivor's death trigger must not fire: " + label):
 		return false
 	runtime.outcomes.apply_location_damage(0, 10, side)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_3)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_3)
 	if not assert_test_equal([card.current_zone, deaths, captures],
 			[GameZone.e.GRAVEYARD_PLAYER if side else GameZone.e.GRAVEYARD_OPPONENT,
 			[other, card], [side, side]], "Second capture kills the unprotected creature exactly once: " + label):
@@ -1492,7 +2295,7 @@ func _check_trample_boundary(runtime: MatchRuntime, side: bool, scenario: Dictio
 	blocker.damage = scenario.marked
 	var strikes: Array[CardData] = []
 	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(0, side))
 	var label: String = "side=%s scenario=%s" % [side, scenario]
 	if not assert_test_equal(_trample_location_life(runtime, side), 10 - scenario.excess,
 			"Only excess actual damage should reach the opposing location: " + label):
@@ -1525,7 +2328,7 @@ func _check_trample_giant(runtime: MatchRuntime, side: bool, layout: String) -> 
 		first.damage = 1
 	var strikes: Array[CardData] = []
 	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(0, side))
 	var label: String = "side=%s layout=%s" % [side, layout]
 	var expected_life: int = 6 if layout == "two_marked" else (7 if layout == "two" else 8)
 	if not assert_test_equal(_trample_location_life(runtime, side), expected_life,
@@ -1592,7 +2395,7 @@ func _check_trample_replacement(runtime: MatchRuntime, side: bool, mode: String)
 			return false
 	else:
 		runtime.replacements.register_replacement_effect(replacement)
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(0, side))
 	var expected: int = 3
 	if mode in ["prevent", "substitute", "failed", "zero", "reduce", "redirect", "location_prevent"]:
 		expected = 0
@@ -1672,7 +2475,7 @@ func _check_trample_triggers(runtime: MatchRuntime, side: bool) -> bool:
 	var hits: Array = []
 	runtime.damage_dealt.connect(func(card: CardData, context: Dictionary) -> void:
 		hits.append([card, context.get("source"), context.get("actual_amount")]))
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(0, side))
 	var port: _RuntimePresentation = runtime.presentation
 	var trigger_sources: Array[CardData] = []
 	for record: Dictionary in port.records:
@@ -1703,7 +2506,7 @@ func _check_trample_defender(runtime: MatchRuntime, side: bool) -> bool:
 	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
 	# Exercise the unblocked-attack path directly: both cards are in their combat rows,
 	# but the defender intercepts from a different column.
-	await runtime.combat._resolver._resolve_strike(attacker, [], side, 0)
+	await runtime.combat._resolver._resolve_strike(attacker, [], side, 0, -1, -1)
 	if not assert_test_equal([attacker.damage, defender.damage], [6, 5], "Defender and attacker exchange full hits"):
 		return false
 	if not assert_test_equal([_trample_location_life(runtime, side), _trample_location_life(runtime, not side)], [7, 7],
@@ -1731,7 +2534,7 @@ func _check_trample_capture(runtime: MatchRuntime, side: bool) -> bool:
 	_trample_creature(runtime, not side, 0, 2)
 	var strikes: Array[CardData] = []
 	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(0, side))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(0, side))
 	if not assert_test_equal(runtime.data.fight_result(0), 1 if side else -1, "Lethal overflow counts for the fight before capture cleanup"):
 		return false
 	if not assert_test_equal(location.reset_revision, revision + 1, "Lethal overflow captures exactly once after combat"):
@@ -1878,7 +2681,7 @@ func test_for_those_who_come_after_end_turn_grows_only_eligible_children_without
 	for index: int in [1, 2]:
 		_runtime_creature(runtime, "Pre-cast winning fighter",
 			GameZone.combat_zone_for(index, true), true, 2)
-		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+		await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	if not assert_test_equal(runtime.data.fights_won_this_turn(true), 2,
 			"Two combats are won before the spell is cast"):
 		runtime.shutdown()
@@ -1928,7 +2731,7 @@ func test_for_those_who_come_after_end_turn_grows_only_eligible_children_without
 func test_for_those_who_come_after_delayed_effects_survive_capture_without_scene() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	_runtime_creature(runtime, "Earlier winning fighter", GameZone.e.COMBAT_PLAYER_3, true, 2)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_3)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_3)
 	if not assert_test_equal(runtime.data.fights_won_this_turn(true), 1,
 			"A fight is won before casting and must remain counted"):
 		runtime.shutdown()
@@ -1945,7 +2748,7 @@ func test_for_those_who_come_after_delayed_effects_survive_capture_without_scene
 		return false
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
 	var repeated_effects: Array[CardData] = location.lingering_effects.duplicate()
-	if not assert_test_equal([repeated_effects.size(), runtime.orphaned_abilities.size()],
+	if not assert_test_equal([repeated_effects.size(), runtime.lingering_controller.effects.size()],
 			[1, 2], "The visible repeat effect and invisible one-shot effect must both be registered"):
 		runtime.shutdown()
 		return false
@@ -1954,7 +2757,7 @@ func test_for_those_who_come_after_delayed_effects_survive_capture_without_scene
 			"Capture retains the default lingering display for For those who come after"):
 		runtime.shutdown()
 		return false
-	if not assert_test_equal(runtime.orphaned_abilities.size(), 2,
+	if not assert_test_equal(runtime.lingering_controller.effects.size(), 2,
 			"Capture must not unregister either delayed ability"):
 		runtime.shutdown()
 		return false
@@ -1998,7 +2801,7 @@ func test_for_those_who_come_after_delayed_effects_survive_capture_without_scene
 		runtime.shutdown()
 		return false
 	if not assert_test_true(location.lingering_effects.is_empty()
-			and runtime.orphaned_abilities.is_empty(),
+			and runtime.lingering_controller.effects.is_empty(),
 			"Both delayed effects expire after their end-of-turn work completes"):
 		runtime.shutdown()
 		return false
@@ -2119,7 +2922,7 @@ func test_match_runtime_player_action_revalidation_without_scene() -> bool:
 func test_match_runtime_combat_and_turn_actions_without_scene() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var enemy: CardData = _runtime_creature(runtime, "Runtime defender", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
-	var start: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.START_COMBAT, null, GameZone.e.COMBAT_PLAYER_1)
+	var start: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.DECLARE_ATTACKERS, null, GameZone.e.COMBAT_PLAYER_1)
 	var resolve: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.RESOLVE_COMBAT, null, GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_false(await runtime.player_actions.execute(resolve), "The action gateway must reject resolution before combat starts"):
 		return false
@@ -2234,36 +3037,36 @@ func test_match_runtime_combat_and_location_replacements_without_scene() -> bool
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var attacker: CardData = _runtime_creature(runtime, "Runtime attacker", GameZone.e.COMBAT_PLAYER_1, true, 3)
 	var opponent: CardData = _runtime_creature(runtime, "Runtime opponent", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 2)
-	await runtime.combat.start_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_equal(opponent.current_zone, GameZone.e.COMBAT_OPPONENT_1, "The start step must deploy the opponent without resolving strikes"):
 		return false
 	if not assert_test_true(runtime.data.get_combat_location(0).isCombatStarted and opponent.damage == 0, "Combat start must remain a separate model step"):
 		return false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_equal([attacker.current_zone, opponent.current_zone, attacker.damage],
 			[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.GRAVEYARD_OPPONENT, 2], "Simultaneous strikes, death, and retreat must work scene-free"):
 		return false
 	var unblocked: CardData = _runtime_creature(runtime, "Runtime unblocked", GameZone.e.COMBAT_PLAYER_2, true, 4)
 	var replacement := _CancelLocationDamageReplacement.new(unblocked, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
 	runtime.replacements.register_replacement_effect(replacement)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	var location: CombatLocationData = runtime.data.get_combat_location(1)
 	if not assert_test_equal(location.opponent_life.value, 10, "Unblocked location damage must still pass through replacements"):
 		return false
 	runtime.replacements.unregister_replacement_effect(replacement)
 	location.isCombatResolved.value = false
 	await runtime.execute_move_card(unblocked, GameZone.e.COMBAT_PLAYER_2)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	if not assert_test_equal(location.opponent_life.value, 6, "Without prevention, unblocked power must damage the indexed location"):
 		return false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	if not assert_test_equal(location.opponent_life.value, 6, "Repeated completion must not deal location damage twice"):
 		return false
 	var defender: CardData = _runtime_creature(runtime, "Runtime camp defender", GameZone.e.LOCATION_3_PLAYER_CAMP, true, 10)
 	var enemy: CardData = _runtime_creature(runtime, "Runtime enemy", GameZone.e.COMBAT_OPPONENT_3, false, 2)
 	var defender_replacement := DefenderReplacementEffect.new(defender, {"EventType": EffectType.Type.CREATURE_ATTACK}, {})
 	runtime.replacements.register_replacement_effect(defender_replacement)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_OPPONENT_3)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_OPPONENT_3)
 	if not assert_test_equal(runtime.data.get_combat_location(2).player_life.value, 8, "Defender must retain its combat-row requirement; a player Camp defender cannot intercept"):
 		return false
 	await runtime.execute_move_card(defender, GameZone.e.COMBAT_PLAYER_3)
@@ -2299,7 +3102,9 @@ func test_match_runtime_payment_and_replacement_isolation_without_scene() -> boo
 	first.shutdown()
 	if not assert_test_equal(second.replacements.get_effect_count(), 1, "Shutting down one match must not clear another match's registry"):
 		return false
-	await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {"Amount": 1}, second_card, second)
+	await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+		"Amount": 1, CardAbility.SOURCE_ZONES: [GameZone.e.HAND_PLAYER],
+	}, second_card, second)
 	if not assert_test_equal([second_replacement.fire_count, second.data.player_gold.value], [1, 1], "The remaining match must remain playable after its neighbor shuts down"):
 		return false
 	second.shutdown()
@@ -2477,6 +3282,104 @@ func test_location_cast_conditions_match_destination_and_payment() -> bool:
 	var passed: bool = await _check_location_cast_conditions(runtime)
 	runtime.shutdown()
 	return passed
+
+func _local_doom_template() -> CardData:
+	return CardLoaderAL.parse_card_data(
+		"Name:Inevitable Doom\nManaCost:2\nTypes:Artifact\nCountdown:1\n" +
+		"CC:$ LocationCount<=0:Name<Inevitable Doom>")
+
+func test_location_count_at_most_checks_all_local_zones() -> bool:
+	var template: CardData = _local_doom_template()
+	if not assert_test_not_null(template, "The local-count fixture must parse"):
+		return false
+	for zone: GameZone.e in [GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_1,
+			GameZone.e.LOCATION_1_OPPONENT_CAMP, GameZone.e.COMBAT_OPPONENT_1]:
+		for player_side: bool in [true, false]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var source: CardData = runtime.createCardData(template, GameZone.e.HAND_CONTROL, false)
+			# Combat rows only admit creatures; the condition matches names, not types.
+			var duplicate: CardData = _runtime_creature(runtime, "Inevitable Doom", zone, player_side)
+			var destination: GameZone.e = GameZone.e.COMBAT_OPPONENT_1
+			var blocked: bool = not runtime.payment.canMeetCastingConditions(source, destination)
+			var remote_allowed: bool = runtime.payment.canMeetCastingConditions(source, GameZone.e.COMBAT_OPPONENT_2)
+			source.castingConditions = ["LocationCount<=1:Name<Inevitable Doom>"]
+			var one_allowed: bool = runtime.payment.canMeetCastingConditions(source, destination)
+			_runtime_creature(runtime, "Inevitable Doom", zone, not player_side)
+			var two_blocked: bool = not runtime.payment.canMeetCastingConditions(source, destination)
+			var passed: bool = assert_test_true(duplicate != null and blocked and remote_allowed
+					and one_allowed and two_blocked,
+					"At-most counts must include either controller in %s, but not another location" % GameZone.get_as_string(zone))
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func test_location_count_at_most_cast_eligibility() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_location_count_at_most_cast_eligibility(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_location_count_at_most_cast_eligibility(runtime: MatchRuntime) -> bool:
+	var template: CardData = _local_doom_template()
+	if not assert_test_not_null(template, "The local-count fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	_runtime_creature(runtime, "Inevitable Doom", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	_runtime_creature(runtime, "Different card", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.data.player_gold.value = 2
+	if not assert_test_false(runtime.payment.canMeetCastingConditions(source, GameZone.e.UNKNOWN),
+			"A hand card with no destination or remembered location cannot satisfy a local condition"):
+		return false
+	if not assert_test_true(runtime.payment.canMeetCastingConditions(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+			and runtime.payment.canPayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Zero is a valid threshold; unrelated local and matching remote cards do not prevent casting"):
+		return false
+	if not assert_test_false(runtime.payment.canPayCard(source, GameZone.e.LOCATION_2_PLAYER_CAMP),
+			"A local duplicate must make the chosen destination uncastable"):
+		return false
+	var rejected: bool = await runtime.tryPlayCard(source, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	if not assert_test_false(rejected, "The real cast must reject the occupied location"):
+		return false
+	if not assert_test_equal([source.current_zone, runtime.data.player_gold.value], [GameZone.e.HAND_PLAYER, 2],
+			"A rejected cast must leave the card and gold unchanged"):
+		return false
+	var played: bool = await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(played, "The cast must succeed at the unoccupied location"):
+		return false
+	return assert_test_equal([source.current_zone, runtime.data.player_gold.value],
+			[GameZone.e.LOCATION_1_PLAYER_CAMP, 0], "A legal cast enters its chosen Camp and spends two gold")
+
+func test_lieutenant_doom_local_duplicate() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lieutenant_doom_local_duplicate(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lieutenant_doom_local_duplicate(runtime: MatchRuntime) -> bool:
+	var template: CardData = _local_doom_template()
+	if not assert_test_not_null(template, "The local-count fixture must parse"):
+		return false
+	var lieutenant: LieutenantData = runtime.data.get_lieutenant_data_by_role("control")
+	lieutenant.gold.setValue(4)
+	var first: CardData = runtime.createCardData(template, lieutenant.hand_zone, false)
+	var second: CardData = runtime.createCardData(template, lieutenant.hand_zone, false)
+	first.lieutenant_role = lieutenant.role
+	second.lieutenant_role = lieutenant.role
+	runtime.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	var local_cards: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.LOCATION_2_OPPONENT_CAMP)
+	var hand: Array[CardData] = runtime.data.get_cards_in_zone(lieutenant.hand_zone)
+	if not assert_test_true(local_cards.size() == 1 and hand.size() == 1
+			and first in local_cards + hand and second in local_cards + hand,
+			"The Lieutenant must cast exactly one duplicate locally, despite a remote copy"):
+		return false
+	if not assert_test_equal(lieutenant.gold.getValue(), 2, "Casting must spend two gold"):
+		return false
+	await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+	return assert_test_equal([local_cards[0].current_zone, hand[0].current_zone, lieutenant.gold.getValue()],
+			[GameZone.e.LOCATION_2_OPPONENT_CAMP, lieutenant.hand_zone, 2],
+			"A subsequent Lieutenant phase must leave the locally blocked duplicate in hand")
 
 func _check_location_cast_conditions(runtime: MatchRuntime) -> bool:
 	var template := CardData.new()
@@ -3629,10 +4532,10 @@ func test_wrath_of_above_rejects_nonqualifying_locations_and_shortage() -> bool:
 
 func test_necromancers_hand_is_free_once_and_pays_printed_free_cost() -> bool:
 		var hand: CardData = _necromancers_hand_template()
-		if not assert_test_equal([hand.hasType(CardData.CardType.LINGERING), hand.goldCost,
-				hand.location_choice, hand.general_timing, hand.lingering_trigger],
-				[true, 0, "Strongest", "AfterLieutenants", "OpponentWinsCombat"],
-				"Necromancer's Hand must parse its printed cost, type, location, timing, and trigger"):
+		if not assert_test_equal([hand.hasType(CardData.CardType.SPELL), hand.goldCost,
+				hand.location_choice, hand.general_timing, hand.spell_effects[0].get("effect_type")],
+				[true, 0, "Strongest", "AfterLieutenants", EffectType.Type.CREATE_DELAYED_EFFECT],
+				"Necromancer's Hand must parse its printed cost, type, location, timing, and effect"):
 			return false
 		assert_test_true(hand.has_keyword("Free"), "The K:Free line must parse into the card's Free keyword")
 		var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -3688,10 +4591,13 @@ class _GeneralTimingPresentation extends _RuntimePresentation:
 		})
 
 class _GeneralTimingRuntime extends MatchRuntime:
-	func _executeCardPlay(card: CardData, targets: Array[CardData], destination: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
+	func _executeCardPlay(card: CardData, targets: Array[CardData], destination: GameZone.e = GameZone.e.UNKNOWN,
+			context: ResolutionContext = null, source_targets: Array[CardData] = [],
+			spell_target_groups: Array = [], spell_target_parameters: Array[Dictionary] = []) -> OperationResult:
 		var observer: _GeneralTimingPresentation = presentation as _GeneralTimingPresentation
 		observer.observe_cast(card)
-		return await super._executeCardPlay(card, targets, destination, context)
+		return await super._executeCardPlay(card, targets, destination, context, source_targets,
+			spell_target_groups, spell_target_parameters)
 
 func test_general_timing_windows_and_strongest_after_lieutenant() -> bool:
 	var port := _GeneralTimingPresentation.new()
@@ -3965,7 +4871,7 @@ func test_necromancers_hand_steals_only_when_opponent_wins_combat() -> bool:
 					GameZone.combat_zone_for(location_index, false), false, opponent_power)
 				opponent_fighter._toughness = 10
 				opponent_row.append(opponent_fighter)
-			await runtime.combat.start_zone(GameZone.combat_zone_for(location_index, true))
+			await runtime.combat.declare_attackers(GameZone.combat_zone_for(location_index, true))
 			for column: int in [1, 3]:
 				await runtime.execute_move_card(player_row[column], GameZone.camp_zone_for(location_index, true))
 			for column: int in [0, 2]:
@@ -3983,7 +4889,7 @@ func test_necromancers_hand_steals_only_when_opponent_wins_combat() -> bool:
 						stolen_visible += 1
 				capture_observations.append(stolen_visible == int(scenario.expected_stolen))
 			runtime.outcomes.location_capturing.connect(capture_observer)
-			await runtime.combat.resolve_zone(GameZone.combat_zone_for(location_index, true))
+			await runtime.combat.resolve_combat(GameZone.combat_zone_for(location_index, true))
 			runtime.outcomes.location_capturing.disconnect(capture_observer)
 			var stolen: int = 0
 			for card: CardData in graveyard_cards:
@@ -4002,7 +4908,7 @@ func test_necromancers_hand_steals_only_when_opponent_wins_combat() -> bool:
 				runtime.shutdown()
 				return false
 			if scenario.expected_stolen == 0 and not assert_test_equal(
-					runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).size(), 0,
+					runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).size(), 1,
 					"A tie or loss does not steal any player graveyard card"):
 				runtime.shutdown()
 				return false
@@ -4020,7 +4926,7 @@ func test_necromancers_hand_ignores_prevented_location_damage() -> bool:
 	var attacker: CardData = _runtime_creature(runtime, "Prevented attacker", GameZone.combat_zone_for(index, false), false, 3)
 	var replacement := _CancelLocationDamageReplacement.new(attacker, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
 	runtime.replacements.register_replacement_effect(replacement)
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	runtime.replacements.unregister_replacement_effect(replacement)
 	if not assert_test_equal(victim.current_zone, GameZone.e.GRAVEYARD_PLAYER,
 			"Prevented damage must not count as a win or steal cards"):
@@ -4047,14 +4953,18 @@ func test_necromancers_hand_move_replacement_is_respected() -> bool:
 		var replacement := _RedirectMoveReplacementEffect.new(replaced, {"EventType": EffectType.Type.MOVE_CARD}, {})
 		runtime.replacements.register_replacement_effect(replacement)
 		_runtime_creature(runtime, "Replacement test attacker", GameZone.combat_zone_for(location_index, false), false, 3)
-		await runtime.combat.resolve_zone(GameZone.combat_zone_for(location_index, true))
+		await runtime.combat.resolve_combat(GameZone.combat_zone_for(location_index, true))
 		runtime.replacements.unregister_replacement_effect(replacement)
 		if not assert_test_equal(replaced.current_zone, GameZone.e.HAND_PLAYER,
 				"A move replacement must redirect the selected graveyard card instead of stealing it"):
 			runtime.shutdown()
 			return false
-		return assert_test_true(runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).is_empty(),
-				"Replacement must prevent the redirected card from entering the Necromancer's graveyard")
+		var graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT)
+		var passed: bool = assert_test_true(replaced not in graveyard and graveyard.size() == 1
+				and graveyard[0].cardName == "Necromancer's Hand",
+				"Replacement redirects the victim while the Hand spell enters its owner's graveyard")
+		runtime.shutdown()
+		return passed
 
 func test_necromancers_hand_multi_move_replacement_and_triggers() -> bool:
 	var port := _RuntimePresentation.new()
@@ -4086,7 +4996,7 @@ func test_necromancers_hand_multi_move_replacement_and_triggers() -> bool:
 			changes.append([card, origin, destination]))
 	_runtime_creature(runtime, "Hand attacker", GameZone.combat_zone_for(index, false), false, 2)
 	var gold: int = runtime.data.player_gold.value
-	await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+	await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	runtime.replacements.unregister_replacement_effect(replacement)
 	var passed: bool = assert_test_true(cards[0].current_zone == GameZone.e.HAND_PLAYER
 			and cards[1].current_zone == GameZone.e.GRAVEYARD_OPPONENT
@@ -4205,9 +5115,9 @@ func test_general_responses_are_limited_retained_and_precede_lieutenants() -> bo
 func test_wrath_of_above_destroys_both_sides_at_leftmost_location_at_end_of_turn() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var wrath_template: CardData = _wrath_of_above_template()
-	if not assert_test_equal([wrath_template.hasType(CardData.CardType.LINGERING),
-			wrath_template.hasType(CardData.CardType.SPELL), wrath_template.goldCost, wrath_template.lingering_trigger],
-			[true, false, 3, "EndOfTurn"], "Wrath must parse as the printed end-of-turn Lingering"):
+	if not assert_test_equal([wrath_template.hasType(CardData.CardType.SPELL), wrath_template.goldCost,
+			wrath_template.spell_effects[0].get("effect_type")],
+			[true, 3, EffectType.Type.CREATE_DELAYED_EFFECT], "Wrath must parse as a spell creating a delayed effect"):
 		runtime.shutdown()
 		return false
 	runtime.data.encounter_deck_list.general_deck = DeckList.new([wrath_template])
@@ -4264,8 +5174,8 @@ func test_wrath_of_above_destroys_both_sides_at_leftmost_location_at_end_of_turn
 		return false
 	var player_graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
 	var opponent_graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT)
-	if not assert_test_equal([player_graveyard.size(), opponent_graveyard.size()], [4, 1],
-			"Wrath sends all four player creatures and the opponent creature to their owners' graveyards"):
+	if not assert_test_equal([player_graveyard.size(), opponent_graveyard.size()], [4, 2],
+			"Wrath and all destroyed creatures enter their owners' graveyards"):
 		runtime.shutdown()
 		return false
 	if not assert_test_true(wrath not in player_graveyard and wrath not in opponent_graveyard,
@@ -4293,6 +5203,94 @@ class _PreventCaptureSacrifice extends ReplacementEffect:
 	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
 		context["event_was_replaced"] = true
 		return context
+
+func test_spell_lingerings_hydrate_and_capture_queued_policy() -> bool:
+	var runtimes: Array[MatchRuntime] = []
+	var first := MatchRuntime.new(_RuntimePresentation.new())
+	runtimes.append(first)
+	var passed: bool = await _check_spell_lingerings_hydrate_and_capture(first, runtimes)
+	for runtime: MatchRuntime in runtimes:
+		runtime.shutdown()
+	return passed
+
+func _check_spell_lingerings_hydrate_and_capture(first: MatchRuntime, runtimes: Array[MatchRuntime]) -> bool:
+	var casts: Array[CardData] = []
+	first.spell_cast.connect(func(card: CardData) -> void: casts.append(card))
+	var wrath_display: CardData = await _prepare_wrath_location(first)
+	if not assert_test_not_null(wrath_display, "General must cast Wrath"):
+		return false
+	var hand: CardData = first.createCardData(_necromancers_hand_template(), GameZone.e.HAND_AGGRO, false)
+	if not assert_test_true(await first.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_2, null, false),
+			"Hand must cast through the ordinary spell coordinator"):
+		return false
+	var location: CombatLocationData = first.data.get_combat_location(1)
+	if not assert_test_true(casts.size() == 2 and casts[1] == hand
+			and casts[0].cardName == "Wrath of Above" and casts[0] != wrath_display
+			and casts[0].current_zone == GameZone.e.GRAVEYARD_OPPONENT
+			and hand.current_zone == GameZone.e.GRAVEYARD_OPPONENT
+			and casts[0].last_battlefield_location == 0 and hand.last_battlefield_location == 1
+			and location.lingering_effects.size() == 1 and location.lingering_effects[0] != hand,
+			"Both casts emit SpellCast, retain their source location, and put the original spells in the graveyard"):
+		return false
+	var hand_display: CardData = location.lingering_effects[0]
+	for display: CardData in [wrath_display, hand_display]:
+		if not assert_test_true(display._types.is_empty() and display.current_zone == GameZone.e.UNKNOWN
+				and display not in first.data.get_cards_in_play(),
+				"Each location display must have no gameplay type or permanent identity"):
+			return false
+		for zone_value: int in GameZone.e.values():
+			if not assert_test_false(display in first.data.get_cards_in_zone(zone_value as GameZone.e),
+					"A presentation display must not occupy a gameplay zone"):
+				return false
+	var data: GameData = first.data
+	first.shutdown()
+	var second := MatchRuntime.new(_RuntimePresentation.new(), data)
+	runtimes.append(second)
+	if not assert_test_equal(second.lingering_controller.effects.size(), 2,
+			"Runtime recreation must hydrate both scheduled effects"):
+		return false
+	var restored_wrath: LingeringEffect = null
+	var restored_hand: LingeringEffect = null
+	for ability: LingeringEffect in second.lingering_controller.effects:
+		if ability.display_card == wrath_display:
+			restored_wrath = ability
+		elif ability.display_card == hand_display:
+			restored_hand = ability
+	if not assert_test_true(restored_wrath != null and restored_hand != null
+			and restored_wrath.remove_on_capture and not restored_hand.remove_on_capture
+			and restored_wrath.real_source == casts[0] and restored_hand.real_source == hand,
+			"Hydration must retain both source identities and their distinct capture policies"):
+		return false
+	for creature: CardData in data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).duplicate():
+		await second.execute_move_card(creature, GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var survivor: CardData = _runtime_creature(second, "Hydrated capture survivor",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var prevention := _PreventCaptureSacrifice.new(survivor, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	second.replacements.register_replacement_effect(prevention)
+	second.timed_effect_event.emit(&"EndOfTurn", {})
+	var queued: bool = false
+	for entry: ResolvableQueue.QueuedResolvable in second.trigger_queue.get_all_resolvables():
+		queued = queued or entry.ability == restored_wrath
+	if not assert_test_true(queued, "Hydrated Wrath must actually queue before capture"):
+		second.replacements.unregister_replacement_effect(prevention)
+		return false
+	await second.outcomes.capture(0, true)
+	second.replacements.unregister_replacement_effect(prevention)
+	if not assert_test_true(survivor.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP
+			and wrath_display not in data.get_combat_location(0).lingering_effects
+			and restored_wrath not in second.lingering_controller.effects and not second.trigger_queue.has_resolvables(),
+			"Capture retires the hydrated opt-in wrapper and its already queued destruction"):
+		return false
+	await second.outcomes.capture(1, true)
+	if not assert_test_true(hand_display in location.lingering_effects
+			and restored_hand in second.lingering_controller.effects,
+			"Capture retains the hydrated default-false Hand wrapper"):
+		return false
+	var victim: CardData = _runtime_creature(second, "Hydrated Hand victim", GameZone.e.GRAVEYARD_PLAYER, true, 1)
+	_runtime_creature(second, "Hydrated Hand fighter", GameZone.e.COMBAT_OPPONENT_2, false, 2)
+	await second.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
+	return assert_test_equal([victim.current_zone, hand_display in location.lingering_effects,
+			data.fight_result(1)], [GameZone.e.GRAVEYARD_OPPONENT, false, -1])
 
 func test_wrath_of_above_capture_before_end_cancels() -> bool:
 	for by_player: bool in [true, false]:
@@ -4336,8 +5334,8 @@ func _check_wrath_queued_capture(runtime: MatchRuntime) -> bool:
 	var observer: Callable = func(_card: CardData) -> void:
 		var found: bool = false
 		for queued: ResolvableQueue.QueuedResolvable in runtime.trigger_queue.get_all_resolvables():
-			found = found or (queued.source_card_data == wrath and queued.ability is Dictionary
-				and queued.ability.get("type") == "LingeringEndOfTurn")
+			found = found or (queued.source_card_data == wrath and queued.ability is LingeringEffect
+				and queued.ability.timing_event == &"EndOfTurn")
 		queued_at_signal.append(found)
 		runtime.outcomes.apply_location_damage(0, 10, true)
 	runtime.end_of_turn.connect(observer)
@@ -4355,7 +5353,7 @@ func _check_wrath_queued_capture(runtime: MatchRuntime) -> bool:
 	if not assert_test_true(wrath not in runtime.data.get_combat_location(0).lingering_effects
 			and not runtime.trigger_queue.has_resolvables(), "Resolved Wrath must expire and leave no queued entry"):
 		return false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	return assert_test_equal(runtime.data.player_points.value, 1,
 		"The still-lethal location must be captured after the next combat")
 
@@ -4370,10 +5368,13 @@ func _check_wrath_survives_combat(runtime: MatchRuntime) -> bool:
 	if not assert_test_not_null(wrath, "Wrath must be placed before combat"):
 		return false
 	var hand: CardData = runtime.createCardData(_necromancers_hand_template(), GameZone.e.HAND_AGGRO, false)
-	await runtime._executeCardPlay(hand, [], GameZone.e.COMBAT_OPPONENT_1)
+	if not assert_test_true(await runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_1, null, false),
+			"Hand must cast through the ordinary coordinator"):
+		return false
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
-	if not assert_test_true(hand in location.lingering_effects and wrath in location.lingering_effects,
-			"Both real Lingering cards must coexist at the chosen location"):
+	if not assert_test_true(location.lingering_effects.size() == 2 and hand not in location.lingering_effects
+			and wrath in location.lingering_effects,
+			"Both spell-created displays must coexist separately from their sources"):
 		return false
 	var opponent: CardData = _runtime_creature(runtime, "Wrath opponent survivor", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	var neighbor: CardData = _runtime_creature(runtime, "Wrath combat neighbor", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
@@ -4381,7 +5382,7 @@ func _check_wrath_survives_combat(runtime: MatchRuntime) -> bool:
 		var fighter: CardData = _runtime_creature(runtime, "Wrath combat fighter",
 			GameZone.combat_zone_for(0, player_side), player_side, 0)
 		fighter._toughness = 5
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_true(location.isCombatResolved.value and location.player_life.value > 0
 			and location.opponent_life.value > 0, "Combat must complete without capture"):
 		return false
@@ -4465,11 +5466,15 @@ func _check_combat_capture_deferral(runtime: MatchRuntime, port: _CaptureDeferra
 	for card: CardData in runtime.data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP).duplicate():
 		await runtime.execute_move_card(card, GameZone.e.LOCATION_3_PLAYER_CAMP)
 	var hand: CardData = runtime.createCardData(_necromancers_hand_template(), GameZone.e.HAND_AGGRO, false)
-	await runtime._executeCardPlay(hand, [], GameZone.e.COMBAT_OPPONENT_2)
+	if not assert_test_true(await runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_2, null, false),
+			"Hand must cast through the ordinary coordinator"):
+		return false
 	var a: CombatLocationData = runtime.data.get_combat_location(1)
 	var b: CombatLocationData = runtime.data.get_combat_location(0)
-	if not assert_test_equal(a.lingering_effects, [hand], "Hand must be attached to A"):
+	if not assert_test_true(a.lingering_effects.size() == 1 and a.lingering_effects[0] != hand,
+			"Hand's separate display must be attached to A"):
 		return false
+	var hand_display: CardData = a.lingering_effects[0]
 	var stealable: Array[CardData] = []
 	for index: int in range(3):
 		stealable.append(_runtime_creature(runtime, "Deferral grave %d" % index,
@@ -4480,7 +5485,7 @@ func _check_combat_capture_deferral(runtime: MatchRuntime, port: _CaptureDeferra
 		GameZone.e.LOCATION_2_PLAYER_CAMP, true, 1)
 	var b_victim: CardData = _runtime_creature(runtime, "B cleanup victim",
 		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
-	await runtime.combat.start_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_2)
 
 	var queued_orders: Array = []
 	var captures: Array[int] = []
@@ -4506,7 +5511,7 @@ func _check_combat_capture_deferral(runtime: MatchRuntime, port: _CaptureDeferra
 				a.isCombatStarted, a.isCombatResolved.value,
 				runtime.resolution.is_capture_cleanup_deferred(1),
 				runtime.outcomes.is_capture_pending(1),
-				a.lingering_effects == [hand], a_victim.current_zone,
+				a.lingering_effects == [hand_display], a_victim.current_zone,
 				fighter.current_zone, b_victim.current_zone,
 				b.lingering_effects.is_empty(),
 			])
@@ -4533,7 +5538,7 @@ func _check_combat_capture_deferral(runtime: MatchRuntime, port: _CaptureDeferra
 	runtime.strike.connect(striking)
 	var on_rest: Callable = func(card: CardData) -> void: rested.append(card)
 	runtime.card_rested.connect(on_rest)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	runtime.card_rested.disconnect(on_rest)
 	runtime.outcomes.location_capturing.disconnect(capturing)
 	runtime.strike.disconnect(striking)
@@ -4564,14 +5569,14 @@ func _check_combat_capture_deferral(runtime: MatchRuntime, port: _CaptureDeferra
 			stealable.all(func(card: CardData) -> bool: return card.current_zone == GameZone.e.GRAVEYARD_PLAYER)],
 			[0, 0, GameZone.e.LOCATION_2_PLAYER_CAMP, false, true],
 			"Cancelled capture must not grant rewards/reset life or steal A's graveyard cards")
-	if not assert_test_equal(resume_snapshots, [],
-			"A captured fighter must be sacrificed before it can return to camp"):
+	if not assert_test_equal(resume_snapshots, [[[0], false, 10, 1, true]],
+			"B's capture finishes while A is active; A's fighter then returns before A's capture"):
 		return false
-	if not assert_test_false(a_victim in rested,
-			"Capture cleanup must sacrifice camp creatures before they can rest"):
+	if not assert_test_true(a_victim in rested,
+			"A's camp creatures rest before A's post-combat capture cleanup"):
 		return false
-	if not assert_test_equal(a_cleanup_snapshots, [[true, true, false, [0], 10, 1]],
-			"B's capture and all three Hand steals must precede A's first cleanup move"):
+	if not assert_test_equal(a_cleanup_snapshots, [[true, true, true, [0], 10, 1]],
+			"B's capture, A's combat completion and all three Hand steals precede A's cleanup"):
 		return false
 	if not assert_test_equal([captures, a.isCombatResolved.value, runtime.data.fight_result(1)],
 			[[0, 1], true, -1], "Both captures must finish automatically after an actual opponent combat win"):
@@ -4598,9 +5603,12 @@ func _run_pre_strike_capture_cancels_hand(event_type: TriggeredAbility.GameEvent
 func _check_pre_strike_capture_cancels_hand(runtime: MatchRuntime, port: _CaptureDeferralPresentation,
 		event_type: TriggeredAbility.GameEventType) -> bool:
 	var hand: CardData = runtime.createCardData(_necromancers_hand_template(), GameZone.e.HAND_AGGRO, false)
-	await runtime._executeCardPlay(hand, [], GameZone.e.COMBAT_OPPONENT_1)
+	if not assert_test_true(await runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_1, null, false),
+			"Hand must cast through the ordinary coordinator"):
+		return false
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
-	if not assert_test_equal(location.lingering_effects, [hand], "Hand must be attached before the pre-strike capture"):
+	if not assert_test_true(location.lingering_effects.size() == 1 and location.lingering_effects[0] != hand,
+			"Hand's separate display must be attached before the pre-strike capture"):
 		return false
 	var stealable: Array[CardData] = []
 	for index: int in range(3):
@@ -4618,7 +5626,7 @@ func _check_pre_strike_capture_cancels_hand(runtime: MatchRuntime, port: _Captur
 	}
 	fighter.triggered_abilities.append(ability)
 	ability.register_to_game(runtime)
-	await runtime.combat.start_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 	var captures: Array[int] = []
 	var capture_snapshots: Array = []
 	var resume_snapshots: Array = []
@@ -4636,7 +5644,7 @@ func _check_pre_strike_capture_cancels_hand(runtime: MatchRuntime, port: _Captur
 			location.opponent_life.value, fighter.current_zone,
 		])
 	runtime.outcomes.location_capturing.connect(capturing)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	runtime.outcomes.location_capturing.disconnect(capturing)
 	port.on_begin_combat = Callable()
 	# The synthetic pre-resolved target otherwise forms card -> ability -> card.
@@ -4647,16 +5655,16 @@ func _check_pre_strike_capture_cancels_hand(runtime: MatchRuntime, port: _Captur
 	if not assert_test_equal(resume_snapshots, [[[], false, false, 0, 0, GameZone.e.COMBAT_OPPONENT_1]],
 			"Pre-strike lethal damage must not capture or cancel Hand before combat resumes"):
 		return false
-	if not assert_test_equal(capture_snapshots, [[false, true, true, GameZone.e.GRAVEYARD_OPPONENT, -1]],
+	if not assert_test_equal(capture_snapshots, [[false, true, true, GameZone.e.GRAVEYARD_OPPONENT, 1]],
 			"Threshold capture must occur after combat completion and sacrifice cleanup"):
 		return false
 	if not assert_test_true(stealable.all(func(card: CardData) -> bool:
-			return card.current_zone == GameZone.e.GRAVEYARD_OPPONENT),
-			"Hand must still resolve for an opponent combat win before capture"):
+			return card.current_zone == GameZone.e.GRAVEYARD_PLAYER),
+			"Hand must not steal: the player's ten effect damage beats the opponent's three combat damage"):
 		return false
 	if not assert_test_equal([captures, runtime.data.fight_result(0), fighter.current_zone],
-			[[0], -1, GameZone.e.GRAVEYARD_OPPONENT],
-			"The fighter must strike before the post-combat capture"):
+			[[0], 1, GameZone.e.GRAVEYARD_OPPONENT],
+			"The fighter strikes before capture, but the player's total damage wins combat"):
 		return false
 	if not assert_test_equal([runtime.data.player_points.value, fighter.current_zone, location.opponent_life.value],
 			[1, GameZone.e.GRAVEYARD_OPPONENT, 10], "The later window must capture and clean up the attacker"):
@@ -4677,7 +5685,7 @@ func test_pre_strike_capture_preserved_fighter_cannot_strike() -> bool:
 		if card == fighter:
 			runtime.outcomes.apply_location_damage(0, 10, true)
 	runtime.attack_declared.connect(on_attack)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	runtime.attack_declared.disconnect(on_attack)
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
 	# The protected fighter strikes before post-combat capture.
@@ -4853,8 +5861,8 @@ func test_fight_results_control_combat_draw_and_reset_without_scene() -> bool:
 		var on_end: Callable = func(_card: CardData, _zone: GameZone.e) -> void:
 			seen.append([drawn.current_zone, runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false)])
 		runtime.end_of_combat.connect(on_end)
-		await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
-		await runtime.combat.resolve_zone(GameZone.e.COMBAT_OPPONENT_1)
+		await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+		await runtime.combat.resolve_combat(GameZone.e.COMBAT_OPPONENT_1)
 		runtime.end_of_combat.disconnect(on_end)
 		var expected_zone: GameZone.e = GameZone.e.HAND_PLAYER if side == 1 else GameZone.e.DECK_PLAYER
 		var expected_player: int = 1 if side == 1 else 0
@@ -4887,12 +5895,13 @@ func test_fight_results_equal_nonzero_damage_without_scene() -> bool:
 		opponent._toughness = 10
 		player_row.append(player)
 		opponent_row.append(opponent)
-	await runtime.combat.start_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 	await runtime.execute_move_card(player_row[1], GameZone.e.LOCATION_1_PLAYER_CAMP)
 	await runtime.execute_move_card(opponent_row[0], GameZone.e.LOCATION_1_OPPONENT_CAMP)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
 	var passed: bool = assert_test_equal([
-			runtime.combat._player_location_damage, runtime.combat._opponent_location_damage,
+			location.opponent_combat_damage_received, location.player_combat_damage_received,
 			runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false), drawn.current_zone],
 			[2, 2, 0, 0, GameZone.e.DECK_PLAYER],
 			"Equal nonzero location combat damage is a tie with no draw")
@@ -4904,7 +5913,7 @@ func test_fight_results_prevention_controller_and_cancellation_without_scene() -
 	var fighter: CardData = _runtime_creature(runtime, "Prevented fighter", GameZone.e.COMBAT_PLAYER_1, true, 3)
 	var replacement := _CancelLocationDamageReplacement.new(fighter, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
 	runtime.replacements.register_replacement_effect(replacement)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	runtime.replacements.unregister_replacement_effect(replacement)
 	if not assert_test_equal([runtime.data.fights_won_this_turn(true), runtime.data.fight_result(0)], [0, 0],
 			"Prevented location damage produces a tie, not a win"):
@@ -4912,7 +5921,7 @@ func test_fight_results_prevention_controller_and_cancellation_without_scene() -
 		return false
 	var controlled: CardData = _runtime_creature(runtime, "Changed controller", GameZone.e.COMBAT_PLAYER_2, true, 2)
 	controlled.playerControlled = false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_2)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_2)
 	if not assert_test_equal([runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false),
 			runtime.data.get_combat_location(1).opponent_life.value],
 			[1, 0, 8], "Damage and the fight result follow the combat row even if the fighter's controller changes"):
@@ -4937,7 +5946,7 @@ func test_fight_results_prevention_controller_and_cancellation_without_scene() -
 	_runtime_creature(cancelled, "Cancelled fighter", GameZone.e.COMBAT_PLAYER_1, true, 2)
 	var cancel_on_strike: Callable = func(_card: CardData) -> void: cancelled.shutdown()
 	cancelled.strike.connect(cancel_on_strike)
-	await cancelled.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await cancelled.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	cancelled.strike.disconnect(cancel_on_strike)
 	var passed: bool = assert_test_equal([cancelled.data.fights_won_this_turn(true), cancelled.data.fights_won_this_turn(false)],
 		[0, 0], "Cancelled combat must not award a fight win")
@@ -5024,8 +6033,9 @@ func test_recycle_x_cost_general_tracked_exile_scope() -> bool:
 	var other_location: GameZone.e = GameZone.e.COMBAT_OPPONENT_2
 	if not assert_test_equal([
 			runtime.payment.maximum_affordable_x(card, 3, [], other_location, false),
-			runtime.payment.maximum_affordable_x(card, 3, [], other_location, true)
-		], [-1, 1], "Only a General may use another location's tracked exiles"):
+			runtime.payment.maximum_affordable_x(card, 3, [], other_location, true),
+			runtime.payment.maximum_affordable_x(_ritualist_template(), 3, [], other_location, true)
+		], [-1, 1, 1], "Only a General, including a deck template during preflight, may use another location's tracked exiles"):
 		runtime.shutdown()
 		return false
 	var played: bool = await runtime.casting.play_general(card, other_location)
@@ -5414,7 +6424,7 @@ func test_fight_win_reduction_and_x_stats_without_scene() -> bool:
 	var runtime := MatchRuntime.new(port)
 	for index: int in [0, 1]:
 		_runtime_creature(runtime, "Winning fighter", GameZone.combat_zone_for(index, true), true, 2)
-		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+		await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	var stacked_template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Stacked X fixture\nManaCost:1XX\nMaxX:4\nTypes:Creature\nPower:X\nToughness:1\n" +
 		"AC:$ CostReduction | Amount$ FightsWonThisTurn\nAC:$ CastDiscount | Amount$ 1")
@@ -5467,7 +6477,7 @@ func test_late_hero_fixture_fight_wins_and_x_without_scene() -> bool:
 	var runtime := MatchRuntime.new(port)
 	for index: int in [0, 1]:
 		_runtime_creature(runtime, "Winning fighter", GameZone.combat_zone_for(index, true), true, 2)
-		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+		await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	if not assert_test_equal(runtime.data.fights_won_this_turn(true), 2, "Two actual fights must be won"):
 		runtime.shutdown()
 		return false
@@ -5522,7 +6532,7 @@ func test_lieutenant_ai_selects_discounted_fixed_cost_without_scene() -> bool:
 		return false
 	for index: int in [0, 1]:
 		_runtime_creature(runtime, "Opponent winner", GameZone.combat_zone_for(index, false), false, 2)
-		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+		await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	if not assert_test_equal([runtime.data.fights_won_this_turn(false),
 			runtime.payment.calculateActualCost(card, [], destination),
 			runtime.opponent_ai._get_castable_cards(hand, destination)], [2, 1, [card]],
@@ -5556,12 +6566,13 @@ func test_lieutenant_ai_zero_budget_fight_discount_without_scene() -> bool:
 	for card: CardData in [discounted, costly, x_card, ordinary]:
 		card.lieutenant_role = "aggro"
 	_set_lieutenant_budgets(runtime, [0, 0, 0])
-	if not assert_test_true(not runtime.opponent_ai._can_cast_without_budget(discounted),
-			"An unearned fight discount must not bypass the zero-budget filter"):
+	if not assert_test_true(discounted not in runtime.opponent_ai._get_castable_cards(
+			[discounted], GameZone.e.COMBAT_OPPONENT_1),
+			"An unearned fight discount must not make the card affordable"):
 		runtime.shutdown()
 		return false
 	_runtime_creature(runtime, "Opponent winner", GameZone.e.COMBAT_OPPONENT_1, false, 2)
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_OPPONENT_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_OPPONENT_1)
 	var destination: GameZone.e = GameZone.e.COMBAT_OPPONENT_1
 	if not assert_test_equal([runtime.data.fights_won_this_turn(false),
 			runtime.payment.calculateActualCost(discounted, [], destination),
@@ -5573,8 +6584,8 @@ func test_lieutenant_ai_zero_budget_fight_discount_without_scene() -> bool:
 	var passed: bool = assert_test_equal([discounted.current_zone, x_card.current_zone,
 			x_card.x_value, costly.current_zone, ordinary.current_zone, runtime.data.lieutenant_datas[0].gold.value],
 			[GameZone.e.LOCATION_1_OPPONENT_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP, 0,
-			 GameZone.e.HAND_AGGRO, GameZone.e.HAND_AGGRO, 0],
-			"Zero budget permits the fully discounted card and X=0, but not a partially discounted or ordinary zero-cost card")
+			 GameZone.e.HAND_AGGRO, GameZone.e.LOCATION_1_OPPONENT_CAMP, 0],
+			"Zero budget permits the fully discounted card, X=0, and an ordinary zero-cost card, but not a partially discounted card")
 	runtime.shutdown()
 	return passed
 
@@ -5585,7 +6596,7 @@ func test_fight_win_reduction_general_x_without_scene() -> bool:
 	var runtime := MatchRuntime.new(_XCostPresentation.new())
 	for index: int in [0, 1]:
 		_runtime_creature(runtime, "Opponent winner", GameZone.combat_zone_for(index, false), false, 2)
-		await runtime.combat.resolve_zone(GameZone.combat_zone_for(index, true))
+		await runtime.combat.resolve_combat(GameZone.combat_zone_for(index, true))
 	_set_lieutenant_budgets(runtime, [1, 1, 1])
 	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_COMMANDER, false)
 	var played: bool = await runtime.casting.play_general(card, GameZone.e.COMBAT_OPPONENT_3)
@@ -6046,11 +7057,11 @@ func _verify_runtime_shutdown_cleanup(stop_interactions_first: bool) -> bool:
 	var replacement := ReplacementAbility.new(card, EffectType.Type.ADD_GOLD, effect)
 	card.replacement_abilities.append(replacement)
 	replacement.apply_to_game(runtime)
-	var orphan := TriggeredAbility.new(card, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
-	runtime.register_orphaned_ability(orphan)
+	var orphan := LingeringEffect.new(card, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	runtime.lingering_controller.register(orphan)
 	if stop_interactions_first:
 		runtime.interactions.shutdown()
-	if not assert_test_true(runtime.replacements.get_effect_count() == 1 and runtime.orphaned_abilities.size() == 1,
+	if not assert_test_true(runtime.replacements.get_effect_count() == 1 and runtime.lingering_controller.effects.size() == 1,
 			"Runtime resources must remain registered before runtime shutdown"):
 		return false
 	var shutdown_notifications: Array[int] = [0]
@@ -6063,7 +7074,7 @@ func _verify_runtime_shutdown_cleanup(stop_interactions_first: bool) -> bool:
 	runtime.interactions.changed.disconnect(on_shutdown)
 	if not assert_test_equal(shutdown_notifications[0], 1, "Repeated and reentrant shutdown must stop interactions only once"):
 		return false
-	if not assert_test_true(runtime.orphaned_abilities.is_empty() and runtime.replacements.get_effect_count() == 0,
+	if not assert_test_true(runtime.lingering_controller.effects.is_empty() and runtime.replacements.get_effect_count() == 0,
 			"Runtime cleanup must run once even after interactions have already stopped"):
 		return false
 	if not assert_test_false(runtime.spell_cast.is_connected(triggered._on_game_event) or
@@ -6107,6 +7118,1953 @@ func test_match_runtime_activated_abilities_and_lifetime_without_scene() -> bool
 	var runtime_ref: WeakRef = weakref(runtime)
 	runtime = null
 	return assert_test_null(runtime_ref.get_ref(), "Real gameplay, effects, and presentation records must not retain their runtime")
+
+# LKI scenarios use real trigger batches and paid casts, without a Game scene.
+# Each wrapper owns shutdown even when a check returns early.
+func test_lki_choice_random_counts_resolve_in_queue() -> bool:
+	for count_text: String in ["-2", "0", "2", "Card.Source.Power"]:
+		for power: int in ([-2, 0, 2] if count_text == "Card.Source.Power" else [1]):
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_queued_random_count(runtime, count_text, power)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_queued_random_count(runtime: MatchRuntime, count_text: String, power: int) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Random count fixture\nTypes:Creature\nPower:1\nToughness:20\n" +
+		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Mark\n" +
+		"SVar:Mark$ AddType | ValidCards$ Creature+Subject | Choice$ Random | NumCard$ " + count_text +
+		" | Types$ Marked | Duration$ Permanent")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1, "Random fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var subjects: Array[CardData] = []
+	for index: int in range(4):
+		var card: CardData = _runtime_creature(runtime, "Random subject " + str(index), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		card.addSubtype("Subject")
+		subjects.append(card)
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	if not assert_test_equal(runtime.trigger_queue.size(), 1, "Random count must be queued before resolution"):
+		return false
+	source._power = power
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	var marked: int = 0
+	for card: CardData in subjects:
+		marked += 1 if card.hasSubtype("Marked") else 0
+	var expected: int = maxi(0, power if count_text == "Card.Source.Power" else int(count_text))
+	return assert_test_equal([marked, runtime.trigger_queue.size()], [expected, 0],
+		"Random count %s with power %d must select exactly the nonnegative count" % [count_text, power])
+
+func test_lki_choice_player_resolution_ranges() -> bool:
+	var all_passed: bool = true
+	for spec: Dictionary in [
+			{"fields": "", "picked": 2, "min": 2, "max": 2, "marked": 2},
+			{"fields": " | ChoiceMode$ Exact", "picked": 2, "min": 2, "max": 2, "marked": 2},
+			{"fields": " | ChoiceMode$ UpTo", "picked": 0, "min": 0, "max": 2, "marked": 0},
+			{"fields": " | ChoiceMode$ UpTo", "picked": 1, "min": 0, "max": 2, "marked": 1},
+			{"fields": " | ChoiceMode$ AtLeast", "picked": 3, "min": 2, "max": 3, "marked": 3},
+			{"fields": " | ChoiceMode$ UpTo | ChoiceMin$ 1 | ChoiceMax$ 1", "picked": 1, "min": 1, "max": 1, "marked": 1},
+			{"fields": " | ChoiceMode$ AtLeast | ChoiceMax$ 2", "picked": 2, "min": 2, "max": 2, "marked": 2},
+			{"fields": " | ChoiceMode$ UpTo | ChoiceMin$ Card.Source.Power", "picked": 1, "min": 1, "max": 2, "marked": 1},
+			{"fields": " | ChoiceMode$ UpTo | ChoiceMax$ 0", "picked": 0, "min": -1, "max": -1, "marked": 0},
+			{"fields": " | ChoiceMode$ AtLeast", "count": "0", "picked": 2, "min": 0, "max": 3, "marked": 2},
+			{"fields": " | ChoiceMode$ AtLeast", "count": "0", "picked": 0, "min": 0, "max": 3, "marked": 0},
+			{"fields": "", "count": "-1", "picked": 0, "min": -1, "max": -1, "marked": 0},
+			{"fields": "", "picked": 0, "min": -1, "max": -1, "marked": 0, "available": 1}]:
+		var port := _RuntimePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_queued_player_choice(runtime, port, spec)
+		runtime.shutdown()
+		if not passed:
+			all_passed = false
+	return all_passed
+
+class _TargetRangePresentation extends _RuntimePresentation:
+	var targets_to_choose: Array[CardData] = []
+	var queued_target_answers: Array = []
+	var payment_cards: Array[CardData] = []
+	var target_requests: Array[SelectionRequest] = []
+	var target_powers_at_prompt: Array = []
+	var change_power_on_answer: CardData
+
+	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+		if request.context.begins_with("sacrifice_for_"):
+			selected_cards = payment_cards
+		else:
+			target_requests.append(request)
+			target_powers_at_prompt.append(request.pool.map(func(card: CardData) -> int: return card.power))
+			selected_cards = queued_target_answers.pop_front() if not queued_target_answers.is_empty() else targets_to_choose
+		var answer: Variant = await super.select_cards(session, request)
+		if not request.context.begins_with("sacrifice_for_") and change_power_on_answer:
+			change_power_on_answer.power = 1
+		return answer
+
+func _target_range_spec(scenario: String) -> Dictionary:
+	return {
+		"mode": "UpTo" if scenario in ["empty", "upto_one"] else ("AtLeast" if scenario in ["any", "any_empty"] else "Exact"),
+		"count": 0 if scenario in ["any", "any_empty"] else "Card.Source.Power",
+		"picked": 0 if scenario in ["empty", "any_empty"] else (1 if scenario == "upto_one" else 2),
+		"removed": [0, 1] if scenario == "all_invalid" else (
+			[0] if scenario == "partial" else ([1] if scenario == "partial_second" else [])),
+		"min": 0 if scenario in ["empty", "upto_one", "any", "any_empty"] else 2,
+		"max": 3 if scenario in ["any", "any_empty"] else 2,
+	}
+
+func _target_range_parameters(spec: Dictionary) -> Dictionary:
+	return {
+		"ValidTargets": "Creature+RangeSubject", "NumCard": spec["count"],
+		"ChoiceMode": spec["mode"], "PowerBonus": 2, "Duration": "Permanent",
+		"alternativeResolve_effect_type": "AddGold",
+		"alternativeResolve_parameters": {"Amount": 2},
+	}
+
+func _target_range_subjects(runtime: MatchRuntime) -> Array[CardData]:
+	var subjects: Array[CardData] = []
+	for index: int in range(3):
+		var card: CardData = _runtime_creature(runtime, "Range subject " + str(index),
+			GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		card.addSubtype("RangeSubject")
+		subjects.append(card)
+	return subjects
+
+func _target_range_request_ok(port: _TargetRangePresentation, subjects: Array[CardData],
+		spec: Dictionary, phase: String) -> bool:
+	if not assert_test_equal(port.target_requests.size(), 1, phase + " must prompt exactly once"):
+		return false
+	var request: SelectionRequest = port.target_requests[0]
+	var context_prefix: String = "spell_target_" if phase == "Spell cast" else "target"
+	return assert_test_true(request.min_count == spec["min"] and request.max_count == spec["max"]
+			and request.context.begins_with(context_prefix) and request.pool.size() == 3
+			and subjects.all(func(card: CardData) -> bool: return card in request.pool)
+			and port.target_powers_at_prompt[0] == [5, 5, 5],
+			phase + " must expose the unmodified pool and range %s; got [%d, %d, %s, %d]" % [
+				spec, request.min_count, request.max_count, request.context, request.pool.size()])
+
+func _target_range_outcome_ok(runtime: MatchRuntime, port: _TargetRangePresentation,
+		subjects: Array[CardData], spec: Dictionary, gold: int, label: String) -> bool:
+	var powers: Array[int] = []
+	var zones: Array[GameZone.e] = []
+	var expected_powers: Array[int] = []
+	var expected_zones: Array[GameZone.e] = []
+	for index: int in range(3):
+		powers.append(subjects[index].power)
+		zones.append(subjects[index].current_zone)
+		var removed: bool = index in spec["removed"]
+		expected_powers.append(7 if not removed and index < int(spec["picked"]) else 5)
+		expected_zones.append(GameZone.e.GRAVEYARD_PLAYER if removed else GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var fallback: bool = int(spec["picked"]) == 0 or spec["removed"].size() == int(spec["picked"])
+	var actual: Array = [powers, zones, runtime.data.player_gold.value, port.target_requests.size(),
+		runtime.trigger_queue.size()]
+	var expected: Array = [expected_powers, expected_zones, gold + (2 if fallback else 0), 1, 0]
+	return assert_test_equal(actual, expected,
+		label + " must revalidate only selected cards and run fallback only if none remain: expected %s, got %s" % [expected, actual])
+
+func test_lki_target_ranges_spell_cast_and_resolution() -> bool:
+	var all_passed: bool = true
+	for scenario: String in ["exact", "partial", "partial_second", "all_invalid", "empty", "upto_one", "any", "any_empty"]:
+		var port := _TargetRangePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_target_range_spell(runtime, port, scenario)
+		runtime.shutdown()
+		if not passed:
+			all_passed = false
+	return all_passed
+
+func _check_target_range_spell(runtime: MatchRuntime, port: _TargetRangePresentation, scenario: String) -> bool:
+	var spec: Dictionary = _target_range_spec(scenario)
+	var subjects: Array[CardData] = _target_range_subjects(runtime)
+	var count: String = str(spec["count"])
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Range spell\nManaCost:0\nTypes:Spell\nPower:2\n" +
+		"E:$ Pump | ValidTgts$ Creature+RangeSubject | NumCard$ " + count +
+		" | ChoiceMode$ " + str(spec["mode"]) +
+		" | PowerBonus$ 2 | Duration$ Permanent | AlternativeResolve$ Fallback\n" +
+		"SVar:Fallback$ AddGold | Amount$ 2")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1, "Range spell fixture must parse"):
+		return false
+	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not spec["removed"].is_empty():
+		spell.additionalCosts = [{"cost_type": "SacrificePermanent",
+			"valid_card": "Creature+RangeSubject", "count": spec["removed"].size()}]
+	port.targets_to_choose.assign(subjects.slice(0, int(spec["picked"])))
+	for index: int in spec["removed"]:
+		port.payment_cards.append(subjects[index])
+	# The answer is made against power 2; cast validation and resolution see power 1.
+	port.change_power_on_answer = spell
+	var gold: int = runtime.data.player_gold.value
+	var cast: OperationResult = await runtime.casting.cast(spell)
+	if not assert_test_true(cast.success and spell.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+			"Range spell must finish casting after its selection and costs: " + scenario):
+		return false
+	if not _target_range_request_ok(port, subjects, spec, "Spell cast"):
+		return false
+	return _target_range_outcome_ok(runtime, port, subjects, spec, gold, "Spell " + scenario)
+
+func test_lki_target_ranges_spell_independent_instruction_groups() -> bool:
+	var port := _TargetRangePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_target_range_spell_groups(runtime, port)
+	runtime.shutdown()
+	return passed
+
+func _check_target_range_spell_groups(runtime: MatchRuntime, port: _TargetRangePresentation) -> bool:
+	var subjects: Array[CardData] = _target_range_subjects(runtime)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Two range instructions\nManaCost:0\nTypes:Spell\n" +
+		"E:$ Pump | ValidTgts$ Creature+RangeSubject | NumCard$ 2 | ChoiceMode$ Exact | PowerBonus$ 2 | Duration$ Permanent\n" +
+		"E:$ Pump | ValidTgts$ Creature+RangeSubject | NumCard$ 2 | ChoiceMode$ Exact | PowerBonus$ 3 | Duration$ Permanent")
+	if not assert_test_true(template != null and template.spell_effects.size() == 2,
+			"Two-instruction spell fixture must parse"):
+		return false
+	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	port.queued_target_answers = [[subjects[0], subjects[1]], [subjects[1], subjects[2]]]
+	var result: OperationResult = await runtime.casting.cast(spell)
+	if not assert_test_true(result.success and spell.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+			"Both target groups must be selected as part of one successful cast"):
+		return false
+	if not assert_test_equal(port.target_requests.size(), 2, "Each spell instruction must prompt once at cast time"):
+		return false
+	var ranges: Array = port.target_requests.map(func(request: SelectionRequest) -> Array:
+		return [request.min_count, request.max_count, request.context.begins_with("spell_target_")])
+	var powers: Array = subjects.map(func(card: CardData) -> int: return card.power)
+	return assert_test_equal([ranges, port.target_powers_at_prompt, powers, runtime.trigger_queue.size()],
+		[[[2, 2, true], [2, 2, true]], [[5, 5, 5], [5, 5, 5]], [7, 10, 8], 0],
+		"Both groups are selected before either instruction resolves, then apply to their own retained cards")
+
+func test_lki_target_ranges_queued_trigger_selection_and_resolution() -> bool:
+	var all_passed: bool = true
+	for scenario: String in ["exact", "partial", "partial_second", "all_invalid", "empty", "upto_one", "any", "any_empty"]:
+		var port := _TargetRangePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_target_range_trigger(runtime, port, scenario)
+		runtime.shutdown()
+		if not passed:
+			all_passed = false
+	return all_passed
+
+func _check_target_range_trigger(runtime: MatchRuntime, port: _TargetRangePresentation, scenario: String) -> bool:
+	var spec: Dictionary = _target_range_spec(scenario)
+	var source: CardData = _runtime_creature(runtime, "Range trigger source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var subjects: Array[CardData] = _target_range_subjects(runtime)
+	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.ATTACK_DECLARED, EffectType.Type.PUMP)
+	ability.effect_parameters = _target_range_parameters(spec)
+	ability.exhausts_on_use = false
+	source.triggered_abilities.append(ability)
+	ability.register_to_game(runtime)
+	port.targets_to_choose.assign(subjects.slice(0, int(spec["picked"])))
+	var gold: int = runtime.data.player_gold.value
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not _target_range_request_ok(port, subjects, spec, "Trigger enqueue"):
+		return false
+	if not assert_test_equal(queued.size(), 1, "The selected trigger must remain queued"):
+		return false
+	var context: Dictionary = queued[0].event_context
+	if not assert_test_equal([context.get("Targets"), context.get("NumCard")],
+			[port.targets_to_choose, 0 if scenario in ["any", "any_empty"] else 2],
+			"Queued trigger retains all selected targets and the count frozen at trigger time: " + scenario):
+		return false
+	source.power = 1
+	for index: int in spec["removed"]:
+		if not assert_test_true(await runtime.execute_move_card(subjects[index], GameZone.e.GRAVEYARD_PLAYER),
+				"Selected trigger target must leave before resolution"):
+			return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	return _target_range_outcome_ok(runtime, port, subjects, spec, gold, "Queued trigger " + scenario)
+
+func test_lki_target_ranges_visible_and_invisible_lingering() -> bool:
+	var all_passed: bool = true
+	for visible: bool in [true, false]:
+		for scenario: String in ["exact", "partial", "partial_second", "all_invalid", "empty", "upto_one", "any", "any_empty"]:
+			var port := _TargetRangePresentation.new()
+			var runtime := MatchRuntime.new(port)
+			var passed: bool = await _check_target_range_lingering(runtime, port, visible, scenario)
+			runtime.shutdown()
+			if not passed:
+				all_passed = false
+	return all_passed
+
+func _check_target_range_lingering(runtime: MatchRuntime, port: _TargetRangePresentation,
+		visible: bool, scenario: String) -> bool:
+	var spec: Dictionary = _target_range_spec(scenario)
+	var source: CardData = _runtime_creature(runtime, "Range delayed source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var subjects: Array[CardData] = _target_range_subjects(runtime)
+	port.targets_to_choose.assign(subjects.slice(0, int(spec["picked"])))
+	var gold: int = runtime.data.player_gold.value
+	var creation: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CREATE_DELAYED_EFFECT, {
+		"TriggerEvent": TriggeredAbility.GameEventType.END_OF_TURN,
+		"NestedEffectType": EffectType.Type.PUMP,
+		"NestedParameters": _target_range_parameters(spec),
+		"LingeringText": "Visible range fixture" if visible else "",
+	}, source, runtime)
+	if not assert_test_true(creation.success and runtime.lingering_controller.effects.size() == 1,
+			"Delayed effect must create one wrapper"):
+		return false
+	if not _target_range_request_ok(port, subjects, spec, "Lingering creation"):
+		return false
+	var delayed: LingeringEffect = runtime.lingering_controller.effects[0]
+	var parameters: Dictionary = delayed.instructions[0]["effect_parameters"]
+	if not assert_test_equal([delayed.display_card != null, parameters.get("Targets"), parameters.get("NumCard")],
+			[visible, port.targets_to_choose, 0 if scenario in ["any", "any_empty"] else 2],
+			"Wrapper creation must retain the selected targets and frozen count: " + scenario):
+		return false
+	source.power = 1
+	for index: int in spec["removed"]:
+		if not assert_test_true(await runtime.execute_move_card(subjects[index], GameZone.e.GRAVEYARD_PLAYER),
+				"Selected lingering target must leave before resolution"):
+			return false
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, source)
+	if not assert_test_true(runtime.lingering_controller.effects.is_empty(),
+			"One-shot lingering must be consumed after triggering"):
+		return false
+	return _target_range_outcome_ok(runtime, port, subjects, spec, gold,
+		("Visible" if visible else "Invisible") + " lingering " + scenario)
+
+func test_lki_target_ranges_activated_selection_and_costs() -> bool:
+	var all_passed: bool = true
+	for scenario: String in ["exact", "partial", "partial_second", "all_invalid", "empty", "upto_one", "any", "any_empty"]:
+		var port := _TargetRangePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_target_range_activated(runtime, port, scenario)
+		runtime.shutdown()
+		if not passed:
+			all_passed = false
+	return all_passed
+
+func _check_target_range_activated(runtime: MatchRuntime, port: _TargetRangePresentation, scenario: String) -> bool:
+	var spec: Dictionary = _target_range_spec(scenario)
+	var source: CardData = _runtime_creature(runtime, "Range activated source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var subjects: Array[CardData] = _target_range_subjects(runtime)
+	var ability := ActivatedAbility.new(source, EffectType.Type.PUMP)
+	ability.effect_parameters = _target_range_parameters(spec)
+	ability.targeting_requirements = {"ValidTargets": "Creature+RangeSubject"}
+	ability.exhausts_on_use = true
+	var selections := MatchSelections.CardPlaySelections.new()
+	if not spec["removed"].is_empty():
+		ability.activation_costs = [{"type": "SacrificeAtLocation", "count": spec["removed"].size(),
+			"target": "Creature+RangeSubject"}]
+		for index: int in spec["removed"]:
+			selections.sacrifice_targets.append(subjects[index])
+	port.targets_to_choose.assign(subjects.slice(0, int(spec["picked"])))
+	port.change_power_on_answer = source
+	var gold: int = runtime.data.player_gold.value
+	if not assert_test_true(await runtime.abilities.activateAbility(source, ability, runtime, selections),
+			"Range activation must complete after selection and payment: " + scenario):
+		return false
+	if not _target_range_request_ok(port, subjects, spec, "Activation"):
+		return false
+	if not assert_test_true(ability.exhausted, "Activation remains used even if selected targets are lost"):
+		return false
+	return _target_range_outcome_ok(runtime, port, subjects, spec, gold, "Activation " + scenario)
+
+func test_lki_target_ranges_non_target_choice_waits_for_resolution() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_queued_player_choice(runtime, port,
+		{"fields": " | ChoiceMode$ AtLeast", "count": "0", "picked": 2, "min": 0, "max": 3, "marked": 2})
+	runtime.shutdown()
+	return passed
+
+func _check_queued_player_choice(runtime: MatchRuntime, port: _RuntimePresentation, spec: Dictionary) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Choice fixture\nTypes:Creature\nPower:1\nToughness:20\n" +
+		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Mark\n" +
+		"SVar:Mark$ AddType | ValidCards$ Creature+Subject | Choice$ Player | NumCard$ " + str(spec.get("count", "2")) +
+		str(spec["fields"]) + " | Types$ Marked | Duration$ Permanent | AlternativeResolve$ Fallback\n" +
+		"SVar:Fallback$ AddGold | Amount$ 2")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1, "Choice fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var subjects: Array[CardData] = []
+	for index: int in range(int(spec.get("available", 3))):
+		var card: CardData = _runtime_creature(runtime, "Choice subject " + str(index), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		card.addSubtype("Subject")
+		subjects.append(card)
+	var initial_gold: int = runtime.data.player_gold.value
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	if not assert_test_true(runtime.trigger_queue.size() == 1 and not port.calls.has("selection"),
+			"Non-target choice must not prompt when the trigger is queued"):
+		return false
+	# The eligible pool is determined at resolution, not when the trigger fired.
+	if subjects.size() == 3:
+		await runtime.execute_move_card(subjects[2], GameZone.e.HAND_PLAYER)
+		var newcomer: CardData = _runtime_creature(runtime, "Late subject", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		newcomer.addSubtype("Subject")
+		subjects[2] = newcomer
+	port.selected_cards = subjects.slice(0, int(spec["picked"]))
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	var marked: int = 0
+	for card: CardData in subjects:
+		marked += 1 if card.hasSubtype("Marked") else 0
+	var request: SelectionRequest = port.request_seen
+	var limits: Array = [request.min_count, request.max_count] if request else [-1, -1]
+	if request and not assert_test_true(subjects[2] in request.pool,
+			"Resolution-time choice pool must contain the newly eligible subject"):
+		return false
+	return assert_test_equal([marked, limits, runtime.data.player_gold.value, runtime.trigger_queue.size()],
+		[spec["marked"], [spec["min"], spec["max"]], initial_gold + (2 if int(spec["marked"]) == 0 else 0), 0],
+		"Choice range and fallback must resolve correctly: %s; actual %s" % [
+			spec, [marked, limits, runtime.data.player_gold.value, runtime.trigger_queue.size()]])
+
+func test_lki_choice_invalid_bounds_fail_without_effect() -> bool:
+	for fields: String in [" | ChoiceMode$ Other", " | ChoiceMode$ UpTo | ChoiceMin$ -1",
+			" | ChoiceMode$ UpTo | ChoiceMin$ 2 | ChoiceMax$ 1"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_invalid_queued_choice(runtime, fields)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_invalid_queued_choice(runtime: MatchRuntime, fields: String) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Invalid choice fixture\nTypes:Creature\nPower:1\nToughness:20\n" +
+		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Mark\n" +
+		"SVar:Mark$ AddType | ValidCards$ Creature+Subject | Choice$ Player | NumCard$ 2" +
+		fields + " | Types$ Marked | AlternativeResolve$ Fallback\nSVar:Fallback$ AddGold | Amount$ 2")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1, "Invalid bounds fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var subject: CardData = _runtime_creature(runtime, "Invalid choice subject", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	subject.addSubtype("Subject")
+	var gold: int = runtime.data.player_gold.value
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	runtime.event_batch_depth -= 1
+	runtime.trigger_queue.publish_batches()
+	var queued: ResolvableQueue.QueuedResolvable = runtime.trigger_queue.get_next_resolvable()
+	if not assert_test_not_null(queued, "Invalid bounds must still queue the trigger"):
+		return false
+	var result: OperationResult = await runtime.abilities.executeAbilityEffect(source, queued.ability, runtime, queued.event_context)
+	return assert_test_equal([result.status, result.events.size(), subject.hasSubtype("Marked"), runtime.data.player_gold.value],
+		[OperationResult.Status.FAILED, 0, false, gold], "Invalid constraints must fail atomically: " + fields)
+
+func test_lki_trigger_source_hand_deck_live_and_latest_exit() -> bool:
+	for scenario: String in ["deck_live", "exit", "reentry", "second_exit"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_hand_deck_source(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_hand_deck_source(runtime: MatchRuntime, scenario: String) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Zone witness\nTypes:Creature\nPower:1\nToughness:20\n" +
+		"T:Mode$ StartAttack | TriggerZones$ Hand,Deck | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ Card.Source.Power")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1, "Zone witness must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var lookalike: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	lookalike._power = 9
+	var gold: int = runtime.data.player_gold.value
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	if not assert_test_equal(runtime.trigger_queue.size(), 1, "Only the original source must queue"):
+		return false
+	source._power = 2
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.DECK_PLAYER), "Source must move hand to deck"):
+		return false
+	source._power = 4
+	if scenario != "deck_live":
+		if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.EXILE_PLAYER), "Source must leave both permitted zones"):
+			return false
+		source._power = 8
+	if scenario in ["reentry", "second_exit"]:
+		if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.HAND_PLAYER), "Same source must reenter"):
+			return false
+		source._power = 6
+		if scenario == "second_exit":
+			if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.EXILE_PLAYER), "Source must exit again"):
+				return false
+			source._power = 8
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	var expected: int = 6 if scenario in ["reentry", "second_exit"] else 4
+	return assert_test_equal([runtime.data.player_gold.value, runtime.trigger_queue.size()], [gold + expected, 0],
+		"Queued source reads its own live value or latest permitted-zone LKI, not the lookalike: " + scenario)
+
+func test_lki_lingering_explicit_source_zone_controller_resolves() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_explicit_lingering_source(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_explicit_lingering_source(runtime: MatchRuntime) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Explicit source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 7)
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.EXILE_PLAYER),
+			"Source must leave the permitted zone after recording its LKI"):
+		return false
+	if not assert_test_not_null(source.last_known_battlefield_information,
+			"Source exit must capture the permitted-zone LKI used by the wrapper"):
+		return false
+	var gold: int = runtime.data.player_gold.value
+	for amount: Variant in ["Card.Source.Power", 2]:
+		var ability := LingeringEffect.new(source)
+		ability.timing_event = &"NeverSeen"
+		ability.source_zones = [GameZone.e.LOCATION_1_PLAYER_CAMP]
+		ability.source_controller = GameEventScript.Owner.PLAYER
+		ability.controller = GameEventScript.Owner.PLAYER
+		ability.instructions.append({"effect_type": EffectType.Type.ADD_GOLD, "effect_parameters": {"Amount": amount}})
+		if not assert_test_true(runtime.lingering_controller.register(ability),
+				"Explicitly scoped source and controller registration must succeed"):
+			return false
+	runtime.event_batch_depth += 1
+	await runtime.emit_timing_event(&"NeverSeen")
+	runtime.event_batch_depth -= 1
+	runtime.trigger_queue.publish_batches()
+	var outcomes: Dictionary = {}
+	var entries: Array[ResolvableQueue.QueuedResolvable] = []
+	for index: int in range(2):
+		var queued: ResolvableQueue.QueuedResolvable = runtime.trigger_queue.get_next_resolvable()
+		if not assert_test_not_null(queued, "Both wrappers must queue without source information"):
+			return false
+		entries.append(queued)
+	for queued: ResolvableQueue.QueuedResolvable in entries:
+		var details: Dictionary = queued.event_context.get("EventContext", {})
+		if not assert_test_true(details.get("SourceControllerIsPlayer", false),
+				"Explicit controller context must be present in the wrapper event"):
+			return false
+		var result: OperationResult = await queued.ability.resolve_queued(runtime, queued.event_context)
+		var amount: Variant = queued.ability.instructions[0]["effect_parameters"]["Amount"]
+		outcomes[str(amount)] = [result.status, result.events.size()]
+	var actual: Array = [outcomes, runtime.data.player_gold.value, runtime.trigger_queue.size()]
+	var expected: Array = [{"Card.Source.Power": [OperationResult.Status.COMPLETED, 1],
+		"2": [OperationResult.Status.COMPLETED, 1]}, gold + 9, 0]
+	return assert_test_equal(actual, expected,
+		"Explicit source-zone/controller context resolves source power and fixed gold: expected %s, got %s" % [expected, actual])
+
+func test_lki_lingering_gold_fizzles_without_known_controller() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lki_lingering_gold_unknown_controller(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lki_lingering_gold_unknown_controller(runtime: MatchRuntime) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Unknown controller source",
+		GameZone.e.EXILE_PLAYER, true, 7)
+	var ability := LingeringEffect.new(source)
+	ability.timing_event = &"UnknownController"
+	ability.source_zones = [GameZone.e.LOCATION_1_PLAYER_CAMP]
+	ability.instructions.append({"effect_type": EffectType.Type.ADD_GOLD,
+		"effect_parameters": {"Amount": 2}})
+	if not assert_test_true(runtime.lingering_controller.register(ability),
+			"A source-independent wrapper may register without source metadata"):
+		return false
+	var gold: int = runtime.data.player_gold.value
+	runtime.event_batch_depth += 1
+	await runtime.emit_timing_event(&"UnknownController")
+	runtime.event_batch_depth -= 1
+	runtime.trigger_queue.publish_batches()
+	var queued: ResolvableQueue.QueuedResolvable = runtime.trigger_queue.get_next_resolvable()
+	if not assert_test_not_null(queued, "The scheduled wrapper must queue for resolution"):
+		return false
+	var details: Dictionary = queued.event_context.get("EventContext", {})
+	if not assert_test_false(details.has("SourceControllerIsPlayer"),
+			"Out-of-zone source must not fabricate controller metadata"):
+		return false
+	var result: OperationResult = await queued.ability.resolve_queued(runtime, queued.event_context)
+	var actual: Array = [result.status, result.events.size(), runtime.data.player_gold.value,
+		runtime.trigger_queue.size()]
+	return assert_test_equal(actual,
+		[OperationResult.Status.FAILED, 1, gold, 0],
+		"Gold must fizzle when the source has no permitted-zone LKI and its controller is unknown; got %s" % [actual])
+
+func test_lki_relative_move_fizzles_without_known_controller() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lki_relative_move_unknown_controller(runtime)
+	runtime.shutdown()
+	return passed
+
+func test_lki_damage_does_not_invent_unknown_controller() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Unseen damage source", GameZone.e.EXILE_PLAYER, true)
+	var target: CardData = _runtime_creature(runtime, "Damage target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var notices: Array[Dictionary] = []
+	runtime.damage_dealt.connect(func(_card: CardData, context: Dictionary) -> void:
+		notices.append(context.duplicate()))
+	var parameters: Dictionary = {
+		"Targets": [target], "NumDamage": 1,
+		CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP],
+	}
+	var unknown: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.DEAL_DAMAGE, parameters, source, runtime)
+	parameters["eventOwner"] = GameEventScript.Owner.PLAYER
+	var known: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.DEAL_DAMAGE, parameters, source, runtime)
+	var passed: bool = assert_test_equal(
+		[unknown.success, known.success, target.damage, notices.size()],
+		[true, true, 2, 2], "Fixed damage must resolve with or without a known controller")
+	if passed:
+		passed = assert_test_false(notices[0].has("controller_is_player"),
+			"An unknown controller must not be reported as the opponent")
+	if passed:
+		passed = assert_test_equal(notices[1].get("controller_is_player"), true,
+			"A known controller must remain attributed")
+	runtime.shutdown()
+	return passed
+
+func _check_lki_relative_move_unknown_controller(runtime: MatchRuntime) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Unseen move source", GameZone.e.EXILE_PLAYER, true)
+	var player_card: CardData = _runtime_creature(runtime, "Player graveyard fixture", GameZone.e.GRAVEYARD_PLAYER, true)
+	var opponent_card: CardData = _runtime_creature(runtime, "Opponent graveyard fixture", GameZone.e.GRAVEYARD_OPPONENT, false)
+	for zones: Array in [["Graveyard.Opponent", "Deck.Player"], ["Graveyard.Player", "Deck.Controller"]]:
+		var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.MOVE_CARD, {
+			"Origin": zones[0], "Destination": zones[1], "ValidCard": "Creature", "Choice": "Random",
+			CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP],
+		}, source, runtime)
+		if not assert_test_equal([result.status, result.events.size(), player_card.current_zone, opponent_card.current_zone],
+				[OperationResult.Status.FAILED, 0, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT],
+				"Unknown controller must not move cards when either zone is relative: %s" % [zones]):
+			return false
+	var known: OperationResult = await EffectFactory.execute_effect(EffectType.Type.MOVE_CARD, {
+		"Origin": "Graveyard.Opponent", "Destination": "Deck.Controller",
+		"ValidCard": "Creature", "Choice": "Random", "eventOwner": GameEventScript.Owner.PLAYER,
+		CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP],
+	}, source, runtime)
+	return assert_test_equal([known.success, player_card.current_zone, opponent_card.current_zone],
+		[true, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.DECK_PLAYER],
+		"With an explicit controller, the same relative move must succeed")
+
+func test_lki_if_alive_requires_permitted_live_battlefield_source() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var allowed: CardData = _runtime_creature(runtime, "IfAlive allowed source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var disallowed: CardData = _runtime_creature(runtime, "IfAlive disallowed live source",
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var departed: CardData = _runtime_creature(runtime, "IfAlive departed source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_true(await runtime.execute_move_card(departed, GameZone.e.GRAVEYARD_PLAYER),
+			"Departed source must leave the battlefield through normal movement"):
+		runtime.shutdown()
+		return false
+	var gold: int = runtime.data.player_gold.value
+	var results: Array[OperationResult] = []
+	for source: CardData in [allowed, disallowed, departed]:
+		results.append(await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+			"Amount": 1, "Condition": "IfAlive", "eventOwner": GameEventScript.Owner.PLAYER,
+			CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP],
+		}, source, runtime))
+	var actual: Array = [
+		results.map(func(result: OperationResult) -> bool: return result.success),
+		results.map(func(result: OperationResult) -> int: return result.events.size()),
+		runtime.data.player_gold.value,
+		departed.last_known_battlefield_information != null,
+	]
+	runtime.shutdown()
+	return assert_test_equal(actual, [[true, false, false], [1, 0, 0], gold + 1, true],
+		"IfAlive permits only a live in-play source in its explicit zones, not another live zone or its LKI")
+
+func test_lki_bound_source_rejects_mismatched_execution_context() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var bound: CardData = _runtime_creature(runtime, "Bound source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var other: CardData = _runtime_creature(runtime, "Other source", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var gold: int = runtime.data.player_gold.value
+	var ability_mismatch: OperationResult = await runtime.abilities.executeAbilityEffect(other, {
+		"effect_type": "AddGold",
+		"effect_parameters": {"Amount": 1, "BoundSourceCardData": bound,
+			"eventOwner": GameEventScript.Owner.PLAYER},
+	}, runtime)
+	var context_override: OperationResult = await runtime.abilities.executeAbilityEffect(bound, {
+		"effect_type": "AddGold",
+		"effect_parameters": {"Amount": 1, "BoundSourceCardData": bound,
+			"eventOwner": GameEventScript.Owner.PLAYER},
+	}, runtime, {"BoundSourceCardData": other})
+	var sequence_guard: OperationResult = await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+		"Amount": 1, "BoundSourceCardData": bound, "eventOwner": GameEventScript.Owner.PLAYER,
+	}, other, runtime)
+	var actual: Array = [[ability_mismatch.status, context_override.status, sequence_guard.status],
+		[ability_mismatch.events.size(), context_override.events.size(), sequence_guard.events.size()],
+		runtime.data.player_gold.value]
+	runtime.shutdown()
+	return assert_test_equal(actual,
+		[[OperationResult.Status.FAILED, OperationResult.Status.FAILED, OperationResult.Status.FAILED],
+			[0, 0, 0], gold],
+		"Both ability and instruction guards reject a different source, including event-context replacement")
+
+func test_lki_spell_continuation_delayed_source_location() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Continuation source-location fixture\nManaCost:0\nTypes:Spell\n" +
+		"E:$ AddGold | Amount$ 1 | SubAbility$ Delayed\n" +
+		"SVar:Delayed$ CreateDelayedEffect | TriggerEvent$ EndOfCombat | TriggerLocation$ Source | Effect$ AddGold | Amount$ 2 | Lifetime$ Once")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1,
+			"Spell continuation fixture must parse as one chained instruction"):
+		runtime.shutdown()
+		return false
+	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var cast: bool = await runtime.tryPlayCard(spell, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	if not assert_test_true(cast, "The fixture spell must be actually cast at location two"):
+		runtime.shutdown()
+		return false
+	var delayed: Array[LingeringEffect] = runtime.lingering_controller.effects
+	if not assert_test_equal([delayed.size(), runtime.data.player_gold.value],
+			[1, 4], "The continuation must run after the first spell instruction and register one delayed effect"):
+		runtime.shutdown()
+		return false
+	var wrapper: LingeringEffect = delayed[0]
+	var passed: bool = assert_test_equal([wrapper.location_index, wrapper.scope_filters,
+			wrapper.controller],
+		[1, {"OriginLocationIndex": 1}, GameEventScript.Owner.PLAYER],
+		"The Source-scoped continuation must retain its registered cast location; got %s" % [
+			[wrapper.location_index, wrapper.scope_filters, wrapper.controller]])
+	runtime.shutdown()
+	return passed
+
+func test_lki_death_condition_uses_effective_exit_power_and_toughness() -> bool:
+	for scenario: String in ["power_pass", "power_fail", "toughness_pass", "toughness_fail"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_lki_death_condition_exit_stats(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lki_death_condition_exit_stats(runtime: MatchRuntime, scenario: String) -> bool:
+	var power_condition: bool = scenario.begins_with("power")
+	var condition: String = "Self.Power>Self.Toughness" if power_condition \
+		else "Self.Toughness>Self.Power"
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Effective exit condition witness\nTypes:Creature\nPower:2\nToughness:5\n" +
+		"T:Mode$ CardDies | ValidCard$ Card.Self | Condition$ " + condition + " | " +
+		"ExhaustsOnUse$ False | Execute$ Reward\nSVar:Reward$ AddGold | Amount$ 1")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"Death-condition fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if scenario in ["power_pass", "toughness_fail"]:
+		source.add_temporary_effect(TemporaryEffect.create_power_boost_effect(
+			4, TemporaryEffect.Duration.END_OF_TURN, source))
+	if scenario in ["toughness_pass", "power_fail"]:
+		source.add_temporary_effect(TemporaryEffect.create_toughness_boost_effect(
+			4, TemporaryEffect.Duration.END_OF_TURN, source))
+	var exit_power: int = source.power
+	var exit_toughness: int = source.toughness
+	var gold: int = runtime.data.player_gold.value
+	if not assert_test_true(await _kill_for_those_who_come_after(runtime, source),
+			"Condition witness must die through real movement"):
+		return false
+	var snapshot: LastKnownInformation = source.last_known_battlefield_information
+	if not assert_test_not_null(snapshot, "Death must retain effective exit characteristics"):
+		return false
+	if not assert_test_equal([snapshot.power, snapshot.toughness], [exit_power, exit_toughness],
+			"Exit LKI must capture both effective stats before cleanup"):
+		return false
+	var should_trigger: bool = scenario.ends_with("pass")
+	return assert_test_equal([runtime.data.player_gold.value - gold, runtime.trigger_queue.size()],
+		[1 if should_trigger else 0, 0],
+		"Death Condition must use effective exit Power and Toughness, with single-stat controls; scenario=%s stats=[%d,%d] condition=%s result=[%d,%d]" % [
+			scenario, exit_power, exit_toughness, condition, runtime.data.player_gold.value - gold,
+			runtime.trigger_queue.size()])
+
+func test_lki_lingering_controller_and_source_metadata_after_control_change() -> bool:
+	for dies: bool in [false, true]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_lingering_changed_controller(runtime, dies)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lingering_changed_controller(runtime: MatchRuntime, dies: bool) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Control witness", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var ability := LingeringEffect.new(source)
+	ability.timing_event = &"ControlWitness"
+	ability.instructions.append({"effect_type": EffectType.Type.ADD_GOLD, "effect_parameters": {"Amount": 2}})
+	if not assert_test_true(runtime.lingering_controller.register(ability), "Wrapper must register under the original controller"):
+		return false
+	var player_gold: int = runtime.data.player_gold.value
+	source.playerControlled = false
+	source.lieutenant_role = runtime.data.lieutenant_datas[1].role
+	var role: String = source.lieutenant_role
+	if dies:
+		if not assert_test_true(await _kill_for_those_who_come_after(runtime, source), "Changed-control source must die"):
+			return false
+		source.playerControlled = true
+		source.lieutenant_role = ""
+	runtime.event_batch_depth += 1
+	await runtime.emit_timing_event(&"ControlWitness")
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not assert_test_equal(queued.size(), 1, "Wrapper must queue once"):
+		return false
+	var details: Dictionary = queued[0].event_context.get("EventContext", {})
+	if not assert_test_equal([queued[0].event_context.get("eventOwner"), details.get("SourceControllerIsPlayer"),
+			details.get("SourceControllerRole"), details.get("SourceLocationIndex")],
+			[GameEventScript.Owner.PLAYER, false, role, 1],
+			"Wrapper controller stays pinned while source metadata uses current state or death LKI"):
+		return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	return assert_test_equal([runtime.data.player_gold.value, runtime.trigger_queue.size()], [player_gold + 2, 0],
+		"Wrapper effect must pay its pinned controller after control changed")
+
+func test_lki_delayed_opponent_recipient_follows_controller_and_trigger_location() -> bool:
+	var all_passed: bool = true
+	for player_controlled: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_delayed_opponent_recipient(runtime, player_controlled)
+		runtime.shutdown()
+		if not passed:
+			all_passed = false
+	return all_passed
+
+func _check_delayed_opponent_recipient(runtime: MatchRuntime, player_controlled: bool) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Delayed recipient witness",
+		GameZone.e.LOCATION_1_PLAYER_CAMP if player_controlled else GameZone.e.LOCATION_1_OPPONENT_CAMP,
+		player_controlled)
+	source.playerOwned = not player_controlled
+	source.lieutenant_role = "" if player_controlled else runtime.data.lieutenant_datas[0].role
+	var controller: int = GameEventScript.Owner.PLAYER if player_controlled else GameEventScript.Owner.OPPONENT
+	var role: String = source.lieutenant_role
+	var ability := LingeringEffect.new(source)
+	ability.timing_event = &"RecipientSchedule"
+	ability.location_index = 0
+	ability.recipient_location_index = 0
+	ability.instructions.append({"effect_type": EffectType.Type.LOSE_GOLD,
+		"effect_parameters": {"Amount": 3, "_EffectRecipient": "OpponentAtLocation"}})
+	ability.follow_up = {"timing_event": &"RecipientExecute"}
+	if not assert_test_true(runtime.lingering_controller.register(ability), "Initial delayed wrapper must register"):
+		return false
+	runtime.data.player_gold.value = 20
+	runtime.data.lieutenant_datas[0].gold.value = 10
+	runtime.data.lieutenant_datas[1].gold.value = 12
+	source.playerControlled = not player_controlled
+	source.lieutenant_role = runtime.data.lieutenant_datas[0].role if player_controlled else ""
+	await runtime.emit_timing_event(&"RecipientSchedule", {"LocationIndex": 1})
+	if not assert_test_equal(runtime.lingering_controller.effects.size(), 1, "Trigger must schedule one follow-up"):
+		return false
+	var delayed: LingeringEffect = runtime.lingering_controller.effects[0]
+	var actual: Array = [delayed.controller, delayed.controller_role, delayed.location_index,
+		delayed.recipient_location_index, delayed.instructions[0]["effect_parameters"].get("_EffectRecipient"),
+		delayed.schedule_context.get("SourceControllerIsPlayer"), delayed.schedule_context.get("SourceLocationIndex")]
+	var expected: Array = [controller, role, 0, 1, "OpponentAtLocation", not player_controlled, 0]
+	if not assert_test_equal(actual, expected,
+			"Follow-up retains controller and trigger location, plus scheduling source snapshot: expected %s, got %s" % [expected, actual]):
+		return false
+	source.playerControlled = player_controlled
+	source.lieutenant_role = role
+	runtime.event_batch_depth += 1
+	await runtime.emit_timing_event(&"RecipientExecute")
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not assert_test_equal(queued.size(), 1, "Follow-up must queue exactly once"):
+		return false
+	if not assert_test_equal([queued[0].event_context.get("eventOwner"),
+			queued[0].event_context.get("eventOwnerRole"), queued[0].event_context.get("_RecipientLocationIndex")],
+			[controller, role, 1], "Execution keeps the effect controller and the trigger's recipient location"):
+		return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	actual = [runtime.data.player_gold.value, runtime.data.lieutenant_datas[0].gold.value,
+		runtime.data.lieutenant_datas[1].gold.value, runtime.trigger_queue.size(),
+		runtime.lingering_controller.effects.size()]
+	expected = [20 if player_controlled else 17, 10, 9 if player_controlled else 12, 0, 0]
+	return assert_test_equal(actual, expected,
+		"Opponent recipient must be the trigger-location Lieutenant or player: expected %s, got %s" % [expected, actual])
+
+func test_lki_death_metadata_own_player() -> bool:
+	return await _run_lki_death_source_metadata(true, true)
+
+func test_lki_death_metadata_own_opponent() -> bool:
+	return await _run_lki_death_source_metadata(true, false)
+
+func test_lki_death_metadata_other_player() -> bool:
+	return await _run_lki_death_source_metadata(false, true)
+
+func test_lki_death_metadata_other_opponent() -> bool:
+	return await _run_lki_death_source_metadata(false, false)
+
+func _run_lki_death_source_metadata(own_death: bool, player_controlled: bool) -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lki_death_source_metadata(runtime, own_death, player_controlled)
+	runtime.shutdown()
+	return passed
+
+func _check_lki_death_source_metadata(runtime: MatchRuntime, own_death: bool, player_controlled: bool) -> bool:
+	var text: String = "Name:Death metadata witness\nTypes:Creature Witness\nPower:2\nToughness:20\n" \
+		+ "T:Mode$ CardDies | ValidCard$ %s | ExhaustsOnUse$ False | Execute$ Later\n" \
+		+ "SVar:Later$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Location$ Source | Effect$ AddGold | Amount$ 2"
+	var template: CardData = CardLoaderAL.parse_card_data(text % ("Card.Self" if own_death else "Creature"))
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"Death witness must parse"):
+		return false
+	var source_zone: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP if player_controlled \
+		else GameZone.e.LOCATION_2_OPPONENT_CAMP
+	var initial_zone: GameZone.e = source_zone if own_death else (
+		GameZone.e.LOCATION_3_PLAYER_CAMP if player_controlled else GameZone.e.LOCATION_3_OPPONENT_CAMP)
+	var source: CardData = runtime.createCardData(template, initial_zone, player_controlled)
+	var role: String = "" if player_controlled else runtime.data.lieutenant_datas[1].role
+	source.lieutenant_role = role
+	if not own_death:
+		if not assert_test_true(await runtime.execute_move_card(source,
+				GameZone.e.EXILE_PLAYER if player_controlled else GameZone.e.EXILE_OPPONENT),
+				"Witness must leave its previous location"):
+			return false
+		if not assert_test_true(await runtime.execute_move_card(source, source_zone),
+				"Witness must reenter at its current location"):
+			return false
+		if not assert_test_equal(source.last_known_battlefield_information.location_index, 2,
+				"The retained exit snapshot must differ from the live witness location"):
+			return false
+	var victim: CardData = source if own_death else _runtime_creature(runtime, "Other death",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP if player_controlled else GameZone.e.LOCATION_1_PLAYER_CAMP,
+		not player_controlled)
+	var player_gold: int = runtime.data.player_gold.value
+	var other_opponent_gold: int = runtime.data.lieutenant_datas[0].gold.value
+	var opponent_gold: int = runtime.data.lieutenant_datas[1].gold.value
+	runtime.event_batch_depth += 1
+	if not assert_test_true(await _kill_for_those_who_come_after(runtime, victim), "Death must move to graveyard"):
+		return false
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not assert_test_equal(queued.size(), 1, "Death must enqueue exactly one witness"):
+		return false
+	var event: Dictionary = queued[0].event_context.get("EventContext", {})
+	if not assert_test_equal([event.get("SourceLocationIndex"), event.get("SourceControllerIsPlayer"),
+			event.get("SourceControllerRole"), event.get("OriginLocationIndex"), event.get("affected_card")],
+			[1, player_controlled, role, 1 if own_death else 0, victim],
+			"Source location and controller must be distinct from the dying event card"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.LOCATION_3_PLAYER_CAMP),
+			"Source must move or reenter before its death trigger resolves"):
+		return false
+	source.playerControlled = not player_controlled
+	source.lieutenant_role = "" if not player_controlled else runtime.data.lieutenant_datas[0].role
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	if not assert_test_equal(runtime.lingering_controller.effects.size(), 1, "Death trigger must schedule one effect"):
+		return false
+	var delayed: LingeringEffect = runtime.lingering_controller.effects[0]
+	var actual: Array = [delayed.location_index, delayed.controller, delayed.controller_role,
+		delayed.instructions[0]["effect_parameters"].get("_EffectRecipient"),
+		delayed.schedule_context.get("SourceControllerIsPlayer"),
+		delayed.schedule_context.get("SourceControllerRole"), delayed.schedule_context.get("SourceLocationIndex")]
+	var expected: Array = [1, GameEventScript.Owner.PLAYER if player_controlled else GameEventScript.Owner.OPPONENT,
+		role, "Controller", player_controlled, role, 1]
+	var snapshot_correct: bool = assert_test_equal(actual, expected,
+		"Delayed source snapshot after movement: expected %s, got %s" % [expected, actual])
+	await runtime.turns.trigger_phase("EndOfTurn")
+	var actual_gold: Array = [runtime.data.player_gold.value, runtime.data.lieutenant_datas[0].gold.value,
+		runtime.data.lieutenant_datas[1].gold.value, runtime.trigger_queue.size()]
+	var expected_gold: Array = [player_gold + (2 if player_controlled else 0),
+		other_opponent_gold, opponent_gold + (0 if player_controlled else 2), 0]
+	var gold_correct: bool = assert_test_equal(actual_gold, expected_gold,
+		"Delayed gold must use the snapshotted controller: expected %s, got %s" % [expected_gold, actual_gold])
+	return snapshot_correct and gold_correct
+
+func test_lki_dsl_numcard_source_power_limits_resolved_targets() -> bool:
+	for expected_power: int in [3, 0]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_lki_dsl_numcard_targets(runtime, expected_power)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lki_dsl_numcard_targets(runtime: MatchRuntime, expected_power: int) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Count witness\nTypes:Creature Witness\nPower:1\nToughness:20\n" +
+		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Mark\n" +
+		"SVar:Mark$ AddType | ValidCards$ Creature+Subject | Choice$ Random | NumCard$ Card.Source.Power | Types$ Marked | Duration$ Permanent")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"Count witness must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var subjects: Array[CardData] = []
+	for index: int in range(4):
+		var subject: CardData = _runtime_creature(runtime, "Subject " + str(index), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		subject.addSubtype("Subject")
+		subjects.append(subject)
+	if not assert_test_equal(TargetResolver.find_valid_cards("Creature+Subject", runtime).size(), 4,
+			"All four subjects must be eligible before the instruction resolves"):
+		return false
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	if not assert_test_equal(runtime.trigger_queue.size(), 1, "Count instruction must be queued"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": expected_power - 1, "Duration": "EndOfTurn",
+	}, source, runtime)
+	if not assert_test_equal(source.power, expected_power, "Source power must change before resolution"):
+		return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	var marked: int = 0
+	for subject: CardData in subjects:
+		if subject.hasSubtype("Marked"):
+			marked += 1
+	var actual: Array = [source.power, marked, runtime.trigger_queue.size()]
+	var expected: Array = [expected_power, expected_power, 0]
+	return assert_test_equal(actual, expected,
+			"Resolution-time power must limit eligible subjects: expected %s, got %s" % [expected, actual])
+
+func test_lki_dsl_pow_source_target_revalidates_both_targets() -> bool:
+	for scenario: String in ["valid", "source_leaves", "victim_leaves"]:
+		var port := _LkiSpellPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_lki_dsl_pow_spell(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lki_dsl_pow_spell(runtime: MatchRuntime, scenario: String) -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Power target spell\nManaCost:0\nTypes:Spell\n" +
+		"E:$ Pump | SourceValidTargets$ Creature+Card.YouCtrl | ValidTgts$ Creature+Card.OppCtrl | Pow$ Card.SourceTarget.Power | Duration$ EndOfTurn")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1,
+			"Power target spell must parse"):
+		return false
+	var source: CardData = runtime.createCardData(get_test_card_template("LKI Spell Source"),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var victim: CardData = runtime.createCardData(get_test_card_template("LKI Spell Victim"),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	_lki_register_spell_pump(runtime, source)
+	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.add_spell_source_target(source)
+	selections.add_spell_target(victim)
+	if scenario != "valid":
+		spell.additionalCosts = [{"cost_type": "SacrificePermanent", "valid_card": "Creature", "count": 1}]
+		selections.add_sacrifice_target(source if scenario == "source_leaves" else victim)
+	var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN, selections)
+	var pumps: Array = result.events.filter(func(record: Dictionary) -> bool:
+		return record.get("event_type") == EffectType.Type.PUMP and victim in record.get("affected_cards", []))
+	return assert_test_equal([result.success, spell.current_zone, victim.power, pumps.size(), runtime.trigger_queue.size()],
+		[true, GameZone.e.GRAVEYARD_PLAYER, 6 if scenario == "valid" else 1,
+			1 if scenario == "valid" else 0, 0],
+		"Pow must use the live selected source's pumped power and do nothing when either target is invalid: " + scenario)
+
+func test_lki_dsl_invalid_numeric_expressions_fail_without_effects() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lki_dsl_invalid_numeric(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lki_dsl_invalid_numeric(runtime: MatchRuntime) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Invalid formula source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var target: CardData = _runtime_creature(runtime, "Invalid formula target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	for spec: Array in [
+			["AddType | ValidCards$ Creature | Choice$ Random | NumCard$ Card.Source.Invalid | Types$ Marked", "NumCard"],
+			["Pump | Target$ Self | Pow$ Card.Source.Invalid", "PowerBonus"],
+			["AddType | ValidCards$ Creature | Choice$ Random | NumCard$ Card.SourceTarget.Power | Types$ Marked", "NumCard missing source target"],
+			["Pump | Target$ Self | Pow$ Card.SourceTarget.Power", "PowerBonus missing source target"]]:
+		var template: CardData = CardLoaderAL.parse_card_data("Name:Invalid numeric spell\nTypes:Spell\nE:$ " + spec[0])
+		if not assert_test_true(template != null and template.spell_effects.size() == 1,
+				"Invalid numeric expression must remain an instruction until validation"):
+			return false
+		var instruction: Dictionary = template.spell_effects[0]
+		var ability: Dictionary = {"effect_type": EffectType.type_to_string(instruction["effect_type"]),
+			"effect_parameters": instruction["effect_parameters"]}
+		var result: OperationResult = await runtime.abilities.executeAbilityEffect(source, ability, runtime)
+		if not assert_test_equal([result.status, result.events.size(), source.power, target.hasSubtype("Marked")],
+				[OperationResult.Status.FAILED, 0, 5, false],
+				str(spec[1]) + " must fail rather than resolve as zero"):
+			return false
+	return true
+
+func test_lki_bound_trigger_reads_live_or_latest_exit_power() -> bool:
+	for scenario: String in ["live", "exited", "returned", "exited_again"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_lki_bound_trigger(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lki_bound_trigger(runtime: MatchRuntime, scenario: String) -> bool:
+	var source: CardData = runtime.createCardData(get_test_card_template("LKI Trigger Source"),
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var location: CombatLocationData = runtime.data.get_combat_location(1)
+	# Hold the normal queue at an event boundary: trigger now, change state,
+	# then let ResolutionCoordinator drain the original queued ability.
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not assert_test_equal(queued.size(), 1, "Attack must queue exactly one power trigger: " + scenario):
+		return false
+	if not assert_test_equal([queued[0].source_card_data, location.opponent_life.value],
+			[source, 10], "The trigger must be bound to the source and still unresolved"):
+		return false
+	var pump: OperationResult = await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, runtime)
+	if not assert_test_true(pump.success and source.power == 5,
+			"Power must change after triggering, before resolution"):
+		return false
+	if scenario != "live":
+		if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER),
+				"The queued source must really leave play"):
+			return false
+		if not assert_test_not_null(source.last_known_battlefield_information, "Exit must capture LKI"):
+			return false
+		if not assert_test_equal([source.power, source.last_known_battlefield_information.power],
+				[2, 5], "Exit cleanup must remove the pump but retain effective exit power"):
+			return false
+	if scenario in ["returned", "exited_again"]:
+		if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.LOCATION_2_PLAYER_CAMP),
+				"The same queued source must reenter"):
+			return false
+		await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+			"Targets": [source], "PowerBonus": 5, "Duration": "EndOfTurn",
+		}, source, runtime)
+		if not assert_test_equal([source.power, source.last_known_battlefield_information.power],
+				[7, 5], "Reentry must distinguish current power from the older exit snapshot"):
+			return false
+		if scenario == "exited_again":
+			if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.EXILE_PLAYER),
+					"A second real exit must succeed"):
+				return false
+			if not assert_test_equal(source.last_known_battlefield_information.power, 7,
+					"The latest exit must replace the first snapshot"):
+				return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	var expected_damage: int = 7 if scenario in ["returned", "exited_again"] else 5
+	return assert_test_equal([location.opponent_life.value,
+			runtime.data.get_combat_location(0).opponent_life.value, runtime.trigger_queue.size()],
+		[10 - expected_damage, 10, 0],
+		"The original queued trigger must use live/recent-exit power at its bound location: " + scenario)
+
+func _lingering_test_damage(source: CardData, target: CardData,
+		trigger: TriggeredAbility.GameEventType) -> LingeringEffect:
+	var ability := LingeringEffect.new(source, trigger)
+	ability.controller = GameEventScript.Owner.PLAYER
+	ability.location_index = 0
+	ability.instructions.append({
+		"effect_type": EffectType.Type.DEAL_DAMAGE,
+		"effect_parameters": {"Targets": [target], "NumDamage": 1},
+	})
+	return ability
+
+func test_lki_lingering_binding_phases_keep_real_source_across_exit() -> bool:
+	for scenario: String in ["live", "exited", "returned", "exited_again"]:
+		var port := _RuntimePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_lingering_binding_phases(runtime, port, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lingering_binding_phases(runtime: MatchRuntime, port: _RuntimePresentation,
+		scenario: String) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Lingering binding source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var targets: Array[CardData] = []
+	var ability := LingeringEffect.new(source, TriggeredAbility.GameEventType.ATTACK_DECLARED)
+	ability.controller = GameEventScript.Owner.PLAYER
+	ability.location_index = 0
+	for phase: LingeringEffect.BindingPhase in [LingeringEffect.BindingPhase.SCHEDULE,
+			LingeringEffect.BindingPhase.TRIGGER, LingeringEffect.BindingPhase.RESOLUTION]:
+		var target: CardData = _runtime_creature(runtime, "Binding target " + str(phase),
+			GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 30)
+		targets.append(target)
+		ability.instructions.append({
+			"effect_type": EffectType.Type.DEAL_DAMAGE,
+			"effect_parameters": {"Targets": [target], "NumDamage": 0},
+			"bindings": [LingeringEffect.ValueBinding.formula("NumDamage", phase, "Card.Source.Power")],
+		})
+	var formula_target: CardData = _runtime_creature(runtime, "Native formula target",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 30)
+	targets.append(formula_target)
+	ability.instructions.append({
+		"effect_type": EffectType.Type.DEAL_DAMAGE,
+		"effect_parameters": {"Targets": [formula_target], "NumDamage": "Card.Source.Power"},
+	})
+	runtime.lingering_controller.register(ability)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, runtime)
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not assert_test_true(queued.size() == 1 and queued[0].ability == ability
+			and queued[0].source_card_data == source and ability not in runtime.lingering_controller.effects,
+			"One-shot wrapper must queue the real source and unregister before resolution: " + scenario):
+		return false
+	if scenario != "live":
+		if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER),
+				"Source must leave after triggering: " + scenario):
+			return false
+	if scenario in ["returned", "exited_again"]:
+		if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.LOCATION_1_PLAYER_CAMP),
+				"Source must reenter before resolution: " + scenario):
+			return false
+		await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+			"Targets": [source], "PowerBonus": 5, "Duration": "EndOfTurn",
+		}, source, runtime)
+		if scenario == "exited_again":
+			if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.EXILE_PLAYER),
+					"A second exit must replace the source LKI"):
+				return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	var dynamic_damage: int = 7 if scenario in ["returned", "exited_again"] else 5
+	if not assert_test_equal([targets.map(func(card: CardData) -> int: return card.damage),
+			runtime.data.get_combat_location(0).opponent_life.value],
+			[[2, 5, dynamic_damage, dynamic_damage], 10],
+			"Binding phases and native resolution formula must use the right source value: " + scenario):
+		return false
+	var hits: Array = port.records.filter(func(record: Dictionary) -> bool:
+		return record.get("event_type") == EffectType.Type.DEAL_DAMAGE)
+	return assert_test_true(hits.size() == 4 and hits.all(func(record: Dictionary) -> bool:
+		return record.get("source") == source) and runtime.trigger_queue.size() == 0,
+		"All ordinary damage events must retain the real source and fully settle: " + scenario)
+
+func test_lki_lingering_repeated_triggers_survive_exit_and_cleanup() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lingering_repeated_triggers(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_repeated_triggers(runtime: MatchRuntime) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Repeat wrapper source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var target: CardData = _runtime_creature(runtime, "Repeat wrapper target",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 30)
+	var ability: LingeringEffect = _lingering_test_damage(source, target, TriggeredAbility.GameEventType.CARD_DRAWN)
+	ability.instructions[0]["bindings"] = [LingeringEffect.ValueBinding.context_value("NumDamage",
+		LingeringEffect.BindingPhase.TRIGGER, "amount")]
+	ability.one_shot = false
+	ability.cleanup_at_end_of_turn = true
+	runtime.lingering_controller.register(ability)
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER),
+			"The source must leave while its controller-owned wrapper remains"):
+		return false
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, source, {"amount": 1})
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, source, {"amount": 3})
+	if not assert_test_equal([runtime.trigger_queue.size(), target.damage, ability in runtime.lingering_controller.effects],
+			[2, 0, true], "Two separate events must queue two independent unresolved triggers"):
+		return false
+	runtime.lingering_controller.cleanup_end_of_turn()
+	if not assert_test_false(ability in runtime.lingering_controller.effects
+			or runtime.card_drawn.is_connected(ability._on_contextual_event),
+			"End-of-turn cleanup must remove the repeating listener"):
+		return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, source, {"amount": 5})
+	return assert_test_equal([target.damage, runtime.trigger_queue.size(),
+			runtime.data.get_combat_location(0).opponent_life.value], [4, 0, 10],
+		"Queued triggers retain their separate values, but cleanup prevents later triggers")
+
+func test_lki_lingering_independent_recipient_turn_windows() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lingering_recipient_turn_windows(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_recipient_turn_windows(runtime: MatchRuntime) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Scheduled wrapper source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var targets: Array[CardData] = []
+	for spec: Array in [[GameEventScript.Owner.PLAYER, 2, &"TurnResourcesReady"],
+			[GameEventScript.Owner.PLAYER, 2, &"TurnResourcesReady"],
+			[GameEventScript.Owner.OPPONENT, 2, &"TurnResourcesReady"],
+			[GameEventScript.Owner.PLAYER, 2, &"FixtureWindow"]]:
+		var target: CardData = _runtime_creature(runtime, "Scheduled target " + str(targets.size()),
+			GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 30)
+		targets.append(target)
+		var ability: LingeringEffect = _lingering_test_damage(source, target, TriggeredAbility.GameEventType.END_OF_TURN)
+		ability.timing_event = spec[2]
+		ability.scope_filters = {"Recipient": spec[0]}
+		ability.not_before_turn = spec[1]
+		runtime.lingering_controller.register(ability)
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
+	await runtime.emit_timing_event(&"FixtureWindow", {"Recipient": GameEventScript.Owner.PLAYER})
+	if not assert_test_equal([targets.map(func(card: CardData) -> int: return card.damage),
+			runtime.data.scheduled_effects.size()], [[0, 0, 0, 0], 4],
+			"Neither recipient's early resource window may consume a scheduled instruction"):
+		return false
+	runtime.data.start_new_turn()
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	if not assert_test_equal([targets.map(func(card: CardData) -> int: return card.damage),
+			runtime.data.scheduled_effects.size()], [[1, 1, 0, 0], 2],
+			"Both player instructions resolve independently; other recipient and timing remain"):
+		return false
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
+	await runtime.emit_timing_event(&"FixtureWindow", {"Recipient": GameEventScript.Owner.OPPONENT})
+	if not assert_test_equal([targets.map(func(card: CardData) -> int: return card.damage),
+			runtime.data.scheduled_effects.size()], [[1, 1, 1, 0], 1],
+			"Different timing and recipient filters must not consume each other"):
+		return false
+	await runtime.emit_timing_event(&"FixtureWindow", {"Recipient": GameEventScript.Owner.PLAYER})
+	await runtime.emit_timing_event(&"FixtureWindow", {"Recipient": GameEventScript.Owner.PLAYER})
+	return assert_test_equal([targets.map(func(card: CardData) -> int: return card.damage),
+			runtime.data.scheduled_effects.size(), runtime.trigger_queue.size(),
+			runtime.data.get_combat_location(0).opponent_life.value], [[1, 1, 1, 1], 0, 0, 10],
+			"Each instruction resolves exactly once in its own recipient window")
+
+func test_lki_lingering_recreates_independent_fixed_and_late_damage() -> bool:
+	var runtimes: Array[MatchRuntime] = []
+	var first := MatchRuntime.new(_RuntimePresentation.new())
+	runtimes.append(first)
+	var passed: bool = await _check_lingering_recreation(first, runtimes)
+	for runtime: MatchRuntime in runtimes:
+		runtime.shutdown()
+	return passed
+
+func _check_lingering_recreation(first: MatchRuntime, runtimes: Array[MatchRuntime]) -> bool:
+	var source: CardData = _runtime_creature(first, "Recreated wrapper source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var target: CardData = _runtime_creature(first, "Recreated wrapper target",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 30)
+	var wrappers: Array[LingeringEffect] = []
+	for _index: int in range(2):
+		var ability := LingeringEffect.new(source)
+		ability.timing_event = &"FixtureRecreationWindow"
+		ability.scope_filters = {"Recipient.Side": "player"}
+		ability.trigger_filters = {"Stage": "ready"}
+		ability.controller = GameEventScript.Owner.PLAYER
+		ability.location_index = 0
+		for phase: LingeringEffect.BindingPhase in [LingeringEffect.BindingPhase.SCHEDULE,
+				LingeringEffect.BindingPhase.RESOLUTION]:
+			ability.instructions.append({
+				"effect_type": EffectType.Type.DEAL_DAMAGE,
+				"effect_parameters": {"Targets": [target], "NumDamage": 0},
+				"bindings": [LingeringEffect.ValueBinding.formula("NumDamage", phase, "Card.Source.Power")],
+			})
+		if not assert_test_true(first.lingering_controller.register(ability), "Identical wrappers must register separately"):
+			return false
+		wrappers.append(ability)
+	var data: GameData = first.data
+	if not assert_test_equal(data.scheduled_effects.size(), 2, "Both identical wrappers must have model records"):
+		return false
+	first.shutdown()
+	if not assert_test_true(first.lingering_controller.effects.is_empty()
+			and data.scheduled_effects.size() == 2
+			and not first.timed_effect_event.is_connected(first.lingering_controller._on_timed_effect_event),
+			"Shutdown must detach listeners without expiring scheduled model records"):
+		return false
+	var second := MatchRuntime.new(_RuntimePresentation.new(), data)
+	runtimes.append(second)
+	if not assert_test_equal([second.lingering_controller.effects.size(), data.scheduled_effects.size()],
+			[2, 2], "Recreation must restore both independent wrappers without duplicating records"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, second)
+	await second.emit_timing_event(&"FixtureRecreationWindow", {"Recipient": {"Side": "opponent"}, "Stage": "ready"})
+	await second.emit_timing_event(&"FixtureRecreationWindow", {"Recipient": {"Side": "player"}, "Stage": "early"})
+	if not assert_test_equal([target.damage, data.scheduled_effects.size()], [0, 2],
+			"Restored generic scope and trigger filters must both reject mismatched contexts"):
+		return false
+	await second.emit_timing_event(&"FixtureRecreationWindow", {"Recipient": {"Side": "player"}, "Stage": "ready"})
+	await second.emit_timing_event(&"FixtureRecreationWindow", {"Recipient": {"Side": "player"}, "Stage": "ready"})
+	return assert_test_equal([target.damage, data.scheduled_effects.size(), second.trigger_queue.size(),
+			data.get_combat_location(0).opponent_life.value], [14, 0, 0, 10],
+		"Both restored wrappers deal frozen two plus late-bound five damage exactly once")
+
+func test_lki_lingering_revalidates_victim_after_source_exit() -> bool:
+	for scenario: String in ["live", "victim_exits", "victim_returns"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_lingering_victim_revalidation(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lingering_victim_revalidation(runtime: MatchRuntime, scenario: String) -> bool:
+	var source: CardData = _runtime_creature(runtime, "Delayed damage source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var victim: CardData = _runtime_creature(runtime, "Delayed damage victim",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 30)
+	var ability: LingeringEffect = _lingering_test_damage(source, victim, TriggeredAbility.GameEventType.ATTACK_DECLARED)
+	ability.instructions[0]["effect_parameters"]["NumDamage"] = "Card.Source.Power"
+	ability.instructions[0]["effect_parameters"][InstructionSequence.EXPLICIT_TARGET_FILTER] = "Creature+Card.OppCtrl"
+	ability.instructions[0]["effect_parameters"][InstructionSequence.EXPLICIT_TARGET_POOL] = "Battlefield"
+	runtime.lingering_controller.register(ability)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, runtime)
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER),
+			"Damage source must leave before the queued effect resolves"):
+		return false
+	if scenario != "live":
+		if not assert_test_true(await runtime.execute_move_card(victim, GameZone.e.GRAVEYARD_OPPONENT),
+				"Victim must leave after being selected"):
+			return false
+	if scenario == "victim_returns":
+		if not assert_test_true(await runtime.execute_move_card(victim, GameZone.e.LOCATION_1_OPPONENT_CAMP),
+				"Victim must return before target revalidation"):
+			return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	return assert_test_equal([victim.damage, runtime.data.get_combat_location(0).opponent_life.value,
+			runtime.trigger_queue.size()],
+		[0 if scenario == "victim_exits" else 5, 10, 0],
+		"Damage uses source exit power only for a currently valid victim, never location life: " + scenario)
+
+func _lingering_dsl_spell(definition: String, name: String = "Delayed DSL fixture") -> CardData:
+	return CardLoaderAL.parse_card_data("Name:" + name + "\nManaCost:0\nTypes:Spell\nE:$ " + definition)
+
+func test_lki_lingering_dsl_next_turn_draw_from_local_death() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_lingering_dsl_next_turn_draw(runtime, port)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_dsl_next_turn_draw(runtime: MatchRuntime, port: _RuntimePresentation) -> bool:
+	var template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ CardDies | TriggerValid$ Creature | TriggerLocation$ Source | Lifetime$ Once | Timing$ NextTurn | Recipient$ Player | Effect$ Draw | Amount$ 2")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1,
+			"Documented delayed Draw card must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	for index: int in range(3):
+		_runtime_creature(runtime, "Next-turn deck " + str(index), GameZone.e.DECK_PLAYER, true, 1)
+	if not assert_test_true(await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Test-owned spell must actually cast"):
+		return false
+	if not assert_test_equal(runtime.lingering_controller.effects.size(), 1,
+			"Real cast must register one delayed wrapper"):
+		return false
+	if not assert_test_equal([runtime.lingering_controller.effects[0].source_zones,
+			runtime.lingering_controller.effects[0].controller],
+			[[GameZone.e.HAND_PLAYER], GameEventScript.Owner.PLAYER],
+			"Real cast must register explicit hand source-zone and player-controller context"):
+		return false
+	var other: CardData = _runtime_creature(runtime, "Other location death", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var victim: CardData = _runtime_creature(runtime, "Local death", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	if not assert_test_true(await _kill_for_those_who_come_after(runtime, other), "Other-location death must occur"):
+		return false
+	if not assert_test_equal([runtime.lingering_controller.effects.size(), runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()],
+			[1, 0], "Other location must not consume the local death trigger"):
+		return false
+	if not assert_test_true(await _kill_for_those_who_come_after(runtime, victim), "Local death must occur"):
+		return false
+	if not assert_test_equal([runtime.lingering_controller.effects.size(), runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()],
+			[1, 0], "Death must schedule a follow-up, not draw immediately"):
+		return false
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	runtime.data.start_new_turn()
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
+	if not assert_test_equal(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 0,
+			"Neither early player nor opponent resources may resolve the player instruction"):
+		return false
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	var draws: Array = port.records.filter(func(record: Dictionary) -> bool:
+		return record.get("event_type") == EffectType.Type.DRAW and record.get("source") == source \
+			and record.get("data", {}).get("draw_stage") == "Instruction")
+	return assert_test_true(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size() == 2
+			and draws.size() == 1 and draws[0]["data"].get("requested_amount") == 2
+			and runtime.data.scheduled_effects.is_empty(),
+			"Only the next player resource window draws exactly two with the real spell as source")
+
+func test_lki_lingering_dsl_next_turn_draw_binding_phases() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_lingering_dsl_draw_bindings(runtime, port)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_dsl_draw_bindings(runtime: MatchRuntime, port: _RuntimePresentation) -> bool:
+	var text: String = "Name:Delayed draw witness\nTypes:Creature Witness\nPower:2\nToughness:20\n" \
+		+ "T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Frozen & AtEvent & Late\n"
+	for spec: Array in [["Frozen", "Schedule"], ["AtEvent", "Trigger"], ["Late", "Resolution"]]:
+		text += "SVar:%s$ CreateDelayedEffect | TriggerEvent$ CardDrawn | Lifetime$ Once | Timing$ NextTurn | Recipient$ Player | Effect$ Draw | Bind$ Amount:%s:Card.Source.Power\n" % spec
+	var template: CardData = CardLoaderAL.parse_card_data(text)
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 3,
+			"Three test-owned SVar wrappers must parse from the creature"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	for index: int in range(16):
+		_runtime_creature(runtime, "Binding draw deck " + str(index), GameZone.e.DECK_PLAYER, true, 1)
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	if not assert_test_equal(runtime.lingering_controller.effects.size(), 3, "Attack schedules all three wrappers"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, runtime)
+	await runtime.drawCard(1, true, "Fixture")
+	if not assert_test_equal([runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
+			runtime.lingering_controller.effects.size()], [1, 3],
+			"Real draw triggers three next-turn instructions, without resolving them"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER),
+			"Bound source must leave after the trigger"):
+		return false
+	if not assert_test_equal(source.last_known_battlefield_information.power, 5,
+			"Exit must retain trigger-time power"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Source must reenter before final resolution"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 5, "Duration": "EndOfTurn",
+	}, source, runtime)
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	runtime.data.start_new_turn()
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
+	if not assert_test_equal(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 1,
+			"Early and other-recipient windows must not consume the scheduled draws"):
+		return false
+	await runtime.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+	var amounts: Array = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.DRAW and record.get("source") == source \
+				and record.get("data", {}).get("draw_stage") == "Instruction":
+			amounts.append(record["data"].get("requested_amount"))
+	amounts.sort()
+	return assert_test_equal([amounts, runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
+			runtime.data.scheduled_effects.size()], [[2, 5, 7], 15, 0],
+		"Parsed non-gold instructions freeze schedule/trigger values and read reentered source at resolution")
+
+func test_lki_lingering_dsl_documented_token_and_gold_examples() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lingering_dsl_documented_examples(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_dsl_documented_examples(runtime: MatchRuntime) -> bool:
+	var token_template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ CreateToken | Bind$ NumCard:Resolution:FightsWonThisTurn | Bind$ TokenScript:Schedule:Literal<Punglynd Child>",
+		"Delayed token fixture")
+	var gold_template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ CardDrawn | Lifetime$ Once | Timing$ BeginningOfTurn | Recipient$ Player | Effect$ AddGold | Amount$ 2",
+		"Delayed gold fixture")
+	if not assert_test_true(token_template != null and token_template.spell_effects.size() == 1
+			and gold_template != null and gold_template.spell_effects.size() == 1,
+			"Both documented card-text examples must parse"):
+		return false
+	var token_spell: CardData = runtime.createCardData(token_template, GameZone.e.HAND_PLAYER, true)
+	var gold_spell: CardData = runtime.createCardData(gold_template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_true(await runtime.tryPlayCard(token_spell, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Token example must cast"):
+		return false
+	if not assert_test_true(await runtime.tryPlayCard(gold_spell, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Gold example must cast"):
+		return false
+	var starting_gold: int = runtime.data.player_gold.value
+	runtime.data.record_fight_result(0, 1, 0)
+	runtime.data.record_fight_result(1, 1, 0)
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, token_spell)
+	if not assert_test_equal([runtime.data.player_gold.value, _punglynd_children_at(runtime, 0).size()],
+			[starting_gold, 0], "Neither documented effect resolves at its scheduling event"):
+		return false
+	await runtime.turns.trigger_phase("EndOfTurn")
+	if not assert_test_equal([runtime.data.player_gold.value, _punglynd_children_at(runtime, 0).size()],
+			[starting_gold, 2], "Text and numeric bindings create two test-owned tokens at end of turn"):
+		return false
+	await runtime.turns.trigger_phase("BeginningOfTurn")
+	await runtime.turns.trigger_phase("BeginningOfTurn")
+	return assert_test_equal([runtime.data.player_gold.value, runtime.data.scheduled_effects.size()],
+		[starting_gold + 2, 0], "The beginning-of-turn follow-up adds gold exactly once")
+
+func test_lki_lingering_dsl_invalid_options_reject_card() -> bool:
+	var prefix: String = "CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ Draw | "
+	var cases: Array = [
+		["Invalid phase", "Bind$ Amount:Soon:1"],
+		["Duplicate option", "Timing$ NextTurn | Timing$ NextTurn"],
+		["Unknown option", "Bogus$ X"],
+		["Duplicate binding", "Bind$ NumDmg:Trigger:1 | Bind$ NumDamage:Resolution:2"],
+		["Alias conflict", "AmountFrom$ 1 | Bind$ Amount:Trigger:2"],
+		["Wrong binding type", "Bind$ Amount:Schedule:Literal<text>"],
+	]
+	var rejected: Array[bool] = []
+	for item: Array in cases:
+		rejected.append(_lingering_dsl_spell(prefix + item[1], item[0]) == null)
+	return assert_test_equal(rejected, [true, true, true, true, true, true],
+		"Invalid delayed syntax must reject each card at load time")
+
+func test_lki_lingering_dsl_missing_schedule_binding_is_atomic() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ CardDrawn | Lifetime$ Once | LingeringText$ Fixture | Effect$ Draw | Bind$ Amount:Schedule:Event.Missing")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1, "Negative schedule fixture must parse"):
+		runtime.shutdown()
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var passed: bool = assert_test_equal([runtime.lingering_controller.effects.size(),
+			runtime.data.scheduled_effects.size(), runtime.data.get_combat_location(0).lingering_effects.size(),
+			runtime.trigger_queue.size()], [0, 0, 0, 0],
+			"A missing schedule value must publish no listener, record, display or queued effect")
+	runtime.shutdown()
+	return passed
+
+func test_lki_lingering_dsl_missing_trigger_binding_can_retry() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lingering_dsl_missing_trigger(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_dsl_missing_trigger(runtime: MatchRuntime) -> bool:
+	var template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ CardDrawn | Lifetime$ Once | Effect$ Draw | Bind$ Amount:Trigger:Event.Missing")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1, "Negative trigger fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	for index: int in range(2):
+		_runtime_creature(runtime, "Retry deck " + str(index), GameZone.e.DECK_PLAYER, true, 1)
+	if not assert_test_true(await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP), "Retry fixture must cast"):
+		return false
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, source, {})
+	if not assert_test_equal([runtime.lingering_controller.effects.size(), runtime.data.scheduled_effects.size(),
+			runtime.trigger_queue.size(), runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()],
+			[1, 1, 0, 0], "Missing trigger context must leave the registration intact and queue nothing"):
+		return false
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, source, {"Missing": 2})
+	return assert_test_equal([runtime.lingering_controller.effects.size(), runtime.data.scheduled_effects.size(),
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [0, 0, 2],
+			"A later valid event must use its own context and resolve exactly once")
+
+func test_lki_lingering_dsl_missing_resolution_binding_fails_instruction() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lingering_dsl_missing_resolution(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lingering_dsl_missing_resolution(runtime: MatchRuntime) -> bool:
+	var template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ CardDrawn | Lifetime$ Once | Effect$ Draw | Bind$ Amount:Resolution:Event.Missing")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1, "Negative resolution fixture must parse"):
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	_runtime_creature(runtime, "Resolution deck", GameZone.e.DECK_PLAYER, true, 1)
+	if not assert_test_true(await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP), "Resolution fixture must cast"):
+		return false
+	runtime.event_batch_depth += 1
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, source, {})
+	runtime.event_batch_depth -= 1
+	runtime.trigger_queue.publish_batches()
+	var queued: ResolvableQueue.QueuedResolvable = runtime.trigger_queue.get_next_resolvable()
+	if not assert_test_not_null(queued, "Valid trigger must queue the resolution-bound instruction"):
+		return false
+	var result: OperationResult = await queued.ability.resolve_queued(runtime, queued.event_context)
+	return assert_test_equal([result.status, result.events.size(), runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
+			runtime.data.scheduled_effects.size()], [OperationResult.Status.FAILED, 0, 0, 0],
+			"Missing resolution value must fail without creating Draw events")
+
+func test_lki_exit_captures_effective_layers_not_camp_combat_moves() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var passed: bool = await _check_lki_exit_layers(runtime)
+	runtime.shutdown()
+	return passed
+
+func _check_lki_exit_layers(runtime: MatchRuntime) -> bool:
+	var source: CardData = runtime.createCardData(get_test_card_template("LKI Layered Source"),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.createCardData(get_test_card_template("Goblin"), GameZone.e.COMBAT_PLAYER_1, true)
+	if not assert_test_null(source.last_known_battlefield_information, "Creation must not fabricate an exit"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.COMBAT_PLAYER_1),
+			"Deploy through normal movement"):
+		return false
+	if not assert_test_null(source.last_known_battlefield_information, "Camp-to-combat is not an exit"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "ToughnessBonus": 4, "Duration": "EndOfTurn",
+	}, source, runtime)
+	if not assert_test_equal([source.power, source.toughness], [6, 26],
+			"Static combat and additive layers must both contribute before exit"):
+		return false
+	source.add_temporary_effect(TemporaryEffect.create_power_boost_effect(
+		7, TemporaryEffect.Duration.END_OF_TURN, source, true))
+	source.add_temporary_effect(TemporaryEffect.create_type_effect(
+		"Relic", false, TemporaryEffect.Duration.END_OF_TURN))
+	source.add_temporary_effect(TemporaryEffect.create_type_effect(
+		"Changed", true, TemporaryEffect.Duration.END_OF_TURN))
+	source.add_temporary_effect(TemporaryEffect.create_keyword_effect(
+		"Flying", TemporaryEffect.Duration.END_OF_TURN))
+	var revision: int = source.zone_revision
+	if not assert_test_true(await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER),
+			"Capture effective characteristics through a real battlefield exit"):
+		return false
+	var snapshot: LastKnownInformation = source.last_known_battlefield_information
+	if not assert_test_not_null(snapshot, "A real exit must create a snapshot"):
+		return false
+	if not assert_test_equal([snapshot.power, snapshot.toughness, snapshot.types,
+			snapshot.subtypes, snapshot.keywords, snapshot.colors, snapshot.battlefield_zone,
+			snapshot.zone_revision],
+		[7, 26, [CardData.CardType.CREATURE, CardData.CardType.RELIC],
+			["Witness", "Changed"], ["Trample", "Flying"], [CardData.CardColor.RED],
+			GameZone.e.COMBAT_PLAYER_1, revision],
+		"Snapshot must precede membership, static-layer and temporary-effect cleanup"):
+		return false
+	if not assert_test_equal([source.power, source.toughness, source.temporary_effects.size()],
+			[2, 20, 0], "The live graveyard card must no longer have its battlefield layers"):
+		return false
+	source.colors.assign([CardData.CardColor.BLUE])
+	source.add_keyword("Giant")
+	if not assert_test_equal([snapshot.colors, snapshot.keywords],
+			[[CardData.CardColor.RED], ["Trample", "Flying"]], "Snapshot arrays must not alias the card"):
+		return false
+	for zone: GameZone.e in [GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_1,
+			GameZone.e.LOCATION_1_PLAYER_CAMP]:
+		if not assert_test_true(await runtime.execute_move_card(source, zone), "Reentry/deployment/retreat must succeed"):
+			return false
+		if not assert_test_equal(source.last_known_battlefield_information, snapshot,
+				"Reentry and Camp/combat movement must preserve the previous snapshot object"):
+			return false
+	return assert_test_equal([snapshot.power, snapshot.toughness, snapshot.zone_revision],
+		[7, 26, revision], "In-play movement must not mutate the retained exit snapshot")
+
+class _LkiSpellPresentation extends _RuntimePresentation:
+	var source_target: CardData
+	var victim: CardData
+	var requests: Array[SelectionRequest] = []
+	var observed_runtime: MatchRuntime
+	var trigger_contexts: Array[Dictionary] = []
+
+	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+		requests.append(request)
+		selected_cards = [source_target] if request.context.begins_with("spell_source_target_") else [victim]
+		return await super.select_cards(session, request)
+
+	func queue_resolved_event(record: Dictionary) -> void:
+		super.queue_resolved_event(record)
+		if record.get("event_type") == EffectType.Type.DEAL_DAMAGE and observed_runtime:
+			for queued: ResolvableQueue.QueuedResolvable in observed_runtime.trigger_queue.get_all_resolvables():
+				if queued.source_card_data == victim:
+					trigger_contexts.append(queued.event_context["EventContext"].duplicate())
+
+func _lki_register_spell_pump(runtime: MatchRuntime, source: CardData) -> void:
+	# SpellCast is a runtime event, but is not a supported card DSL trigger mode.
+	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.SPELL_CAST, EffectType.Type.PUMP)
+	ability.effect_parameters = {"Target": "Self", "PowerBonus": 3, "Duration": "EndOfTurn"}
+	ability.exhausts_on_use = false
+	source.triggered_abilities.append(ability)
+	ability.register_to_game(runtime)
+
+func test_lki_compound_cast_selects_two_targets_and_attributes_live_damage() -> bool:
+	var port := _LkiSpellPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_lki_compound_cast(runtime, port, "prompted")
+	runtime.shutdown()
+	return passed
+
+func test_lki_compound_opponent_cast_uses_caster_relative_filters_and_source() -> bool:
+	var port := _LkiSpellPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_lki_compound_cast(runtime, port, "opponent")
+	runtime.shutdown()
+	return passed
+
+func test_lki_compound_cast_revalidates_each_target_and_allows_return() -> bool:
+	for scenario: String in ["source_leaves", "source_control", "victim_leaves",
+			"victim_control", "source_returns", "victim_returns"]:
+		var port := _LkiSpellPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_lki_compound_cast(runtime, port, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lki_compound_cast(runtime: MatchRuntime, port: _LkiSpellPresentation, scenario: String) -> bool:
+	var player_caster: bool = scenario != "opponent"
+	var prompted: bool = scenario in ["prompted", "opponent"]
+	var source: CardData = runtime.createCardData(get_test_card_template("LKI Spell Source"),
+		GameZone.e.LOCATION_1_PLAYER_CAMP if player_caster else GameZone.e.LOCATION_1_OPPONENT_CAMP,
+		player_caster)
+	_lki_register_spell_pump(runtime, source)
+	var victim: CardData = runtime.createCardData(get_test_card_template("LKI Spell Victim"),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP if player_caster else GameZone.e.LOCATION_1_PLAYER_CAMP,
+		not player_caster)
+	if not victim.playerControlled:
+		victim.lieutenant_role = runtime.data.lieutenant_datas[0].role
+	var spell: CardData = runtime.createCardData(get_test_card_template("LKI Compound Spell"),
+		GameZone.e.HAND_PLAYER if player_caster else GameZone.e.HAND_COMMANDER, player_caster)
+	if not player_caster:
+		for card: CardData in [source, spell]:
+			card.lieutenant_role = runtime.data.lieutenant_datas[0].role
+		runtime.data.get_gold_pool(spell).value = 3
+	port.source_target = source
+	port.victim = victim
+	port.observed_runtime = runtime
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.add_spell_target(victim)
+	selections.add_spell_source_target(source)
+	if scenario.ends_with("_leaves"):
+		spell.additionalCosts = [{"cost_type": "SacrificePermanent",
+			"valid_card": "Creature", "count": 1}]
+		selections.add_sacrifice_target(source if scenario == "source_leaves" else victim)
+	if scenario.ends_with("_control"):
+		runtime.spell_cast.connect(func(_card: CardData) -> void:
+			if scenario == "source_control":
+				source.playerControlled = false
+			else:
+				victim.playerControlled = true)
+	if scenario.ends_with("_returns"):
+		var returning: CardData = source if scenario == "source_returns" else victim
+		var blink := TriggeredAbility.new(returning, TriggeredAbility.GameEventType.SPELL_CAST,
+			EffectType.Type.MOVE_CARD)
+		blink.effect_parameters = {
+			"Defined": "Self", "Origin": "Battlefield", "Destination": "Graveyard",
+			"subAbility_effect_type": "MoveCard",
+			"subAbility_parameters": {"Defined": "Self", "Origin": "Graveyard", "Destination": "Battlefield"},
+		}
+		returning.triggered_abilities.append(blink)
+		blink.register_to_game(runtime)
+	if prompted:
+		# Two choices in each pool prevent mandatory-singleton auto-selection.
+		runtime.createCardData(get_test_card_template("Goblin"), GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+		runtime.createCardData(get_test_card_template("Goblin"), GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var notices: Array[Dictionary] = []
+	var on_damage: Callable = func(card: CardData, context: Dictionary) -> void:
+		notices.append({"card": card, "context": context.duplicate()})
+	runtime.damage_dealt.connect(on_damage)
+	var cast: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN,
+		null if prompted else selections)
+	runtime.damage_dealt.disconnect(on_damage)
+	port.observed_runtime = null
+	if not assert_test_true(cast.success, "The paid cast must finish even if one target becomes invalid: " + scenario):
+		return false
+	var valid: bool = prompted or scenario.ends_with("_returns")
+	var damage_records: Array[Dictionary] = []
+	for record: Dictionary in cast.events:
+		if record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+			damage_records.append(record)
+	if not assert_test_equal([spell.current_zone, victim.damage, damage_records.size(),
+			notices.size(), port.trigger_contexts.size(), runtime.trigger_queue.size(), runtime.interactions.is_busy()],
+		[GameZone.e.GRAVEYARD_PLAYER if player_caster else GameZone.e.GRAVEYARD_OPPONENT,
+			5 if valid else 0, 1 if valid else 0,
+			1 if valid else 0, 1 if valid else 0, 0, false],
+		"Each target must independently remain eligible; no damage event/trigger on invalidity: " + scenario):
+		return false
+	if prompted:
+		if not assert_test_equal(port.requests.size(), 2, "Casting must ask for two independent targets"):
+			return false
+		if not assert_test_equal([port.requests[0].context, port.requests[1].context,
+				port.requests[0].casting_card, port.requests[1].casting_card],
+			["spell_source_target_" + spell.cardName, "spell_target_" + spell.cardName, spell, spell],
+			"Both prompts must belong to this normal cast, in source/recipient order"):
+			return false
+		if not assert_test_true(source in port.requests[0].pool and victim not in port.requests[0].pool
+				and victim in port.requests[1].pool and source not in port.requests[1].pool,
+				"Independent casting pools must enforce their respective control filters"):
+			return false
+	if scenario.ends_with("_returns"):
+		var returned: CardData = source if scenario == "source_returns" else victim
+		if not assert_test_true(GameZone.is_in_play(returned.current_zone)
+				and returned.last_known_battlefield_information != null,
+				"The selected card must actually leave and return during the spell-cast trigger"):
+			return false
+	if not valid:
+		return assert_test_equal(runtime.data.player_gold.value, 2, "Invalid damage must not refund the paid spell")
+	if not assert_test_equal([source.power, damage_records[0].get("source"),
+			damage_records[0].get("affected_cards"), damage_records[0].get("data", {}).get("amount"),
+			damage_records[0].get("eventOwner")],
+		[5, source, [victim], 5,
+			GameEventScript.Owner.PLAYER if player_caster else GameEventScript.Owner.OPPONENT],
+		"Damage event must use the selected creature, its current power and caster-relative owner"):
+		return false
+	return assert_test_equal([notices[0]["card"], notices[0]["context"].get("source"),
+			notices[0]["context"].get("actual_amount"), port.trigger_contexts[0].get("source"),
+			port.trigger_contexts[0].get("affected_card"), port.trigger_contexts[0].get("actual_amount"),
+			port.trigger_contexts[0].get("controller_is_player")],
+		[victim, source, 5, source, victim, 5, player_caster],
+		"Damage signal and the victim's real queued DamageTaken context must identify the creature, not the spell")
+
+func test_lki_compound_effect_cast_forwards_and_snapshots_both_target_arrays() -> bool:
+	for queued_cast: bool in [false, true]:
+		var port := _RuntimePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var passed: bool = await _check_lki_effect_cast(runtime, port, queued_cast)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_lki_effect_cast(runtime: MatchRuntime, port: _RuntimePresentation, queued_cast: bool) -> bool:
+	var source: CardData = runtime.createCardData(get_test_card_template("LKI Spell Source"),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var pump: OperationResult = await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, runtime)
+	if not assert_test_true(pump.success and source.power == 5,
+			"Effect-cast source must have a distinct, already-modified power"):
+		return false
+	var victim: CardData = runtime.createCardData(get_test_card_template("LKI Spell Victim"),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	victim.lieutenant_role = runtime.data.lieutenant_datas[0].role
+	var other_source: CardData = runtime.createCardData(get_test_card_template("Goblin"),
+		GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var other_victim: CardData = runtime.createCardData(get_test_card_template("Goblin"),
+		GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var spell: CardData = runtime.createCardData(get_test_card_template("LKI Compound Spell"),
+		GameZone.e.DECK_PLAYER, true)
+	var sources: Array[CardData] = [source]
+	var victims: Array[CardData] = [victim]
+	var parameters: Dictionary = {"Target": "Self", "SpellTargets": victims, "SpellSourceTargets": sources,
+		CardAbility.SOURCE_ZONES: [GameZone.e.DECK_PLAYER]}
+	var result: OperationResult
+	if queued_cast:
+		runtime.event_batch_depth += 1
+		result = await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
+			"Amount": 1, "subAbility_mode": "when_success", "subAbility_effect_type": "Cast",
+			"subAbility_parameters": parameters, CardAbility.SOURCE_ZONES: [GameZone.e.DECK_PLAYER],
+		}, spell, runtime)
+		if not assert_test_equal([runtime.trigger_queue.size(), spell.current_zone, victim.damage],
+				[1, GameZone.e.DECK_PLAYER, 0], "The continuation must be queued, not cast eagerly"):
+			return false
+		# The queue must own both arrays, not just the recipient slots.
+		sources[0] = other_source
+		victims[0] = other_victim
+		runtime.event_batch_depth -= 1
+		await runtime.resolve_queue()
+	else:
+		result = await EffectFactory.execute_effect(EffectType.Type.CAST, parameters, spell, runtime)
+	if not assert_test_true(result.success, "The real effect-driven Cast must accept both preselected arrays"):
+		return false
+	if not assert_test_equal([spell.current_zone, victim.damage, other_victim.damage,
+			source.power, runtime.trigger_queue.size(), port.calls.count("selection"),
+			runtime.interactions.is_busy()],
+		[GameZone.e.GRAVEYARD_PLAYER, 5, 0, 5, 0, 0, false],
+		"Effect/queued casting must forward the original selections without random retargeting or prompts"):
+		return false
+	var hits: Array[Dictionary] = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+			hits.append(record)
+	if not assert_test_equal(hits.size(), 1, "Effect-driven casting must produce exactly one damage event"):
+		return false
+	if queued_cast and not assert_test_equal(result.events.size(), 1,
+			"Deferred cast records must not leak into the already-completed parent result"):
+		return false
+	return assert_test_equal([hits[0].get("source"), hits[0].get("affected_cards"),
+			hits[0].get("data", {}).get("amount")], [source, [victim], 5],
+		"Effect and queued casts must attribute damage to the originally selected source creature")
+
+func test_lki_compound_cast_rejects_missing_or_ineligible_selection_slots() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = runtime.createCardData(get_test_card_template("Goblin"),
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var victim: CardData = runtime.createCardData(get_test_card_template("Goblin"),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var spell: CardData = runtime.createCardData(get_test_card_template("LKI Compound Spell"),
+		GameZone.e.HAND_PLAYER, true)
+	var passed: bool = true
+	for scenario: String in ["missing_source", "missing_victim", "wrong_source", "wrong_victim"]:
+		var selections := MatchSelections.CardPlaySelections.new()
+		if scenario != "missing_source":
+			selections.add_spell_source_target(victim if scenario == "wrong_source" else source)
+		if scenario != "missing_victim":
+			selections.add_spell_target(source if scenario == "wrong_victim" else victim)
+		var cast: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN, selections)
+		passed = assert_test_equal([cast.success, spell.current_zone, source.damage, victim.damage,
+				runtime.data.player_gold.value, runtime.interactions.is_busy()],
+			[false, GameZone.e.HAND_PLAYER, 0, 0, 3, false],
+			"Invalid compound target slots must reject before payment: " + scenario) and passed
+	runtime.shutdown()
+	return passed
 
 func test_explicit_targets_revalidate_at_resolution() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -6443,7 +9401,7 @@ func _check_capture_threshold_waits(runtime: MatchRuntime) -> bool:
 			"End turn with no unresolved combat must not open a capture window"):
 		runtime.outcomes.location_capturing.disconnect(on_capture)
 		return false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_3)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_3)
 	runtime.outcomes.location_capturing.disconnect(on_capture)
 	if not assert_test_equal(snapshots.size(), 1,
 			"A subsequent combat must capture the already-lethal location"):
@@ -6519,7 +9477,7 @@ func _check_post_combat_deaths_draw_and_capture_waves(runtime: MatchRuntime) -> 
 	runtime.data.get_combat_location(0).opponent_life.value = 4
 	runtime.data.get_combat_location(1).player_life.value = 0
 	runtime.data.get_combat_location(2).opponent_life.value = 1
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	runtime.outcomes.location_capturing.disconnect(on_capture)
 	runtime.replacements.unregister_replacement_effect(observer)
 	wave_damage.effect_parameters.erase("Targets")
@@ -6565,9 +9523,10 @@ func _check_capture_waves(runtime: MatchRuntime) -> bool:
 		victims[index].triggered_abilities.append(death)
 		death.register_to_game(runtime)
 	var phase_source: CardData = _runtime_creature(runtime, "End turn marker", GameZone.e.HAND_PLAYER, true)
-	var phase := TriggeredAbility.new(phase_source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	var phase := LingeringEffect.new(phase_source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	phase.source_zones = [GameZone.e.HAND_PLAYER]
 	phase.effect_parameters = {"Amount": 7}
-	runtime.register_orphaned_ability(phase)
+	runtime.lingering_controller.register(phase)
 	var observer := _CaptureWaveGoldObserver.new(phase_source, {"EventType": EffectType.Type.ADD_GOLD}, {})
 	observer.victims = victims
 	runtime.replacements.register_replacement_effect(observer)
@@ -7336,7 +10295,7 @@ func test_match_runtime_scene_rules_use_injected_presentation_port() -> bool:
 	source.playerControlled = true
 	var gold: int = game.game_data.player_gold.value
 	var result: OperationResult = await EffectFactory.execute_effect(
-		EffectType.Type.ADD_GOLD, {"Amount": 2}, source, game)
+		EffectType.Type.ADD_GOLD, {"Amount": 2, "eventOwner": GameEventScript.Owner.PLAYER}, source, game)
 	if not assert_test_true(result.success, "Existing rule execution must remain successful through the injected presentation boundary"):
 		return false
 	if not assert_test_equal(game.runtime.data.player_gold.value, gold + 2, "Existing rules must mutate the runtime-owned state"):
@@ -7361,7 +10320,7 @@ func test_combat_controller_preserves_raw_and_completed_resolution_contracts() -
 	var completed: Array[GameZone.e] = []
 	game.end_of_combat.connect(func(_card: CardData, zone: GameZone.e) -> void: completed.append(zone))
 	var opponent: CardData = _rest_scenario_creature("Combat Owner Opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 9)
-	await controller.start_zone(GameZone.e.COMBAT_OPPONENT_2)
+	await controller.declare_attackers(GameZone.e.COMBAT_OPPONENT_2)
 	if not assert_test_equal(opponent.current_zone, GameZone.e.COMBAT_OPPONENT_2, "Controller must deploy the opponent at the requested location"):
 		return false
 	var location: CombatLocationData = game.game_data.combatLocationDatas[1]
@@ -7374,7 +10333,7 @@ func test_combat_controller_preserves_raw_and_completed_resolution_contracts() -
 		return false
 	if not assert_test_true(completed.is_empty(), "Raw resolution must not emit location completion"):
 		return false
-	await controller.resolve_zone(GameZone.e.COMBAT_OPPONENT_2)
+	await controller.resolve_combat(GameZone.e.COMBAT_OPPONENT_2)
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	if not assert_test_equal(completed, [GameZone.e.COMBAT_OPPONENT_2], "Controller and facade must share idempotent completion for both sides"):
 		return false
@@ -7418,15 +10377,16 @@ func test_orphaned_registry_one_shot_disconnects_before_queued_resolution() -> b
 	source.cardName = "Delayed Gold Source"
 	source.playerOwned = true
 	source.playerControlled = true
-	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	var ability := LingeringEffect.new(source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	ability.controller = GameEventScript.Owner.PLAYER
 	ability.one_shot = true
 	ability.effect_parameters = {"Amount": 2}
-	game.register_orphaned_ability(ability)
-	if not assert_test_equal(game.orphaned_abilities, game.orphaned_registry.abilities, "Game must expose the registry's abilities"):
+	game.lingering_controller.register(ability)
+	if not assert_test_equal(game.lingering_controller.effects, [ability], "Controller must own the registered ability"):
 		return false
 	var gold: int = game.game_data.player_gold.value
 	game._dispatch_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
-	if not assert_test_true(game.orphaned_abilities.is_empty(), "One-shot must unregister when queued, not wait for resolution"):
+	if not assert_test_true(game.lingering_controller.effects.is_empty(), "One-shot must unregister when queued, not wait for resolution"):
 		return false
 	if not assert_test_false(game.end_of_turn.is_connected(ability._on_game_event), "Unregistration must disconnect the event signal"):
 		return false
@@ -7440,7 +10400,7 @@ func test_orphaned_registry_one_shot_disconnects_before_queued_resolution() -> b
 	await game.resolve_queue()
 	if not assert_test_equal(game.game_data.player_gold.value, gold + 2, "Unregistered ability must still resolve from the trigger stack"):
 		return false
-	game.unregister_orphaned_ability(ability)
+	game.lingering_controller.unregister(ability)
 	return assert_test_true(game.trigger_queue.queue.is_empty(), "Unregistering an already removed ability must not add work")
 
 func test_orphaned_registry_cleanup_preserves_signal_order_and_persistent_abilities() -> bool:
@@ -7448,19 +10408,27 @@ func test_orphaned_registry_cleanup_preserves_signal_order_and_persistent_abilit
 	source.cardName = "Cleanup Gold Source"
 	source.playerOwned = true
 	source.playerControlled = true
-	var expiring := TriggeredAbility.new(source, TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, EffectType.Type.ADD_GOLD)
+	var expiring := LingeringEffect.new(source, TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, EffectType.Type.ADD_GOLD)
+	expiring.controller = GameEventScript.Owner.PLAYER
+	expiring.one_shot = false
 	expiring.cleanup_at_end_of_turn = true
-	var untriggered := TriggeredAbility.new(source, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.ADD_GOLD)
+	var untriggered := LingeringEffect.new(source, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.ADD_GOLD)
+	untriggered.controller = GameEventScript.Owner.PLAYER
+	untriggered.one_shot = false
 	untriggered.cleanup_at_end_of_turn = true
-	var persistent := TriggeredAbility.new(source, TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, EffectType.Type.ADD_GOLD)
-	game.register_orphaned_ability(expiring)
-	game.register_orphaned_ability(untriggered)
-	game.register_orphaned_ability(persistent)
+	var persistent := LingeringEffect.new(source, TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, EffectType.Type.ADD_GOLD)
+	persistent.controller = GameEventScript.Owner.PLAYER
+	persistent.one_shot = false
+	persistent.refreshes_on_turn_start = true
+	persistent.exhausts_on_use = true
+	game.lingering_controller.register(expiring)
+	game.lingering_controller.register(untriggered)
+	game.lingering_controller.register(persistent)
 	var gold: int = game.game_data.player_gold.value
 	game._dispatch_game_event(TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, null)
 	if not assert_test_equal(game.trigger_queue.size(), 2, "Cleanup signal must queue abilities before expiry disconnects them"):
 		return false
-	if not assert_test_equal(game.orphaned_abilities, [persistent], "Cleanup must remove all expiring entries, even those that never triggered"):
+	if not assert_test_equal(game.lingering_controller.effects, [persistent], "Cleanup must remove all expiring entries, even those that never triggered"):
 		return false
 	if not assert_test_false(game.beginning_of_turn.is_connected(untriggered._on_game_event), "Expired untriggered ability must disconnect"):
 		return false
@@ -7475,7 +10443,7 @@ func test_orphaned_registry_cleanup_preserves_signal_order_and_persistent_abilit
 	await game.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, null)
 	if not assert_test_equal(game.game_data.player_gold.value, gold + 3, "Persistent ability must refresh and fire on later turns"):
 		return false
-	game.unregister_orphaned_ability(persistent)
+	game.lingering_controller.unregister(persistent)
 	return assert_test_false(game.between_turns.is_connected(persistent._on_refresh_signal), "Explicit removal must disconnect persistent refresh")
 
 func test_card_filter_explicit_pool_preserves_dialect_and_order() -> bool:
@@ -7738,6 +10706,33 @@ func test_movement_coordinator_preserves_entry_retreat_and_self_death() -> bool:
 func test_movement_stale_origins_reject_before_replacements() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var passed: bool = await _check_movement_stale_origins(runtime)
+	runtime.shutdown()
+	return passed
+
+func test_movement_request_preserves_context_and_checks_origin() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = _runtime_creature(runtime, "Movement request", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var observer := _CaptureMovementObserver.new(card, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(observer)
+	var context := ResolutionContext.new()
+	context.event_owner = GameEventScript.Owner.OPPONENT
+	context.owner_role = "control"
+	var request := MoveRequest.new(card, GameZone.e.GRAVEYARD_PLAYER)
+	request.origin = GameZone.e.HAND_PLAYER
+	request.cause = "Sacrifice"
+	request.context = context
+	var stale: OperationResult = await runtime.movement.resolve_move(request)
+	var passed: bool = assert_test_true(not stale.success and observer.events.is_empty()
+			and card.current_zone == GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"A request with a stale origin must fail before replacements")
+	request.origin = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var result: OperationResult = await runtime.movement.resolve_move(request)
+	passed = assert_test_true(result.success and card in result.affected_cards
+			and card.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+			"A valid request must move its card through the event pipeline") and passed
+	passed = assert_test_equal(observer.events, [[card, GameZone.e.LOCATION_1_PLAYER_CAMP,
+			GameEventScript.Owner.OPPONENT, "control"]],
+			"Movement replacements must receive the request's cause, origin and owner context") and passed
 	runtime.shutdown()
 	return passed
 
@@ -8034,12 +11029,12 @@ func _check_combat_units_only_real_graveyard(runtime: MatchRuntime) -> bool:
 	blocked._toughness = 5
 	_runtime_creature(runtime, "Unblocked unit", GameZone.e.COMBAT_PLAYER_1, true, 3)
 	var revision: int = graveyard.zone_revision
-	await runtime.combat.start_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_equal([graveyard.current_zone, graveyard.zone_revision, defender.current_zone],
 			[GameZone.e.LOCATION_1_OPPONENT_CAMP, revision, GameZone.e.COMBAT_OPPONENT_1],
 			"Combat start must leave the real Relic in camp while deploying the opponent creature"):
 		return false
-	await runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	return assert_test_equal([graveyard.current_zone, graveyard.zone_revision, graveyard.damage,
 			runtime.data.get_combat_location(0).opponent_life.value],
 		[GameZone.e.LOCATION_1_OPPONENT_CAMP, revision, 0, 7],
@@ -8538,7 +11533,7 @@ func test_started_combat_preserves_gaps_for_targeting_and_damage() -> bool:
 	var player_last: CardData = _rest_scenario_creature("Locked Player Last", GameZone.e.COMBAT_PLAYER_2, true, 2)
 	var opponent_first: CardData = _rest_scenario_creature("Locked Opponent First", GameZone.e.COMBAT_OPPONENT_2, false, 5)
 	var opponent_last: CardData = _rest_scenario_creature("Locked Opponent Last", GameZone.e.COMBAT_OPPONENT_2, false, 5)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	await game.execute_move_card(opponent_first, GameZone.e.GRAVEYARD_OPPONENT)
 	if not assert_test_equal(game.game_data.get_combat_column(opponent_last), 1, "Removing the first defender after combat starts must preserve the survivor's column"):
 		return false
@@ -8560,7 +11555,7 @@ func test_started_combat_giant_gaps_late_arrivals_and_explicit_swaps() -> bool:
 	var giant: CardData = _rest_scenario_creature("Slot Giant", GameZone.e.COMBAT_PLAYER_1, true)
 	giant.add_keyword("Giant")
 	var last: CardData = _rest_scenario_creature("Slot Last", GameZone.e.COMBAT_PLAYER_1, true)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	await game.execute_move_card(giant, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	if not assert_test_equal(game.game_data.get_combat_column(last), 3, "A departed Giant must leave its entire two-column gap"):
 		return false
@@ -8587,7 +11582,7 @@ func test_combat_placement_candidates_respect_giant_width_and_restrictions() -> 
 	var first: CardData = _rest_scenario_creature("Placement First", GameZone.e.COMBAT_PLAYER_1, true)
 	var middle: CardData = _rest_scenario_creature("Placement Middle", GameZone.e.COMBAT_PLAYER_1, true)
 	var last: CardData = _rest_scenario_creature("Placement Last", GameZone.e.COMBAT_PLAYER_1, true)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	await game.execute_move_card(middle, GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var giant: CardData = _rest_scenario_creature("Placement Giant", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	giant.add_keyword("Giant")
@@ -10325,7 +13320,8 @@ func test_toughness_parser_filters_and_formulas() -> bool:
 	var pool: Array[CardData] = [card]
 	if not assert_test_equal(CardFilter.select("Creature+Toughness>10", pool), pool, "Payment filters must support toughness thresholds"):
 		return false
-	if not assert_test_true(game.runtime.abilities.evaluateCondition("Self.Toughness>Self.Power", card, game.runtime), "Condition comparisons must support toughness"):
+	if not assert_test_true(game.runtime.abilities.evaluateCondition("Self.Toughness>Self.Power", card,
+			game.runtime, null, GameZone.parse_trigger_zones("Battlefield")), "Condition comparisons must support toughness"):
 		return false
 	var context := ResolutionContext.new()
 	context.remembered_cards = [card]
@@ -11708,7 +14704,7 @@ func test_delayed_effect_sacrifice() -> bool:
 	spell_card = game.createCardData(spell_card, GameZone.e.HAND_PLAYER, true)
 	
 	# Step 3: Verify orphaned_abilities is empty initially
-	if not assert_test_equal(game.orphaned_abilities.size(), 0, "Should have no orphaned abilities initially"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 0, "Should have no lingering abilities initially"):
 		return false
 	
 	# Step 4: Verify creature is in battlefield
@@ -11724,7 +14720,7 @@ func test_delayed_effect_sacrifice() -> bool:
 	await test_runner.get_tree().process_frame
 	
 	# Step 6: Verify orphaned ability was created
-	if not assert_test_equal(game.orphaned_abilities.size(), 1, "Should have 1 orphaned ability after casting"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 1, "Should have 1 lingering ability after casting"):
 		return false
 	print("  ✅ Orphaned ability created")
 	
@@ -11756,7 +14752,7 @@ func test_delayed_effect_sacrifice() -> bool:
 	print("  ✅ Creature sacrificed and moved to graveyard")
 	
 	# Step 10: Verify orphaned ability was removed (one-shot)
-	if not assert_test_equal(game.orphaned_abilities.size(), 0, "Orphaned ability should be removed after triggering"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 0, "Lingering ability should be removed after triggering"):
 		return false
 	print("  ✅ Orphaned ability cleaned up")
 	
@@ -11794,7 +14790,7 @@ func test_delayed_effect_cleanup_on_turn_end() -> bool:
 	spell_card = game.createCardData(spell_card, GameZone.e.HAND_PLAYER, true)
 	
 	# Step 3: Verify orphaned_abilities is empty initially
-	if not assert_test_equal(game.orphaned_abilities.size(), 0, "Should have no orphaned abilities initially"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 0, "Should have no lingering abilities initially"):
 		return false
 	
 	# Step 4: Cast the spell with the creature as target
@@ -11806,7 +14802,7 @@ func test_delayed_effect_cleanup_on_turn_end() -> bool:
 	await test_runner.get_tree().process_frame
 	
 	# Step 5: Verify orphaned ability was created
-	if not assert_test_equal(game.orphaned_abilities.size(), 1, "Should have 1 orphaned ability after casting"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 1, "Should have 1 lingering ability after casting"):
 		return false
 	print("  ✅ Orphaned ability created")
 	
@@ -11824,7 +14820,7 @@ func test_delayed_effect_cleanup_on_turn_end() -> bool:
 	print("  ✅ Creature moved to graveyard early")
 	
 	# Step 8: Verify orphaned ability is still registered (hasn't been manually cleaned up)
-	if not assert_test_equal(game.orphaned_abilities.size(), 1, "Orphaned ability should still exist"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 1, "Lingering ability should still exist"):
 		return false
 	
 	# Step 9: End turn - orphaned ability should be cleaned up via cleanup_at_end_of_turn
@@ -11834,7 +14830,7 @@ func test_delayed_effect_cleanup_on_turn_end() -> bool:
 	await test_runner.get_tree().process_frame  # Extra frame for cleanup
 	
 	# Step 10: Verify orphaned ability was removed by end-of-turn cleanup
-	if not assert_test_equal(game.orphaned_abilities.size(), 0, "Orphaned ability should be cleaned up at end of turn"):
+	if not assert_test_equal(game.lingering_controller.effects.size(), 0, "Lingering ability should be cleaned up at end of turn"):
 		return false
 	print("  ✅ Orphaned ability cleaned up at end of turn")
 	
@@ -13042,15 +16038,26 @@ class _SubstituteEventReplacement extends ReplacementEffect:
 		effect_context["event_was_replaced"] = true
 		return effect_context
 
+class _ObservedSubstitution extends _SubstituteEventReplacement:
+	var observed_source: CardData
+
+	func apply_modification(effect_context: Dictionary, game_context: MatchRuntime) -> Dictionary:
+		observed_source = effect_context.get("SourceCard")
+		return super(effect_context, game_context)
+
+class _ObserveEventPayload extends ReplacementEffect:
+	var observed: Dictionary = {}
+
+	func apply_modification(effect_context: Dictionary, _game_context: MatchRuntime) -> Dictionary:
+		observed = effect_context.duplicate()
+		return effect_context
+
 class _StateBoundaryEffect extends Effect:
-	func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
-		var damage_script = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
-		var heal_script = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
-		game_context.event_resolver.register_rule(EffectType.Type.NONE, _StateCheckRequestRule)
+	func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 		return [
-			damage_script.new(EffectType.Type.DEAL_DAMAGE, {"Targets": parameters["Targets"], "NumDamage": 3}, source_card_data),
-			GameEventScript.new(EffectType.Type.NONE, parameters, source_card_data),
-			heal_script.new(EffectType.Type.HEAL, {"Targets": parameters["Targets"], "Amount": 1}, source_card_data)
+			context.event(EffectType.Type.DEAL_DAMAGE, {"Targets": parameters["Targets"], "NumDamage": 3}),
+			context.event(EffectType.Type.NONE, parameters),
+			context.event(EffectType.Type.HEAL, {"Targets": parameters["Targets"], "Amount": 1})
 		]
 
 class _StateCheckRequestRule extends "res://Shared/scripts/Abilities/Events/EventRule.gd":
@@ -13241,6 +16248,7 @@ func test_queued_replacement_remembered_cards_are_snapshotted() -> bool:
 func test_state_checks_wait_for_all_effect_events() -> bool:
 	var target: CardData = _rest_scenario_creature("Temporarily Lethal", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
 	var effect: _StateBoundaryEffect = _StateBoundaryEffect.new()
+	game.event_resolver.register_rule(EffectType.Type.NONE, _StateCheckRequestRule)
 	await effect.resolve({"Targets": [target]}, target, game)
 	if not assert_test_equal(game.game_data.get_card_zone(target), GameZone.e.LOCATION_1_PLAYER_CAMP, "State checks, including explicit requests, must wait until all effect events finish"):
 		return false
@@ -13412,16 +16420,15 @@ class _NestedEventEffect extends Effect:
 	var observed_gold: Array[int] = []
 	var queued_counts: Array[int] = []
 
-	func create_events(_parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
-		game_context.event_resolver.register_rule(EffectType.Type.NONE, _NestedTestRule)
-		return [GameEventScript.new(EffectType.Type.NONE, {"Observer": self, "Outer": true}, source_card_data)]
+	func create_events(_parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
+		return [context.event(EffectType.Type.NONE, {"Observer": self, "Outer": true})]
 
 class _NestedInnerEventEffect extends Effect:
 	var observed_gold: Array[int] = []
 	var queued_counts: Array[int] = []
 
-	func create_events(_parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
-		return [GameEventScript.new(EffectType.Type.NONE, {"Observer": self, "Outer": false}, source_card_data)]
+	func create_events(_parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
+		return [context.event(EffectType.Type.NONE, {"Observer": self, "Outer": false})]
 
 class _NestedTestRule extends "res://Shared/scripts/Abilities/Events/EventRule.gd":
 	func apply(game_context: MatchRuntime) -> Array[CardData]:
@@ -13442,13 +16449,11 @@ class _TestSpellRule extends "res://Shared/scripts/Abilities/Events/EventRule.gd
 		return [event.source]
 
 class _EventThenLeaveEffect extends Effect:
-	func create_events(_parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
-		var move_script = load("res://Shared/scripts/Abilities/Events/GameEvent.gd")
-		var origin: GameZone.e = game_context.game_data.get_card_zone(source_card_data)
-		game_context.event_resolver.register_rule(EffectType.Type.NONE, _TestSpellRule)
+	func create_events(_parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
+		var origin: GameZone.e = context.source_view().zone
 		return [
-			GameEventScript.new(EffectType.Type.NONE, {}, source_card_data),
-			move_script.new(EffectType.Type.MOVE_CARD, {"Targets": [source_card_data], "OriginZone": origin, "DestinationZone": GameZone.e.GRAVEYARD_PLAYER}, source_card_data)
+			context.event(EffectType.Type.NONE, {}),
+			context.source_event(EffectType.Type.MOVE_CARD, {"OriginZone": origin, "DestinationZone": GameZone.e.GRAVEYARD_PLAYER})
 		]
 
 class _RestDeathReplacementEffect extends ReplacementEffect:
@@ -13483,7 +16488,7 @@ func test_rest_damage_before_combat_resolution() -> bool:
 	var lethal_after_start: CardData = _rest_scenario_creature("Killed After Start", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 3)
 	survivor.receiveDamage(2)
 	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [killed], "NumDamage": 3}, survivor, game)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	after_start.receiveDamage(2)
 	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {"Targets": [lethal_after_start], "NumDamage": 3}, survivor, game)
 	if not assert_test_equal(game.game_data.get_card_zone(killed), GameZone.e.GRAVEYARD_PLAYER, "Lethal damage before combat should remove the creature"):
@@ -13915,9 +16920,10 @@ func test_in_place_replacement_changes_token_event_owner() -> bool:
 			provider, {"EventType": EffectType.Type.CREATE_TOKEN}, {})
 		game.runtime.replacements.register_replacement_effect(replacement)
 		var effect: CreateTokenEffect = CreateTokenEffect.new()
-		var params: Dictionary = {"TokenScript": "Upper half"}
+		var params: Dictionary = {"TokenScript": "Upper half",
+			CardAbility.SOURCE_ZONES: [GameZone.camp_zone_for(1, player_side)]}
 		effect._parse_parameters(params, source, game.runtime)
-		var events: Array = effect.create_events(params, source, game.runtime)
+		var events: Array = effect.create_events(params, EffectExecutionContext.new(params, source, game.runtime))
 		var cards: Array[CardData] = await game.event_resolver.resolve(events[0], game)
 		game.runtime.replacements.unregister_replacement_effect(replacement)
 		if not assert_test_equal(cards.size(), 1, "The token event should complete"):
@@ -14060,9 +17066,10 @@ func test_owner_change_preserves_explicit_card_destination_redirect() -> bool:
 		{"DestinationZone": GameZone.e.GRAVEYARD_PLAYER})
 	game.runtime.replacements.register_replacement_effect(takeover)
 	var effect: CreateCardEffect = CreateCardEffect.new()
-	var params: Dictionary = {"Pool": "Archetype.Punglynd"}
+	var params: Dictionary = {"Pool": "Archetype.Punglynd",
+		CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP]}
 	effect._parse_parameters(params, source, game.runtime)
-	var events: Array = effect.create_events(params, source, game.runtime)
+	var events: Array = effect.create_events(params, EffectExecutionContext.new(params, source, game.runtime))
 	var cards: Array[CardData] = await game.event_resolver.resolve(events[0], game)
 	game.runtime.replacements.unregister_replacement_effect(takeover)
 	if not assert_test_equal(cards.size(), 1, "The card creation event should complete"):
@@ -15002,10 +18009,11 @@ func test_unblocked_combat_location_damage_is_replaceable() -> bool:
 func test_effect_creation_only_builds_events() -> bool:
 	var source: CardData = _rest_scenario_creature("Event Builder", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var effect: AddGoldEffect = AddGoldEffect.new()
-	var parameters: Dictionary = {"Amount": 3}
+	var parameters: Dictionary = {"Amount": 3,
+		CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP]}
 	setPlayerGold(0)
 	effect._parse_parameters(parameters, source, game.runtime)
-	var events: Array = await effect.create_events(parameters, source, game.runtime)
+	var events: Array = await effect.create_events(parameters, EffectExecutionContext.new(parameters, source, game.runtime))
 	if not assert_test_equal(events.size(), 1, "The effect should build a gold event"):
 		return false
 	if not assert_test_equal(game.game_data.player_gold.getValue(), 0, "Creating the event should not change game state"):
@@ -15087,7 +18095,7 @@ func test_base_effect_can_build_a_typed_event() -> bool:
 	var effect: Effect = Effect.new(EffectType.Type.ADD_GOLD)
 	var source: CardData = _rest_scenario_creature("Generic Effect Source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	setPlayerGold(0)
-	var events: Array = await effect.create_events({"Amount": 3}, source, game.runtime)
+	var events: Array = await effect.create_events({"Amount": 3}, EffectExecutionContext.new({"Amount": 3}, source, game.runtime))
 	if not assert_test_equal(events.size(), 1, "Simple effects should not require an event-builder subclass"):
 		return false
 	if not assert_test_equal(events[0].event_type, EffectType.Type.ADD_GOLD, "The effect must carry its operation type"):
@@ -15246,6 +18254,156 @@ func test_replacement_fallback_uses_shared_sequence_and_lineage() -> bool:
 		return false
 	return assert_test_equal(event.result.events.size(), 1, "Queued fallback work must stay outside the original completed result")
 
+func test_lki_replacement_keeps_zone_policy_and_pinned_location() -> bool:
+	for zone: GameZone.e in [GameZone.e.HAND_PLAYER, GameZone.e.GRAVEYARD_PLAYER]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var source: CardData = _runtime_creature(runtime, "Scoped replacement source", zone, true, 3)
+		var target: CardData = _runtime_creature(runtime, "Original heal target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		target.damage = 2
+		var replacement := _SubstituteEventReplacement.new(source, {"EventType": EffectType.Type.HEAL},
+			{"svar_data": {"effect_type": "CreateToken", "parameters": {
+				"TokenScript": "Goblin", "NumCard": "Card.Source.Power",
+				"subAbility_effect_type": "AddGold", "subAbility_parameters": {"Amount": 2}
+			}}})
+		runtime.replacements.register_replacement_effect(replacement)
+		var gold: int = runtime.data.player_gold.value
+		var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.HEAL, {
+			"Targets": [target], "Amount": 1, CardAbility.SOURCE_ZONES: [zone],
+			"SourceLocationIndex": 1
+		}, source, runtime)
+		runtime.replacements.unregister_replacement_effect(replacement)
+		var tokens: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.LOCATION_2_PLAYER_CAMP)
+		var actual: Array = [result.success, replacement.count, tokens.size(), target.damage,
+			runtime.data.player_gold.value - gold]
+		var passed: bool = assert_test_equal(actual, [true, 1, 3, 2, 2],
+			"Replacement must read the permitted source and create tokens at the pinned location: zone=%s actual=%s" % [zone, actual])
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_lki_death_replacement_uses_fresh_token_payload() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var dying: CardData = _runtime_creature(runtime, "Replaced death", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var replacement := _SubstituteEventReplacement.new(dying, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "CreateToken", "parameters": {
+			"TokenScript": "Upper half", "subAbility_effect_type": "AddGold",
+			"subAbility_parameters": {"Amount": 2}
+		}}})
+	var observer := _ObserveEventPayload.new(dying, {"EventType": EffectType.Type.CREATE_TOKEN}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	runtime.replacements.register_replacement_effect(observer)
+	var gold: int = runtime.data.player_gold.value
+	var event = GameEventScript.new(EffectType.Type.MOVE_CARD, {
+		"Targets": [dying], "dying_card": dying, "OriginZone": GameZone.e.LOCATION_2_PLAYER_CAMP,
+		"DestinationZone": GameZone.e.GRAVEYARD_PLAYER, "Cause": "Death", "Amount": 17,
+		"subAbility_effect_type": "AddGold", "subAbility_parameters": {"Amount": 99}
+	}, dying)
+	await runtime.event_resolver.resolve(event, runtime)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	runtime.replacements.unregister_replacement_effect(observer)
+	var tokens: Array[CardData] = event.result.affected_cards.filter(
+		func(card: CardData) -> bool: return card != dying)
+	var token_zone: GameZone.e = tokens[0].current_zone if tokens.size() == 1 else GameZone.e.UNKNOWN
+	var actual: Array = [event.event_type, event.parameters.get("DestinationZone"),
+		event.parameters.get("Targets"), dying.current_zone, tokens.size(), token_zone,
+		runtime.data.player_gold.value - gold, event.result.status]
+	var expected: Array = [EffectType.Type.MOVE_CARD, GameZone.e.GRAVEYARD_PLAYER,
+		[dying], GameZone.e.LOCATION_2_PLAYER_CAMP, 1, GameZone.e.LOCATION_2_PLAYER_CAMP,
+		2, OperationResult.Status.REPLACED]
+	var passed: bool = assert_test_equal(actual, expected,
+		"A death substitution must retain the original event but not reuse its move payload or continuation: %s" % [actual])
+	passed = assert_test_false(observer.observed.has("Targets") or observer.observed.has("dying_card") \
+			or observer.observed.has("Amount"),
+		"The token operation must not receive the old move's targets or numeric payload") and passed
+	runtime.shutdown()
+	return passed
+
+func test_lki_alternate_damage_actor_keeps_bound_replacement_source() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var spell_template := CardData.new()
+	spell_template.cardName = "Bound spell"
+	spell_template.addType(CardData.CardType.SPELL)
+	spell_template._power = 3
+	var spell: CardData = runtime.createCardData(spell_template, GameZone.e.HAND_PLAYER, true)
+	var actor: CardData = _runtime_creature(runtime, "Damage actor", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 7)
+	var victim: CardData = _runtime_creature(runtime, "Damage victim", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var replacement := _ObservedSubstitution.new(actor, {"EventType": EffectType.Type.DEAL_DAMAGE},
+		{"svar_data": {"effect_type": "AddGold", "parameters": {"Amount": "Card.Source.Power"}}})
+	runtime.replacements.register_replacement_effect(replacement)
+	var gold: int = runtime.data.player_gold.value
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {
+		"Targets": [victim], "NumDamage": 1, "PowerSourceTarget": actor,
+		CardAbility.SOURCE_ZONES: [GameZone.e.HAND_PLAYER]
+	}, spell, runtime)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	var record_source: CardData = result.events[0].get("source") if not result.events.is_empty() else null
+	var actual: Array = [result.success, replacement.count, replacement.observed_source, victim.damage,
+		runtime.data.player_gold.value - gold, record_source]
+	var passed: bool = assert_test_equal(actual, [true, 1, actor, 0, 3, spell],
+		"Substitution must bind the spell, not the alternate damage actor: %s" % [actual])
+	# A same-event numeric patch still attributes the actual damage to the actor.
+	var patch := _DamageAmountReplacementEffect.new(actor, {"EventType": EffectType.Type.DEAL_DAMAGE}, {})
+	runtime.replacements.register_replacement_effect(patch)
+	var patched: OperationResult = await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {
+		"Targets": [victim], "NumDamage": 4, "PowerSourceTarget": actor,
+		CardAbility.SOURCE_ZONES: [GameZone.e.HAND_PLAYER]
+	}, spell, runtime)
+	runtime.replacements.unregister_replacement_effect(patch)
+	var damage_source: CardData = patched.events[0].get("source") if not patched.events.is_empty() else null
+	passed = assert_test_equal([patched.success, victim.damage, damage_source], [true, 1, actor],
+		"An in-place numeric patch must preserve target and damage attribution") and passed
+	runtime.shutdown()
+	return passed
+
+func test_lki_detached_child_isolates_bindings_and_shares_cancellation() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var role: String = runtime.data.lieutenant_datas[1].role
+	var scope := InteractionCoordinator.CancellationScope.new()
+	var context := ResolutionContext.new()
+	context.cancellation = scope
+	var provider: CardData = _runtime_creature(runtime, "Lineage provider", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var replacement := _SubstituteEventReplacement.new(provider, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	context.lineage.append(replacement)
+	runtime.replacements.register_replacement_effect(replacement)
+	var metadata: Dictionary = {"nested": {"value": 4}}
+	metadata["self"] = metadata
+	var event = GameEventScript.new(EffectType.Type.DRAW, {
+		"eventOwner": GameEventScript.Owner.OPPONENT, "eventOwnerRole": role,
+		"_EffectRecipient": "Controller", "EventContext": metadata, "ResolutionContext": context
+	}, null)
+	var child_arguments: Dictionary = {"Amount": 3}
+	child_arguments["self"] = child_arguments
+	var child = event.child_event(EffectType.Type.ADD_GOLD, child_arguments)
+	var cancelled_child = event.child_event(EffectType.Type.ADD_GOLD, {"Amount": 5})
+	metadata["nested"]["value"] = 9
+	context.lineage.clear()
+	var child_metadata: Dictionary = child.parameters["EventContext"]
+	var before: int = runtime.data.lieutenant_datas[1].gold.value
+	var other_before: int = runtime.data.lieutenant_datas[0].gold.value
+	var player_before: int = runtime.data.player_gold.value
+	var result: OperationResult = await child.resolve_instruction(runtime)
+	var recipient_parent = GameEventScript.new(EffectType.Type.DRAW, {
+		"eventOwner": GameEventScript.Owner.PLAYER, "_EffectRecipient": "OpponentAtLocation",
+		"_RecipientLocationIndex": 0, "ResolutionContext": context
+	}, null)
+	# Restore the applied replacement in the parent lineage before detaching.
+	context.lineage.append(replacement)
+	var recipient_child = recipient_parent.child_event(EffectType.Type.ADD_GOLD, {"Amount": 2})
+	var recipient_result: OperationResult = await recipient_child.resolve_instruction(runtime)
+	scope.cancelled = true
+	var cancelled: OperationResult = await cancelled_child.resolve_instruction(runtime)
+	runtime.replacements.unregister_replacement_effect(replacement)
+	var actual: Array = [child_metadata["nested"]["value"], is_same(child_metadata, child_metadata["self"]),
+		is_same(child.parameters, child.parameters["self"]),
+		result.success, recipient_result.success, replacement.count, runtime.data.lieutenant_datas[1].gold.value - before,
+		runtime.data.lieutenant_datas[0].gold.value - other_before,
+		runtime.data.player_gold.value - player_before, cancelled.status]
+	var passed: bool = assert_test_equal(actual, [4, true, true, true, true, 0, 3, 2, 0, OperationResult.Status.CANCELLED],
+		"Detached children isolate cyclic metadata and lineage while sharing cancellation and source-free ownership: %s" % [actual])
+	runtime.shutdown()
+	return passed
+
 func test_fallback_runs_after_prevented_event() -> bool:
 	var source: CardData = _rest_scenario_creature("Prevented Fallback", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	source.damage = 2
@@ -15321,7 +18479,8 @@ func test_cast_outcome_and_conditionals_follow_actual_card_play() -> bool:
 	game.runtime.replacements.register_replacement_effect(cancellation)
 	setPlayerGold(0)
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {
-		"Target": "Self", "subAbility_mode": "if_failure", "subAbility_effect_type": "AddGold",
+		"Target": "Self", CardAbility.SOURCE_ZONES: [GameZone.e.DECK_PLAYER],
+		"subAbility_mode": "if_failure", "subAbility_effect_type": "AddGold",
 		"subAbility_parameters": {"Amount": 3}
 	}, card, game)
 	game.runtime.replacements.unregister_replacement_effect(cancellation)
@@ -15546,6 +18705,7 @@ func test_preselected_targets_do_not_bypass_instruction_conditions() -> bool:
 	setPlayerGold(0)
 	var parameters: Dictionary = {
 		"Targets": [target], "Amount": 1, "Condition": "IfAlive",
+		"eventOwner": GameEventScript.Owner.PLAYER,
 		"subAbility_mode": "if_failure", "subAbility_effect_type": "AddGold",
 		"subAbility_parameters": {"Amount": 2}
 	}
@@ -15761,6 +18921,7 @@ func test_nested_cast_damage_records_reach_enclosing_continuation() -> bool:
 	setPlayerGold(0)
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {
 		"Target": "Self", "SpellTargets": [target, target],
+		CardAbility.SOURCE_ZONES: [GameZone.e.DECK_PLAYER],
 		"subAbility_effect_type": "AddGold", "subAbility_mode": "if_success",
 		"subAbility_parameters": {"Amount": "PreviousResult.Damage"}
 	}, spell, game)
@@ -15782,6 +18943,7 @@ func test_cast_success_is_independent_of_spell_instruction_failure() -> bool:
 	setPlayerGold(0)
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.CAST, {
 		"Target": "Self", "SpellTargets": [target],
+		CardAbility.SOURCE_ZONES: [GameZone.e.DECK_PLAYER],
 		"subAbility_mode": "if_success", "subAbility_effect_type": "AddGold",
 		"subAbility_parameters": {"Amount": 1}
 	}, spell, game)
@@ -15834,7 +18996,8 @@ func test_queued_cast_snapshots_target_slots_and_excludes_deferred_records() -> 
 	var slots: Array[CardData] = [null, target]
 	game.effect_resolution_depth += 1
 	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.ADD_GOLD, {
-		"Amount": 1, "subAbility_mode": "when_success", "subAbility_effect_type": "Cast",
+		"Amount": 1, CardAbility.SOURCE_ZONES: [GameZone.e.DECK_PLAYER],
+		"subAbility_mode": "when_success", "subAbility_effect_type": "Cast",
 		"subAbility_parameters": {"Target": "Self", "SpellTargets": slots}
 	}, spell, game)
 	slots[1] = other
@@ -16026,6 +19189,7 @@ func test_nested_effects_detect_events_before_resolving_triggers() -> bool:
 	ability.register_to_game(game)
 	setPlayerGold(0)
 	var effect: _NestedEventEffect = _NestedEventEffect.new()
+	game.event_resolver.register_rule(EffectType.Type.NONE, _NestedTestRule)
 	await effect.resolve({}, creature, game)
 	if not assert_test_equal(effect.queued_counts, [2, 2], "Events from nested effects should be detected and queued immediately"):
 		return false
@@ -16060,6 +19224,7 @@ func test_effect_events_detect_triggers_before_source_leaves_play() -> bool:
 	ability.register_to_game(game)
 	setPlayerGold(0)
 	var effect: _EventThenLeaveEffect = _EventThenLeaveEffect.new()
+	game.event_resolver.register_rule(EffectType.Type.NONE, _TestSpellRule)
 	await effect.resolve({}, creature, game)
 	if not assert_test_equal(game.game_data.get_card_zone(creature), GameZone.e.GRAVEYARD_PLAYER, "The creature should leave play during the effect"):
 		return false
@@ -17010,7 +20175,7 @@ func test_player_abilities_share_fifo_and_revalidate_exact_ability() -> bool:
 func test_player_ui_entry_points_use_command_gateway() -> bool:
 	var source: String = FileAccess.get_file_as_string("res://Game/scripts/game.gd")
 	var bypass := RegEx.new()
-	bypass.compile("\\b(start_combat_for_zone|resolve_combat_for_zone|resolveCombatInZone|onTurnStart|activateAbility|execute_move_card|tryPlayCard|channel_card)\\s*\\(")
+	bypass.compile("\\b(declare_attackers_for_zone|resolve_combat_for_zone|resolveCombatInZone|onTurnStart|activateAbility|execute_move_card|tryPlayCard|channel_card)\\s*\\(")
 	for method: String in ["_on_left_click", "_on_main_action_button_pressed", "tryMoveCard", "tryActivateAbility"]:
 		var body: String = source.get_slice("func " + method + "(", 1).get_slice("\nfunc ", 0)
 		if not assert_test_false(body.is_empty(), "Expected UI action entry point must exist"):
@@ -17018,6 +20183,154 @@ func test_player_ui_entry_points_use_command_gateway() -> bool:
 		if not assert_test_null(bypass.search(body), "UI entry point " + method + " must not bypass the command executor"):
 			return false
 	return assert_test_true("player_control.tryMoveCard.connect(submit_player_drop)" in source, "Drop signal must route to the command gateway")
+
+func _effect_boundary_violations(script_text: String) -> Array[String]:
+	var violations: Array[String] = []
+	var code_lines: PackedStringArray = []
+	for line: String in script_text.split("\n"):
+		if not line.strip_edges().begins_with("#"):
+			code_lines.append(line)
+	var code: String = "\n".join(code_lines)
+	for pattern: String in [
+			"\\b(MatchRuntime|MatchContext|BoundSourceCardData|source_card_data|game_context)\\b",
+			"\\bSourceCardView\\s*\\.\\s*(resolve|resolve_in_data|resolve_zone_context|from_snapshot)\\s*\\(",
+			"\\b(GameEventScript|GameEvent)\\s*\\.\\s*new\\s*\\(",
+			"\\.\\s*source\\b",
+			"\\bcontext\\s*\\.\\s*_\\w+",
+			"\\bcontext\\s*\\.\\s*(get|set|call|callv|get_script|get_property_list)\\s*\\("]:
+		var forbidden := RegEx.new()
+		forbidden.compile(pattern)
+		if forbidden.search(code) != null:
+			violations.append(pattern)
+	var extension := RegEx.new()
+	extension.compile("func\\s+(create_events|declare_selections)\\s*\\(([^)]*)\\)")
+	for method: RegExMatch in extension.search_all(code):
+		if not "EffectExecutionContext" in method.get_string(2) or method.get_string(2).count(",") != 1:
+			violations.append("Effect extension requires parameters and EffectExecutionContext: " + method.get_string(1))
+	return violations
+
+func test_lki_effect_implementations_require_execution_context() -> bool:
+	for bypass: String in [
+			"func create_events(p: Dictionary, source_card_data: CardData, game_context: MatchRuntime):\n\treturn []",
+			"func create_events(p: Dictionary, context: EffectExecutionContext):\treturn context._game",
+			"func create_events(p: Dictionary, context: EffectExecutionContext):\treturn p[\"BoundSourceCardData\"]",
+			"func create_events(p: Dictionary, context: EffectExecutionContext):\treturn GameEventScript.new()",
+			"func create_events(p: Dictionary, context: EffectExecutionContext):\treturn context.event(0, p).source",
+			"func create_events(p: Dictionary, context: EffectExecutionContext):\treturn context.get(\"_source\")"]:
+		if not assert_test_false(_effect_boundary_violations(bypass).is_empty(),
+				"The architecture guard must reject a raw-source/runtime bypass"):
+			return false
+	var root: String = "res://Shared/scripts/Abilities/Effects/"
+	var checked: int = 0
+	for file: String in DirAccess.get_files_at(root):
+		if not file.ends_with(".gd") or file in ["Effect.gd", "InstructionSequence.gd",
+				"EffectExecutionContext.gd", "SelectionRequest.gd"]:
+			continue
+		var source: String = FileAccess.get_file_as_string(root + file)
+		if not source.begins_with("extends Effect\n"):
+			continue
+		checked += 1
+		var violations: Array[String] = _effect_boundary_violations(source)
+		if not assert_test_true(violations.is_empty(),
+				"%s must use the typed effect boundary; forbidden access: %s" % [file, violations]):
+			return false
+	if not assert_test_true(checked > 0, "The architecture guard must inspect concrete effect implementations"):
+		return false
+	var view_code: String = FileAccess.get_file_as_string("res://Shared/scripts/SourceCardView.gd")
+	var raw_identity := RegEx.new()
+	raw_identity.compile("(?m)^var\\s+[^_\\s]\\w*\\s*:\\s*CardData\\b")
+	return assert_test_null(raw_identity.search(view_code), "SourceCardView must not expose raw source identity")
+
+func test_lki_destroy_uses_snapshot_location_after_source_moves() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Destroy source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var ally: CardData = _runtime_creature(runtime, "Local ally", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var enemy: CardData = _runtime_creature(runtime, "Local enemy", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var neighbor: CardData = _runtime_creature(runtime, "Neighbor", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.DESTROY, {
+		"Affected": "Card.AllCreaturesAtSourceLocation",
+		CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_1_PLAYER_CAMP],
+	}, source, runtime)
+	var passed: bool = assert_test_equal([result.success, ally.current_zone, enemy.current_zone, neighbor.current_zone],
+		[true, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.LOCATION_2_OPPONENT_CAMP],
+		"Location-bound destruction must use the source's permitted exit snapshot, not its current graveyard zone")
+	runtime.shutdown()
+	return passed
+
+func test_lki_delayed_spell_keeps_explicit_cast_location() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template := CardData.new()
+	template.cardName = "Delayed location destruction"
+	template.addType(CardData.CardType.SPELL)
+	template.spell_effects.append({
+		"effect_type": EffectType.Type.CREATE_DELAYED_EFFECT,
+		"effect_parameters": {
+			"TriggerEvent": TriggeredAbility.GameEventType.END_OF_TURN, "TriggerEventName": "EndOfTurn",
+			"NestedEffectType": EffectType.Type.DESTROY,
+			"NestedParameters": {"Affected": "Card.AllCreaturesAtSourceLocation"}, "Lifetime": "Once",
+		},
+	})
+	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var ally: CardData = _runtime_creature(runtime, "Cast-location ally", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	var enemy: CardData = _runtime_creature(runtime, "Cast-location enemy", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var neighbor: CardData = _runtime_creature(runtime, "Outside cast location", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var cast: bool = await runtime.tryPlayCard(spell, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var registered: int = runtime.lingering_controller.effects.size()
+	spell.casting_location = 2
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
+	var passed: bool = assert_test_equal([cast, registered, spell.current_zone,
+			ally.current_zone, enemy.current_zone, neighbor.current_zone, runtime.data.scheduled_effects.size()],
+		[true, 1, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER,
+			GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.LOCATION_1_OPPONENT_CAMP, 0],
+		"A hand-cast delayed spell must retain its chosen location after the source leaves and its cast metadata changes")
+	runtime.shutdown()
+	return passed
+
+func test_lki_chained_effect_refreshes_source_information() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Chained power source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var victim: CardData = _runtime_creature(runtime, "Chained damage victim", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 20)
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+		"subAbility_effect_type": "DealDamage",
+		"subAbility_parameters": {"Targets": [victim], "NumDamage": "Card.Source.Power"},
+	}, source, runtime)
+	var passed: bool = assert_test_equal([result.success, source.power, victim.damage],
+		[true, 5, 5], "Each chained instruction must read current permitted source stats, not an earlier cached view")
+	runtime.shutdown()
+	return passed
+
+class _ExecutionContextProbe extends Effect:
+	var received_raw_source: bool = false
+	var source_values: Array = []
+
+	func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
+		received_raw_source = parameters.has("BoundSourceCardData")
+		var view: SourceCardView = context.source_view()
+		source_values = [view.power, view.location_index]
+		return [context.event(EffectType.Type.ADD_GOLD, {"Amount": view.power})]
+
+func test_lki_execution_context_hides_identity_but_preserves_event_source() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Opaque source", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 2)
+	var lookalike: CardData = _runtime_creature(runtime, "Opaque source", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 9)
+	await EffectFactory.execute_effect(EffectType.Type.PUMP, {
+		"Targets": [source], "PowerBonus": 3, "Duration": "EndOfTurn",
+	}, source, runtime)
+	await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
+	var gold: int = runtime.data.player_gold.value
+	var probe := _ExecutionContextProbe.new()
+	var result: OperationResult = await probe.resolve({
+		"BoundSourceCardData": source, CardAbility.SOURCE_ZONES: [GameZone.e.LOCATION_2_PLAYER_CAMP],
+	}, source, runtime)
+	var event_source: CardData = result.events[0].get("source") if not result.events.is_empty() else null
+	var passed: bool = assert_test_equal([result.success, probe.received_raw_source, probe.source_values,
+			event_source, runtime.data.player_gold.value, lookalike.power],
+		[true, false, [5, 1], source, gold + 5, 9],
+		"Concrete effects read only the original source's permitted view; events retain identity internally")
+	runtime.shutdown()
+	return passed
 
 func test_turn_coordinator_preserves_phase_order_and_lock_scope() -> bool:
 	var phases: Array[String] = []
@@ -17106,7 +20419,7 @@ func test_combat_flow_resolution_is_idempotent_for_both_sides() -> bool:
 	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var completed: Array[GameZone.e] = []
 	game.end_of_combat.connect(func(_card: CardData, zone: GameZone.e) -> void: completed.append(zone))
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	var location: CombatLocationData = game.game_data.combatLocationDatas[1]
 	if not assert_test_true(location.isCombatStarted, "Combat flow must start the requested location"):
 		return false
@@ -17224,15 +20537,15 @@ func test_player_commands_queue_advance_retreat_and_channel() -> bool:
 class _SuspendedCancellationEffect extends Effect:
 	signal resume_creation
 
-	func create_events(parameters: Dictionary, source: CardData, _game: MatchRuntime) -> Array[GameEventScript]:
+	func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 		await resume_creation
-		return [GameEventScript.new(EffectType.Type.ADD_GOLD, parameters, source)]
+		return [context.event(EffectType.Type.ADD_GOLD, parameters)]
 
 class _CancellationEventPair extends Effect:
-	func create_events(parameters: Dictionary, source: CardData, _game: MatchRuntime) -> Array[GameEventScript]:
+	func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 		return [
-			GameEventScript.new(EffectType.Type.ADD_GOLD, parameters, source),
-			GameEventScript.new(EffectType.Type.ADD_GOLD, parameters, source)
+			context.event(EffectType.Type.ADD_GOLD, parameters),
+			context.event(EffectType.Type.ADD_GOLD, parameters)
 		]
 
 func _run_cancellation_effect(effect: Effect, parameters: Dictionary, results: Array[OperationResult]) -> void:
@@ -17918,3 +21231,299 @@ func test_normal_and_admin_spell_cast_emit_once_and_resolve_registered_trigger()
 		return false
 	runtime.shutdown()
 	return true
+
+func test_lki_death_valid_card_filter_uses_exit_power() -> bool:
+	for self_trigger: bool in [false, true]:
+		for boosted: bool in [true, false]:
+			var runtime := MatchRuntime.new(_RuntimePresentation.new())
+			var passed: bool = await _check_death_valid_card_exit_power(
+				runtime, boosted, self_trigger)
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func _check_death_valid_card_exit_power(runtime: MatchRuntime, boosted: bool,
+		self_trigger: bool) -> bool:
+	var ability_definition: String = (
+		"T:Mode$ CardDies | ValidCard$ Creature+Power>3 | ExhaustsOnUse$ False | Execute$ Reward\n" +
+		"SVar:Reward$ AddGold | Amount$ 1")
+	var watcher_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Exit power trigger watcher\nTypes:Creature Witness\nPower:1\nToughness:10\n" +
+		ability_definition)
+	var victim_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Death power candidate\nTypes:Creature\nPower:2\nToughness:5\n" +
+		(ability_definition if self_trigger else ""))
+	if not assert_test_true(watcher_template != null and victim_template != null
+			and watcher_template.triggered_abilities.size() == 1
+			and victim_template.triggered_abilities.size() == (1 if self_trigger else 0),
+			"Death ValidCard observer/self-trigger fixtures must parse"):
+		return false
+	var trigger_source: CardData = runtime.createCardData(
+		victim_template if self_trigger else watcher_template,
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var victim: CardData = runtime.createCardData(
+		victim_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true) if not self_trigger else trigger_source
+	if boosted:
+		victim.add_temporary_effect(TemporaryEffect.create_power_boost_effect(
+			4, TemporaryEffect.Duration.END_OF_TURN, victim))
+	var exit_power: int = victim.power
+	var gold: int = runtime.data.player_gold.value
+	runtime.event_batch_depth += 1
+	if not assert_test_true(await _kill_for_those_who_come_after(runtime, victim),
+			"Power-filter candidate must die through real battlefield movement"):
+		return false
+	if not assert_test_not_null(victim.last_known_battlefield_information,
+			"Death filter evaluation must have the candidate's battlefield exit snapshot"):
+		return false
+	if not assert_test_equal(victim.last_known_battlefield_information.power, exit_power,
+			"Exit snapshot must preserve the candidate's effective power"):
+		return false
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	var should_trigger: bool = exit_power > 3
+	if not assert_test_equal(queued.size(), 1 if should_trigger else 0,
+			"Death ValidCard Power filter must use effective exit power (self=%s, boosted=%s)" % [
+				self_trigger, boosted]):
+		return false
+	if should_trigger:
+		var event_context: Dictionary = queued[0].event_context.get("EventContext", {})
+		if not assert_test_true(queued[0].source_card_data == trigger_source
+				and queued[0].event_context.get("TriggeredCardData") == victim
+				and event_context.get("affected_card") == victim
+				and event_context.get("event_type") == TriggeredAbility.GameEventType.CARD_DIED,
+				"Queued death trigger must retain the actual dying-card identity and true ability source"):
+			return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	return assert_test_equal([runtime.data.player_gold.value - gold, runtime.trigger_queue.size()],
+		[1 if should_trigger else 0, 0],
+		"Boosted death triggers once; unboosted death is the negative control")
+
+class _AnyTriggerTargetPresentation extends _TargetRangePresentation:
+	var runtime_to_mutate: MatchRuntime
+	var remove_after_selection: CardData
+
+	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+		var answer: Variant = await super.select_cards(session, request)
+		if runtime_to_mutate and remove_after_selection and answer is Array \
+				and remove_after_selection in answer:
+			await runtime_to_mutate.execute_move_card(
+				remove_after_selection, GameZone.e.GRAVEYARD_PLAYER)
+		return answer
+
+func test_lki_triggered_any_targets_battlefield_and_revalidate() -> bool:
+	for scenario: String in ["any", "removed", "empty", "filtered"]:
+		var port := _AnyTriggerTargetPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		port.runtime_to_mutate = runtime
+		var passed: bool = await _check_triggered_any_target_case(runtime, port, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_triggered_any_target_case(runtime: MatchRuntime,
+		port: _AnyTriggerTargetPresentation, scenario: String) -> bool:
+	var filter: String = "Creature+RangeSpecific" if scenario == "filtered" else "Any"
+	var trigger_definition: String = (
+		"T:Mode$ CardDies | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ PumpTarget\n"
+		if scenario == "empty" else
+		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ PumpTarget\n"
+	)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Any target trigger source\nTypes:Creature Witness\nPower:1\nToughness:10\n" +
+		trigger_definition +
+		"SVar:PumpTarget$ Pump | ValidTgts$ " + filter +
+		" | NumCard$ 1 | PowerBonus$ 2 | Duration$ Permanent")
+	if not assert_test_true(template != null and template.triggered_abilities.size() == 1,
+			"Triggered target fixture must parse: " + scenario):
+		return false
+	var source: CardData = runtime.createCardData(
+		template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var matching: CardData
+	var other_creature: CardData
+	var relic: CardData
+	var hand_card: CardData
+	if scenario != "empty":
+		matching = _runtime_creature(runtime, "Any target matching creature",
+			GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		matching.addSubtype("RangeSpecific")
+		other_creature = _runtime_creature(runtime, "Any target other creature",
+			GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		var relic_template := CardData.new()
+		relic_template.cardName = "Any target battlefield relic"
+		relic_template.addType(CardData.CardType.RELIC)
+		relic = runtime.createCardData(
+			relic_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		hand_card = _runtime_creature(runtime, "Not a battlefield target",
+			GameZone.e.HAND_PLAYER, true)
+	var chosen: CardData = other_creature if scenario == "any" else matching
+	if scenario != "empty":
+		port.targets_to_choose = [chosen]
+	if scenario == "removed":
+		port.remove_after_selection = chosen
+	if scenario == "filtered" and not assert_test_equal(
+			CardFilter.select_battlefield(filter, runtime.data.get_cards_in_play(), source),
+			[matching], "A non-Any ValidTargets filter must only match its designated battlefield creature"):
+		return false
+	var queued_source: CardData = source
+	runtime.event_batch_depth += 1
+	if scenario == "empty":
+		if not assert_test_true(await _kill_for_those_who_come_after(runtime, source),
+				"The only battlefield card must die before its Any target pool is resolved"):
+			return false
+	else:
+		await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
+	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if scenario == "empty":
+		if not assert_test_equal(queued.size(), 0,
+				"An Any-target trigger with no battlefield candidates must not enqueue an invalid target"):
+			return false
+		runtime.event_batch_depth -= 1
+		await runtime.resolve_queue()
+		return assert_test_equal([source.current_zone, port.target_requests.size(),
+				runtime.trigger_queue.size()],
+			[GameZone.e.GRAVEYARD_PLAYER, 0, 0],
+			"An empty battlefield target pool must resolve without prompting or affecting a card")
+	if not assert_test_equal(queued.size(), 1,
+			"Attack must enqueue one target-selecting ability: " + scenario):
+		return false
+	if not assert_test_true(queued[0].source_card_data == queued_source
+			and queued[0].event_context.get("TriggeredCardData") == source,
+			"Queued target ability must remain bound to its true event source: " + scenario):
+		return false
+	runtime.event_batch_depth -= 1
+	await runtime.resolve_queue()
+	if scenario in ["any", "removed"]:
+		if not assert_test_equal(port.target_requests.size(), 1,
+				"Any must prompt once using the live battlefield pool: " + scenario):
+			return false
+		var pool: Array[CardData] = port.target_requests[0].pool
+		if not assert_test_true(pool.size() == 4 and source in pool and matching in pool
+				and other_creature in pool and relic in pool and hand_card not in pool,
+				"ValidTargets Any must offer every actual battlefield card, not hand/deck cards"):
+			return false
+	elif scenario == "filtered":
+		if not port.target_requests.is_empty() and not assert_test_equal(
+				port.target_requests[0].pool, [matching],
+				"Non-Any ValidTargets must only offer matching battlefield cards"):
+			return false
+	elif not assert_test_true(port.target_requests.is_empty()
+			or port.target_requests[0].pool.is_empty(),
+			"An empty battlefield must not invent a target"):
+		return false
+	if not assert_test_equal(queued[0].event_context.get("Targets", []), [chosen],
+			"Queued explicit target must be the actual selected battlefield card: " + scenario):
+		return false
+	var expected_matching_power: int = 7 if scenario == "filtered" else 5
+	var expected_other_power: int = 7 if scenario == "any" else 5
+	var expected_removed_zone: GameZone.e = GameZone.e.GRAVEYARD_PLAYER \
+		if scenario == "removed" else GameZone.e.LOCATION_1_PLAYER_CAMP
+	return assert_test_equal([matching.power if matching else -1,
+			other_creature.power if other_creature else -1,
+			relic.current_zone if relic else GameZone.e.UNKNOWN,
+			chosen.current_zone if chosen else GameZone.e.UNKNOWN, source.current_zone,
+			runtime.trigger_queue.size()],
+		[expected_matching_power if matching else -1,
+			expected_other_power if other_creature else -1,
+			GameZone.e.LOCATION_1_PLAYER_CAMP if relic else GameZone.e.UNKNOWN,
+			expected_removed_zone if chosen else GameZone.e.UNKNOWN,
+			GameZone.e.GRAVEYARD_PLAYER \
+				if scenario == "empty" else GameZone.e.LOCATION_1_PLAYER_CAMP, 0],
+		"Only a still-valid selected target may resolve; scenario=" + scenario)
+
+func test_lki_graveyard_tracked_query_uses_permitted_source_snapshot() -> bool:
+	for scenario: String in ["live_local", "wrong_location", "wrong_controller",
+			"moved_snapshot", "moved_general_snapshot", "missing_snapshot"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_graveyard_source_snapshot_query(runtime, scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_graveyard_source_snapshot_query(runtime: MatchRuntime, scenario: String) -> bool:
+	var tracker: CardData = runtime.createCardData(_graveyard_template(),
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var tracked: CardData = await _create_graveyard_discard_card(runtime, tracker,
+		GameZone.e.GRAVEYARD_OPPONENT)
+	if not assert_test_not_null(tracked, "A test-owned Graveyard must queue its tracked exile"):
+		return false
+	await runtime.resolve_queue()
+	var source_zone: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var source_controlled: bool = false
+	match scenario:
+		"wrong_location":
+			source_zone = GameZone.e.LOCATION_2_OPPONENT_CAMP
+		"wrong_controller":
+			source_controlled = true
+			source_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
+		"missing_snapshot":
+			source_zone = GameZone.e.HAND_AGGRO
+	var source_template := CardData.new()
+	source_template.cardName = "Tracked query source " + scenario
+	source_template.addType(CardData.CardType.CREATURE)
+	var query_source: CardData
+	if scenario == "moved_general_snapshot":
+		query_source = runtime.createCardData(source_template, GameZone.e.HAND_COMMANDER, false)
+		if not assert_test_true(await runtime.casting.play_general(
+				query_source, GameZone.e.LOCATION_2_OPPONENT_CAMP),
+				"General query source must enter play through the actual General cast path"):
+			return false
+		if not assert_test_true(query_source.played_by_general,
+				"General casting must stamp the source provenance used by the query"):
+			return false
+	else:
+		query_source = runtime.createCardData(source_template, source_zone, source_controlled)
+	query_source.casting_location = 1
+	if scenario == "moved_snapshot":
+		if not assert_test_true(await runtime.execute_move_card(query_source, GameZone.e.HAND_AGGRO),
+				"Query source must leave its permitted battlefield zone"):
+			return false
+		query_source.playerControlled = true
+		if not assert_test_not_null(query_source.last_known_battlefield_information,
+				"Leaving the battlefield must preserve the permitted source snapshot"):
+			return false
+		if not assert_test_equal([query_source.last_known_battlefield_information.zone,
+				query_source.last_known_battlefield_information.location_index,
+				query_source.last_known_battlefield_information.player_controlled,
+				query_source.casting_location],
+				[GameZone.e.LOCATION_1_OPPONENT_CAMP, 0, false, 1],
+				"Source snapshot must retain its last battlefield location and controller, distinct from stale cast location"):
+			return false
+	elif scenario == "moved_general_snapshot":
+		if not assert_test_true(await runtime.execute_move_card(query_source, GameZone.e.HAND_AGGRO),
+				"General query source must leave its cast battlefield location"):
+			return false
+		query_source.played_by_general = false
+		if not assert_test_not_null(query_source.last_known_battlefield_information,
+				"General source exit must retain provenance in its permitted battlefield snapshot"):
+			return false
+		if not assert_test_equal([query_source.last_known_battlefield_information.location_index,
+				query_source.last_known_battlefield_information.player_controlled,
+				query_source.last_known_battlefield_information.played_by_general,
+				query_source.casting_location],
+				[1, false, true, 1],
+				"Exit snapshot must retain General provenance independently of mutable live provenance"):
+			return false
+	var parameters: Dictionary = {
+		"Num": 1,
+		"eventOwner": Effect.GameEventScript.Owner.OPPONENT,
+		"eventOwnerRole": tracker.lieutenant_role,
+	}
+	var battlefield_source_zones: Array[GameZone.e] = []
+	for zone: GameZone.e in GameZone.e.values():
+		if GameZone.is_in_play(zone):
+			battlefield_source_zones.append(zone)
+	parameters[CardAbility.SOURCE_ZONES] = battlefield_source_zones
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.RECYCLE, parameters, query_source, runtime)
+	var should_find_tracked: bool = scenario in [
+		"live_local", "moved_snapshot", "moved_general_snapshot"]
+	var expected_zone: GameZone.e = GameZone.e.EXILE_OPPONENT
+	var expected_count: int = 1 if not should_find_tracked else 0
+	return assert_test_equal([result.success, result.affected_cards, tracked.current_zone,
+			_tracked_exile_count(runtime, tracker)],
+		[should_find_tracked, [tracked] if should_find_tracked else [],
+			expected_zone, expected_count],
+		"Tracked-graveyard query must use only a matching live or permitted source snapshot; scenario=%s" % scenario)
