@@ -5,7 +5,13 @@ var _game_ref: WeakRef
 signal combat_placement_settled
 signal x_choice_settled(value: int)
 var combat_slot_indicators: Array[CombatSlotIndicator] = []
-var _trigger_cards: Dictionary[CardData, Card] = {}
+## Manual presentations retain their source key; queued presentations use a
+## distinct ticket/occurrence key and never replace another source occurrence.
+var _trigger_cards: Dictionary = {}
+var _pending_trigger_order: Array[RefCounted] = []
+var _pending_trigger_animations: Dictionary = {}
+var _fading_trigger_cards: Array[Card] = []
+var _queued_hidden_casts: Dictionary = {}
 var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
@@ -90,11 +96,141 @@ func present_x_choice(session: InteractionCoordinator.Session, card: CardData, m
 func select_cards(request: SelectionRequest) -> Variant:
 	return await _game.runtime.select_cards(request)
 
-func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null,
-		origin: Variant = null) -> bool:
-	# Capture before hiding an enclosing cast, which may itself be the source.
+func queue_trigger_presentation(identity: RefCounted, source: CardData,
+		text: Variant = null, origin: Variant = null) -> void:
+	if _trigger_cards.has(identity):
+		push_error("PromptCoordinator: duplicate queued trigger presentation")
+		return
 	if origin == null:
 		origin = _game.game_view.get_trigger_presentation_origin(source)
+	var card: Card = CardPresentation.create_view(_game, source, text)
+	if origin is Vector3:
+		card.global_position = origin
+	else:
+		card.position = GameView.CASTING_POSITION
+	_trigger_cards[identity] = card
+	_pending_trigger_order.append(identity)
+	_layout_pending_triggers()
+
+func reorder_queued_trigger(identity: RefCounted) -> void:
+	if not _pending_trigger_order.has(identity):
+		push_error("PromptCoordinator: cannot reorder missing queued trigger")
+		return
+	if _pending_trigger_order.back() == identity:
+		return
+	_pending_trigger_order.erase(identity)
+	_pending_trigger_order.append(identity)
+	_layout_pending_triggers()
+
+func _layout_pending_triggers() -> void:
+	for index: int in range(_pending_trigger_order.size()):
+		var identity: RefCounted = _pending_trigger_order[index]
+		var card: Card = _trigger_cards.get(identity) as Card
+		if not is_instance_valid(card):
+			push_error("PromptCoordinator: missing pending trigger card")
+			continue
+		# Newer entries lie farther left and above older cards in the fan.
+		var target: Vector3 = GameView.CASTING_POSITION + Vector3(
+			-0.8 - index * 0.28, 0.02 + index * 0.015, -0.15 - index * 0.08)
+		_pending_trigger_animations[identity] = card.getAnimator().present_cast_position(target)
+
+func discard_trigger_presentation(identity: RefCounted) -> void:
+	var card: Card = _trigger_cards.get(identity) as Card
+	_trigger_cards.erase(identity)
+	var was_pending: bool = _pending_trigger_order.has(identity)
+	_pending_trigger_order.erase(identity)
+	_pending_trigger_animations.erase(identity)
+	_restore_queued_casts(identity)
+	CardPresentation.release_view(card)
+	if was_pending:
+		_layout_pending_triggers()
+
+func clear_trigger_presentations() -> void:
+	var cards: Array = _trigger_cards.values()
+	var fading: Array[Card] = _fading_trigger_cards.duplicate()
+	for identity: RefCounted in _queued_hidden_casts.keys():
+		_restore_queued_casts(identity)
+	_trigger_cards.clear()
+	_pending_trigger_order.clear()
+	_pending_trigger_animations.clear()
+	_fading_trigger_cards.clear()
+	for card: Card in cards:
+		CardPresentation.release_view(card)
+	for card: Card in fading:
+		CardPresentation.release_view(card)
+
+func present_queued_trigger(session: InteractionCoordinator.Session, identity: RefCounted) -> bool:
+	if not _pending_trigger_order.has(identity) or not is_instance_valid(_trigger_cards.get(identity)):
+		push_error("PromptCoordinator: queued trigger presentation is missing")
+		return false
+	session.add_cleanup(func() -> void:
+		if session.cancelled:
+			discard_trigger_presentation(identity))
+	_hide_queued_casts(session, identity)
+	_game.game_view.set_session_action_buttons(session, null, null)
+	# All enqueued cards must reach the fan before the top card resolves.
+	while session.is_open and not _pending_trigger_animations.is_empty():
+		var animations: Dictionary = _pending_trigger_animations.duplicate()
+		for key: RefCounted in animations:
+			var pending_animation: CardAnimator.Playback = animations[key]
+			var pending_completed: bool = await pending_animation.wait()
+			if not session.is_open:
+				return false
+			if _pending_trigger_animations.get(key) != pending_animation:
+				continue
+			_pending_trigger_animations.erase(key)
+			if not pending_completed:
+				push_error("PromptCoordinator: queued trigger animation was interrupted")
+				return false
+	if not session.is_open or not _pending_trigger_order.has(identity):
+		return false
+	var card: Card = _trigger_cards.get(identity) as Card
+	if not is_instance_valid(card):
+		push_error("PromptCoordinator: resolving trigger card is missing")
+		return false
+	_pending_trigger_order.erase(identity)
+	_layout_pending_triggers()
+	var resolving_animation: CardAnimator.Playback = card.getAnimator().present_cast_position(GameView.CASTING_POSITION)
+	var completed: bool = await resolving_animation.wait()
+	return completed and session.is_open
+
+func finish_queued_trigger(identity: RefCounted, effect_resolved: bool) -> void:
+	var card: Card = _trigger_cards.get(identity) as Card
+	if not is_instance_valid(card):
+		push_error("PromptCoordinator: finishing unknown queued trigger")
+		return
+	_trigger_cards.erase(identity)
+	_restore_queued_casts(identity)
+	if not effect_resolved:
+		CardPresentation.release_view(card)
+		return
+	_fading_trigger_cards.append(card)
+	var fade: Tween = card.getAnimator().fade_out(0.5)
+	fade.finished.connect(func() -> void:
+		_fading_trigger_cards.erase(card)
+		CardPresentation.release_view(card), CONNECT_ONE_SHOT)
+
+func _hide_queued_casts(session: InteractionCoordinator.Session, identity: RefCounted) -> void:
+	var hidden: Array[WeakRef] = []
+	var parent_session: InteractionCoordinator.Session = session.parent
+	while parent_session:
+		if parent_session.kind == InteractionCoordinator.Kind.CAST:
+			var casting: Card = _game.game_view.get_card_view(parent_session.source)
+			if is_instance_valid(casting) and casting.visible and casting.get_parent() == _game:
+				casting.hide()
+				hidden.append(weakref(casting))
+		parent_session = parent_session.parent
+	_queued_hidden_casts[identity] = hidden
+
+func _restore_queued_casts(identity: RefCounted) -> void:
+	var hidden: Array = _queued_hidden_casts.get(identity, [])
+	_queued_hidden_casts.erase(identity)
+	for reference: WeakRef in hidden:
+		var card: Card = reference.get_ref() as Card
+		if is_instance_valid(card):
+			card.show()
+
+func _hide_enclosing_cast(session: InteractionCoordinator.Session) -> void:
 	var parent_session: InteractionCoordinator.Session = session.parent
 	while parent_session:
 		if parent_session.kind == InteractionCoordinator.Kind.CAST:
@@ -105,6 +241,13 @@ func present_trigger(session: InteractionCoordinator.Session, source: CardData, 
 					if is_instance_valid(casting):
 						casting.show())
 		parent_session = parent_session.parent
+
+func present_trigger(session: InteractionCoordinator.Session, source: CardData, text: Variant = null,
+		origin: Variant = null) -> bool:
+	# Capture before hiding an enclosing cast, which may itself be the source.
+	if origin == null:
+		origin = _game.game_view.get_trigger_presentation_origin(source)
+	_hide_enclosing_cast(session)
 	var card: Card = CardPresentation.create_view(_game, source, text)
 	var retained: Array[bool] = [false]
 	session.add_cleanup(func() -> void:

@@ -23,6 +23,7 @@ func _run() -> void:
 
 	# Load the scene after autoloads are initialized.
 	var runner: Node = load("res://Test/TestGameRunner.tscn").instantiate()
+	runner.populate_test_menu = false
 	root.add_child(runner)
 	if args[0] == "controller":
 		runner._on_controller_selected()

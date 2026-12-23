@@ -1,6 +1,9 @@
 class_name ResolvableQueue extends RefCounted
 
 ## Stack of resolvable abilities and effects. The newest resolvable resolves first.
+signal resolvable_added(resolvable: QueuedResolvable)
+signal resolvable_discarded(resolvable: QueuedResolvable)
+signal cleared
 
 class QueuedResolvable:
 	var source_card_data: CardData  # The card whose ability is resolving
@@ -8,6 +11,7 @@ class QueuedResolvable:
 	var event_context: Dictionary  # Context about the triggering event (e.g., which card triggered it)
 	var batch_id: int = -1
 	var targets_prepared: bool = false
+	var presentation_identity: RefCounted
 	
 	func _init(p_source: CardData, p_ability, p_context: Dictionary = {}):
 		source_card_data = p_source
@@ -63,7 +67,7 @@ func add_immediate(source: CardData, ability: TriggeredAbility, context: Diction
 		push_error("ResolvableQueue: immediate trigger requires an active batch")
 		return
 	if defer_immediate_depth > 0:
-		add_resolvable(source, ability, context)
+		add_resolvable(source, ability, context, false)
 		return
 	var resolvable := QueuedResolvable.new(source, ability, context)
 	resolvable.batch_id = _current_batch.id
@@ -88,10 +92,14 @@ func next_unprepared() -> QueuedResolvable:
 	return null
 
 func discard_resolvable(resolvable: QueuedResolvable) -> void:
+	var found: bool = resolvable in queue
 	queue.erase(resolvable)
 	for batch: TriggerBatch in _batches:
+		found = found or resolvable in batch.pending or resolvable in batch.immediate
 		batch.pending.erase(resolvable)
 		batch.immediate.erase(resolvable)
+	if found:
+		resolvable_discarded.emit(resolvable)
 
 func publish_batches() -> void:
 	while not _batches.is_empty():
@@ -101,8 +109,8 @@ func publish_batches() -> void:
 		queue.append_array(batch.pending)
 		_batches.pop_front()
 
-func add_resolvable(source_card_data: CardData, ability, event_context: Dictionary = {}):
-	var resolvable = QueuedResolvable.new(source_card_data, ability, event_context)
+func add_resolvable(source_card_data: CardData, ability, event_context: Dictionary = {}, showable: bool = true) -> void:
+	var resolvable: QueuedResolvable = QueuedResolvable.new(source_card_data, ability, event_context)
 	if _current_batch:
 		resolvable.batch_id = _current_batch.id
 		_current_batch.pending.append(resolvable)
@@ -110,6 +118,8 @@ func add_resolvable(source_card_data: CardData, ability, event_context: Dictiona
 		resolvable.batch_id = _next_batch_id
 		_next_batch_id += 1
 		queue.append(resolvable)
+	if showable:
+		resolvable_added.emit(resolvable)
 
 func has_resolvables() -> bool:
 	if not queue.is_empty():
@@ -128,9 +138,14 @@ func get_next_resolvable() -> QueuedResolvable:
 func clear():
 	"""Clear all resolvables from the queue"""
 	queue.clear()
+	for batch: TriggerBatch in _batches:
+		batch.pending.clear()
+		batch.immediate.clear()
 	_batches.clear()
-	_current_batch = null
-	_batch_depth = 0
+	# Suspended callers still own their matching end_batch() calls.
+	if _current_batch:
+		_batches.append(_current_batch)
+	cleared.emit()
 
 func size() -> int:
 	"""Get the number of resolvables in the queue"""

@@ -9,6 +9,7 @@ const GAME_VIEW: PackedScene = preload("uid://diasc2vlc4hu1")
 var _card_scope_owner_id: int = 0
 var _saved_card_pools: Dictionary = {}
 var _navigation_generation: int = 0
+var populate_test_menu: bool = true
 
 # UI References (from scene)
 @onready var suite_selector: Panel = $SuiteSelector
@@ -67,8 +68,8 @@ func _show_test_ui(manager: BaseTestManager):
 	manager.failed_tests_2 = run_until_fail_button
 	manager.test_grid_container = test_grid
 	
-	# Populate test buttons
-	_populate_test_buttons()
+	if populate_test_menu:
+		_populate_test_buttons()
 
 func _populate_test_buttons():
 	"""Create buttons for each test in the current manager"""

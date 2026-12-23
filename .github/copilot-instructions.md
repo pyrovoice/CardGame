@@ -21,13 +21,14 @@ When encountering contradictions between different parts of the codebase:
    - If a test expects `AddReduction 2` but the card file has `AddReduction 1`, ask which value is correct
    - If test logic conflicts with game logic, ask for clarification
 
-## Specialist Agent Delegation
+## Development Orchestration
 
-- For substantive work that clearly matches a configured specialist agent, invoke that agent even when the user has not explicitly requested delegation.
-- Use **Card Designer** for card definitions and balance, **Card Game QA** for test creation or test-focused debugging, and **Engine Dev** for game mechanics, parsers, effects, and core GDScript.
-- For work spanning multiple specialties, invoke each relevant agent sequentially with a narrowly scoped task; avoid delegation for simple questions or trivial edits that do not benefit from specialist review.
-- The primary assistant remains responsible for checking the current worktree, integrating agent changes, resolving conflicts, and validating the final result.
-- Before delegation, provide the specialist with the current task scope and relevant current-checkout context; do not rely on stale conversation summaries or old branch state.
+- Follow `.github/skills/development-flow/SKILL.md` for proportionate implementation and verification.
+- The current assistant is the orchestrator by default; do not launch another coordinator merely to delegate work. **Development Orchestrator** is an optional user-selectable entry point with the same workflow.
+- Do straightforward work directly. Use **Engine Dev**, **Card Designer**, or **Card Game QA** only for bounded work that benefits from specialist context, not as mandatory sequential stages.
+- Parallelize independent work with non-overlapping write ownership. Keep actual prerequisites sequential; never duplicate a delegated investigation or have multiple agents edit the same files.
+- At the final code checkpoint, run the required combined suites and an applicable read-only professional review concurrently. Assign one owner per check and reuse matching results instead of repeating them in the parent.
+- The orchestrator owns integration, acceptance criteria, current-content verification, and the final outcome. Subagents must receive the current checkout, bounded scope, constraints, and stop condition; they must not launch their own agent teams.
 
 ## Code Changes
 
@@ -45,7 +46,8 @@ When encountering contradictions between different parts of the codebase:
   python3 Test/run_tests.py --godot /Applications/Godot.app/Contents/MacOS/Godot --suite both --timeout 120
   ```
 
-- During development, choose the controller or view suite for the affected behavior. After final feature or code changes, run both suites once; rerun if subsequent fixes invalidate the results.
+- During development, run the controller or view suite only when needed to resolve a concrete uncertainty or debug a failure; do not run it automatically after every edit or handoff. After implementation and test edits are integrated, run both suites once at the final code checkpoint, concurrently with an applicable read-only review.
+- A check run by a subagent counts: do not repeat it solely to change ownership. After a fix, rerun only the checks invalidated by that fix; behavior-changing code fixes require a new combined run. Documentation-only edits do not invalidate gameplay test results.
 - Preserve the exact executable paths, arguments, and argument order to keep command approvals reusable. Do not add `--test`, `--match`, `--log-dir`, environment assignments, redirects, wrappers, or chained commands. If a different test command is necessary, explain the blocker and obtain explicit user approval first; do not silently substitute another invocation.
 - Examine assertion failures, timeouts and Godot errors; a passing assertion alone does not mean the run was clean. Report the results and any existing failures or blockers explicitly.
 - Assess whether each failing test reflects an unintended regression or a deliberate behavior change. Do not silently change tests to make them pass; follow the conflict-resolution guidance above and ask the user when requirements or conflicting expectations are unclear.

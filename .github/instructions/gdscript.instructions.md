@@ -31,3 +31,8 @@ applyTo: "**/*.gd"
 - Use `event.patch(changes)` to modify the current operation, or `event.replaced_with(type, arguments)` followed by `resolve_instruction(game)` to substitute a fresh instruction through the complete effect lifecycle.
 - Derive fallback and continuation parameters through `ResolutionContext.derive_instruction`; declare shared execution metadata in its single binding schema rather than maintaining caller-specific inheritance lists. Supply operation targets, destinations and continuations explicitly.
 - Keep the bound instruction source distinct from an event's damage-attribution source. Use `event.child_event(type, arguments)` when a rule decomposes an operation and needs to preserve both.
+
+## Queued Effect Presentation
+- Queue ordinary effects through `ResolvableQueue`; its notifications make queuing independently presentable without awaiting or changing gameplay order.
+- Match pending and resolving visuals through `QueuedResolvable.presentation_identity`, never the source card. Only intentionally grouped instructions share a presentation ticket.
+- Use the `MatchPresentation` queued-trigger lifecycle. Discard, cancellation, clear and shutdown must release pending visuals and animation waiters; immediate bookkeeping stays invisible.
