@@ -35,16 +35,9 @@ func _run_turn(skip_first_turn: bool) -> void:
 		await _game.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
 		if _game.is_gameplay_cancelled():
 			return
-		await trigger_phase("BeginningOfTurn")
-		if _game.is_gameplay_cancelled():
-			return
-		await _game.drawCard(3, true, "TurnStart")
-		if _game.is_gameplay_cancelled():
-			return
-	for lieutenant: LieutenantData in _game.game_data.lieutenant_datas:
-		await _game.drawLieutenantCards(lieutenant, 3)
-		if _game.is_gameplay_cancelled():
-			return
+	await _run_turn_start_draws(skip_first_turn)
+	if _game.is_gameplay_cancelled():
+		return
 	_game.game_data.setOpponentGold()
 	if _game.is_gameplay_cancelled():
 		return
@@ -61,6 +54,20 @@ func _run_turn(skip_first_turn: bool) -> void:
 	if _game.is_gameplay_cancelled():
 		return
 	await _game.resolve_queue()
+
+func _run_turn_start_draws(skip_first_turn: bool) -> void:
+	_game.trigger_queue.begin_batch()
+	if not skip_first_turn:
+		await trigger_phase("BeginningOfTurn")
+		if not _game.is_gameplay_cancelled():
+			await _game.drawCard(3, true, "TurnStart")
+	for lieutenant: LieutenantData in _game.game_data.lieutenant_datas:
+		if _game.is_gameplay_cancelled():
+			break
+		await _game.drawLieutenantCards(lieutenant, 3)
+	_game.trigger_queue.end_batch()
+	if not _game.is_gameplay_cancelled():
+		await _game.resolve_queue()
 
 func trigger_phase(phase_name: String) -> void:
 	if _game.is_gameplay_cancelled():

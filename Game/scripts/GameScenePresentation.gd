@@ -254,6 +254,13 @@ func capture_combat_lingering_origin(source: CardData, location_index: int) -> V
 		return null
 	return _game.game_view.get_lingering_presentation_origin(source, location_index)
 
+func capture_trigger_presentation(source: CardData, text: Variant, origin: Variant) -> Dictionary:
+	if not should_present_triggers() or not source:
+		return {}
+	if origin == null:
+		origin = _game.game_view.get_trigger_presentation_origin(source)
+	return {"source": CardPresentation.snapshot(source, text), "origin": origin}
+
 func queue_trigger_presentation(identity: RefCounted, source: CardData,
 		text: Variant = null, origin: Variant = null) -> void:
 	if not should_present_triggers():

@@ -159,6 +159,12 @@ func present_cast_position(target_position: Vector3) -> Playback:
 		animation.tween.tween_property(card, "position", target_position, 0.6)
 	return animation
 
+func hold_presentation() -> Playback:
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "hold_presentation")
+	if animation.tween:
+		animation.tween.tween_interval(0.6)
+	return animation
+
 func fade_out(duration: float = 1.0) -> Tween:
 	var material: ShaderMaterial = card.card_representation.get_surface_override_material(0) as ShaderMaterial
 	var tween: Tween = create_tween()

@@ -142,6 +142,12 @@ func requires_game(test_method: String) -> bool:
 		"test_capture_threshold_waits_for_post_combat",
 		"test_capture_waves_finish_before_triggers_and_end_turn",
 		"test_post_combat_deaths_draw_and_capture_waves",
+		"test_turn_start_phase_and_draw_share_checkpoint",
+		"test_attacker_declarations_share_checkpoint",
+		"test_combat_triggers_share_checkpoint_before_capture",
+		"test_new_trigger_resolves_ahead_of_older_stack_item",
+		"test_strike_damage_and_trample_precede_event_and_checkpoint",
+		"test_unblocked_strike_damage_precedes_event",
 		"test_location_life_asymmetric_overkill",
 		"test_location_capture_sacrifices_and_settles_triggers",
 		"test_location_capture_respects_movement_replacement",
@@ -158,6 +164,7 @@ func requires_game(test_method: String) -> bool:
 		"test_managed_interaction_early_return_cleans_before_unlocking",
 		"test_managed_interaction_rejects_concurrent_roots_and_closes_once",
 		"test_player_deck_config_counts_load_punglynd",
+		"test_archetype_power_loads_from_deck_json",
 		"test_player_deck_config_counts_reject_invalid_atomically",
 		"test_player_deck_config_counts_limits_overrides_and_copies",
 		"test_player_deck_config_counts_coordinator_initial_and_refill",
@@ -1143,6 +1150,32 @@ func test_saboteur_contract_attacker_declaration_precedes_combat() -> bool:
 	runtime.shutdown()
 	return passed
 
+func test_attacker_declarations_share_checkpoint() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(runtime, "First declarer", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var second: CardData = _runtime_creature(runtime, "Second declarer", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	_checkpoint_gold_trigger(runtime, first, TriggeredAbility.GameEventType.ATTACK_DECLARED, 1, "Card.Self")
+	_checkpoint_gold_trigger(runtime, second, TriggeredAbility.GameEventType.ATTACK_DECLARED, 10, "Card.Self")
+	runtime.data.player_gold.value = 0
+	var gold = runtime.data.player_gold
+	var declarations: Array[CardData] = []
+	var gold_at_declaration: Array[int] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void:
+		declarations.append(card)
+		gold_at_declaration.append(gold.value))
+	var resolutions: Array = []
+	runtime.data.player_gold.value_changed.connect(func(value: int, _old: int) -> void:
+		resolutions.append([value, declarations.size()]))
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([declarations, gold_at_declaration, resolutions],
+		[[first, second], [0, 0], [[10, 2], [11, 2]]],
+		"Both declarations precede either effect; the newer trigger resolves first")
+	passed = assert_test_true(first.hasAttackedThisTurn and second.hasAttackedThisTurn
+			and not runtime.trigger_queue.has_resolvables(),
+			"Both fighters must be marked and the declaration stack drained") and passed
+	runtime.shutdown()
+	return passed
+
 func _check_saboteur_attacker_declaration(runtime: MatchRuntime) -> bool:
 	var template: CardData = _saboteur_contract_template()
 	var player: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
@@ -1177,7 +1210,7 @@ func _check_saboteur_attacker_declaration(runtime: MatchRuntime) -> bool:
 				GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_2],
 			"Second click strikes without repeating declaration damage; campers and other locations never declare")
 
-func test_saboteur_contract_removed_declarer_does_not_trigger() -> bool:
+func test_saboteur_contract_declaration_precedes_removal_trigger() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var first: CardData = _runtime_creature(runtime, "Declaration remover", GameZone.e.COMBAT_PLAYER_1, true, 1)
 	var later: CardData = runtime.createCardData(_saboteur_contract_template(), GameZone.e.COMBAT_PLAYER_1, true)
@@ -1192,8 +1225,8 @@ func test_saboteur_contract_removed_declarer_does_not_trigger() -> bool:
 	var passed: bool = assert_test_equal([declarations, later.current_zone,
 			runtime.data.get_combat_location(0).damage_received(false),
 			runtime.data.get_combat_location(0).lingering_effects.size()],
-			[[first], GameZone.e.GRAVEYARD_PLAYER, 0, 0],
-			"A fighter removed by an earlier declaration effect must not subsequently declare or create a lingering")
+			[[first, later], GameZone.e.GRAVEYARD_PLAYER, 1, 1],
+			"Both fighters declare before either effect resolves; the newer declaration trigger resolves first")
 	remove.effect_parameters.erase("Targets")
 	runtime.shutdown()
 	return passed
@@ -1500,8 +1533,8 @@ func _check_saboteur_contract_opponent_stacked(runtime: MatchRuntime, port: _Cap
 			location.player_effect_damage_received, location.opponent_effect_damage_received,
 			runtime.data.player_gold.value, _saboteur_pending_summary(runtime.data), location.lingering_effects.size()],
 			[-1, GameZone.e.DECK_PLAYER, 4, 4, 2, 20, [
-				[7, 1, GameEventScript.Owner.PLAYER, GameEventScript.Owner.OPPONENT, "", "OpponentAtLocation", 1, false, "", 1],
 				[7, 1, GameEventScript.Owner.PLAYER, GameEventScript.Owner.OPPONENT, "control", "OpponentAtLocation", 1, false, "control", 1],
+				[7, 1, GameEventScript.Owner.PLAYER, GameEventScript.Owner.OPPONENT, "", "OpponentAtLocation", 1, false, "", 1],
 			], 0],
 			"Opponent win schedules two seven-gold player losses; later damage cannot enlarge the snapshot: %s" % [
 				_saboteur_pending_summary(runtime.data)]):
@@ -1546,7 +1579,7 @@ func _check_saboteur_contract_opponent_stacked(runtime: MatchRuntime, port: _Cap
 		return false
 	if not assert_test_equal(loss_observer.observations.map(func(entry: Array) -> Array:
 			return entry.slice(0, 5)),
-			[[7, GameEventScript.Owner.OPPONENT, "", 3, 0]],
+			[[7, GameEventScript.Owner.OPPONENT, "control", 3, 0]],
 			"The remaining opponent-controlled loss resolves against the player after turn setup"):
 		return false
 	for card: CardData in [lieutenant, general, watcher]:
@@ -2650,8 +2683,10 @@ func _check_trample_defender(runtime: MatchRuntime, side: bool) -> bool:
 	var defender: CardData = _trample_creature(runtime, not side, 6, 2, ["Trample"])
 	var replacement := DefenderReplacementEffect.new(defender, {"EventType": EffectType.Type.CREATURE_ATTACK}, {})
 	runtime.replacements.register_replacement_effect(replacement)
-	var strikes: Array[CardData] = []
-	runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	var strikes: Array = []
+	runtime.strike.connect(func(card: CardData) -> void:
+		strikes.append([card, attacker.damage, defender.damage,
+			_trample_location_life(runtime, side), _trample_location_life(runtime, not side)]))
 	# Exercise the unblocked-attack path directly: both cards are in their combat rows,
 	# but the defender intercepts from a different column.
 	await runtime.combat._resolver._resolve_strike(attacker, [], side, 0, -1, -1)
@@ -2660,7 +2695,10 @@ func _check_trample_defender(runtime: MatchRuntime, side: bool) -> bool:
 	if not assert_test_equal([_trample_location_life(runtime, side), _trample_location_life(runtime, not side)], [7, 7],
 			"Both the attack and Defender counterstrike trample to the opposing side"):
 		return false
-	return assert_test_equal(strikes, [attacker, defender], "Each combatant emits exactly one STRIKE during interception")
+	return assert_test_equal(strikes, [
+		[defender, 6, 0, 10, 7],
+		[attacker, 6, 5, 7, 7],
+	], "Each interception STRIKE follows its own damage and trample")
 
 func test_trample_capture_and_fight_result() -> bool:
 	for side: bool in [true, false]:
@@ -7351,6 +7389,18 @@ class _TargetRangePresentation extends _RuntimePresentation:
 			change_power_on_answer.power = 1
 		return answer
 
+class _CheckpointTargetPresentation extends _TargetRangePresentation:
+	var on_present: Callable
+
+	func should_present_triggers() -> bool:
+		return true
+
+	func present_queued_trigger(session: InteractionCoordinator.Session, _identity: RefCounted,
+			_source: CardData, _text: Variant = null, _origin: Variant = null) -> bool:
+		if on_present.is_valid():
+			await on_present.call()
+		return session.is_open
+
 func _target_range_spec(scenario: String) -> Dictionary:
 	return {
 		"mode": "UpTo" if scenario in ["empty", "upto_one"] else ("AtLeast" if scenario in ["any", "any_empty"] else "Exact"),
@@ -7486,15 +7536,16 @@ func _check_target_range_spell_groups(runtime: MatchRuntime, port: _TargetRangeP
 func test_lki_target_ranges_queued_trigger_selection_and_resolution() -> bool:
 	var all_passed: bool = true
 	for scenario: String in ["exact", "partial", "partial_second", "all_invalid", "empty", "upto_one", "any", "any_empty"]:
-		var port := _TargetRangePresentation.new()
+		var port := _CheckpointTargetPresentation.new()
 		var runtime := MatchRuntime.new(port)
 		var passed: bool = await _check_target_range_trigger(runtime, port, scenario)
+		port.on_present = Callable()
 		runtime.shutdown()
 		if not passed:
 			all_passed = false
 	return all_passed
 
-func _check_target_range_trigger(runtime: MatchRuntime, port: _TargetRangePresentation, scenario: String) -> bool:
+func _check_target_range_trigger(runtime: MatchRuntime, port: _CheckpointTargetPresentation, scenario: String) -> bool:
 	var spec: Dictionary = _target_range_spec(scenario)
 	var source: CardData = _runtime_creature(runtime, "Range trigger source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
 	var subjects: Array[CardData] = _target_range_subjects(runtime)
@@ -7508,22 +7559,45 @@ func _check_target_range_trigger(runtime: MatchRuntime, port: _TargetRangePresen
 	runtime.event_batch_depth += 1
 	await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
 	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
-	if not _target_range_request_ok(port, subjects, spec, "Trigger enqueue"):
+	if not assert_test_equal(queued.size(), 1, "The unprepared trigger must remain queued while collecting"):
 		return false
-	if not assert_test_equal(queued.size(), 1, "The selected trigger must remain queued"):
+	if not assert_test_true(port.target_requests.is_empty() and not queued[0].targets_prepared
+			and not queued[0].event_context.has("Targets"),
+			"Target choice must wait until the collecting batch closes"):
 		return false
-	var context: Dictionary = queued[0].event_context
-	if not assert_test_equal([context.get("Targets"), context.get("NumCard")],
-			[port.targets_to_choose, 0 if scenario in ["any", "any_empty"] else 2],
-			"Queued trigger retains all selected targets and the count frozen at trigger time: " + scenario):
-		return false
-	source.power = 1
-	for index: int in spec["removed"]:
-		if not assert_test_true(await runtime.execute_move_card(subjects[index], GameZone.e.GRAVEYARD_PLAYER),
-				"Selected trigger target must leave before resolution"):
-			return false
+	var published: Array = []
+	runtime.trigger_queue.resolvable_added.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry == queued[0]:
+			published.append([entry.targets_prepared,
+				entry.event_context.get("Targets", []).duplicate(), entry.event_context.get("NumCard")]))
+	var presented: Array = []
+	var moved: Array[bool] = []
+	port.on_present = func() -> void:
+		presented.append([queued[0].event_context.get("Targets", []).duplicate(),
+			queued[0].event_context.get("NumCard")])
+		source.power = 1
+		for index: int in spec["removed"]:
+			moved.append(await runtime.execute_move_card(subjects[index], GameZone.e.GRAVEYARD_PLAYER))
 	runtime.event_batch_depth -= 1
 	await runtime.resolve_queue()
+	if not _target_range_request_ok(port, subjects, spec, "Trigger checkpoint"):
+		return false
+	var frozen_count: int = 0 if scenario in ["any", "any_empty"] else 2
+	if not assert_test_equal(published, [[true, port.targets_to_choose, frozen_count]],
+			"Target selection and count must be frozen before publication: " + scenario):
+		return false
+	if not assert_test_equal(presented,
+			[[port.targets_to_choose, frozen_count]],
+			"Presentation must see the selected targets before resolution: " + scenario):
+		return false
+	if not assert_test_equal([queued[0].event_context.get("Targets"), queued[0].event_context.get("NumCard")],
+			[port.targets_to_choose, 0 if scenario in ["any", "any_empty"] else 2],
+			"Queued trigger retains its selected targets and frozen checkpoint count: " + scenario):
+		return false
+	if not assert_test_true(moved.size() == spec["removed"].size()
+			and moved.all(func(success: bool) -> bool: return success),
+			"Selected targets must leave after selection but before resolution"):
+		return false
 	return _target_range_outcome_ok(runtime, port, subjects, spec, gold, "Queued trigger " + scenario)
 
 func test_lki_target_ranges_visible_and_invisible_lingering() -> bool:
@@ -9630,13 +9704,13 @@ func _check_post_combat_deaths_draw_and_capture_waves(runtime: MatchRuntime) -> 
 	runtime.replacements.unregister_replacement_effect(observer)
 	wave_damage.effect_parameters.erase("Targets")
 	if not assert_test_equal(observer.snapshots, [
-			[2, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.COMBAT_PLAYER_1,
-				GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP]],
 			[3, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP,
+				GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP]],
+			[2, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.LOCATION_1_PLAYER_CAMP,
 				GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_3_PLAYER_CAMP]],
 			[4, 2, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER,
 				GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_PLAYER]],
-		], "Combat death and end-of-combat effects resolve while the survivor is alive; second-wave death follows first-wave rewards"):
+		], "The newer end-of-combat effect precedes combat death; second-wave death follows capture rewards"):
 		return false
 	if not assert_test_equal(captures, [
 			[0, true, GameZone.e.HAND_PLAYER, 2],
@@ -9647,6 +9721,166 @@ func _check_post_combat_deaths_draw_and_capture_waves(runtime: MatchRuntime) -> 
 	return assert_test_equal([runtime.data.player_gold.value, runtime.data.player_points.value,
 			runtime.data.get_lieutenant_data_by_role("control").gold.value],
 		[13, 2, 0], "Only triggered effects and the opponent-capture bonus award gold")
+
+func _checkpoint_gold_trigger(runtime: MatchRuntime, source: CardData,
+		event: TriggeredAbility.GameEventType, amount: int, valid: String = "") -> TriggeredAbility:
+	var ability := TriggeredAbility.new(source, event, EffectType.Type.ADD_GOLD)
+	ability.effect_parameters = {"Amount": amount}
+	ability.exhausts_on_use = false
+	if not valid.is_empty():
+		ability.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = valid
+	source.triggered_abilities.append(ability)
+	ability.register_to_game(runtime)
+	return ability
+
+func test_turn_start_phase_and_draw_share_checkpoint() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Turn checkpoint observer",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	_checkpoint_gold_trigger(runtime, source, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, 1)
+	_checkpoint_gold_trigger(runtime, source, TriggeredAbility.GameEventType.CARD_DRAWN, 10)
+	var draws: Array[CardData] = []
+	for index: int in range(3):
+		draws.append(_runtime_creature(runtime, "Turn draw %d" % index, GameZone.e.DECK_PLAYER, true))
+	for location: CombatLocationData in runtime.data.combatLocationDatas:
+		location.isCombatResolved.value = true
+	var observer := _CaptureWaveGoldObserver.new(source, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.victims = draws
+	runtime.replacements.register_replacement_effect(observer)
+	await runtime.turns.start_turn(false)
+	runtime.replacements.unregister_replacement_effect(observer)
+	var passed: bool = assert_test_equal(observer.snapshots, [
+		[10, 0, [GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER]],
+		[10, 0, [GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER]],
+		[10, 0, [GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER]],
+		[1, 0, [GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER, GameZone.e.HAND_PLAYER]],
+	], "All turn draws complete before either kind of trigger resolves; draw triggers are newer")
+	runtime.shutdown()
+	return passed
+
+func test_combat_triggers_share_checkpoint_before_capture() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var dead: CardData = _runtime_creature(runtime, "Damage and death witness",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	_runtime_creature(runtime, "Lethal blocker", GameZone.e.COMBAT_OPPONENT_1, false, 1)
+	var survivor: CardData = _runtime_creature(runtime, "Combat win witness",
+		GameZone.e.COMBAT_PLAYER_1, true, 4)
+	var drawn: CardData = _runtime_creature(runtime, "Win draw", GameZone.e.DECK_PLAYER, true)
+	_checkpoint_gold_trigger(runtime, dead, TriggeredAbility.GameEventType.DAMAGE_DEALT, 1, "Card.Self")
+	_checkpoint_gold_trigger(runtime, dead, TriggeredAbility.GameEventType.CARD_DIED, 10, "Card.Self")
+	_checkpoint_gold_trigger(runtime, survivor, TriggeredAbility.GameEventType.CARD_DRAWN, 100)
+	_checkpoint_gold_trigger(runtime, survivor, TriggeredAbility.GameEventType.END_OF_COMBAT, 10000)
+	var win := LingeringEffect.new(survivor, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	win.effect_parameters = {"Amount": 1000}
+	win.timing_event = &"CombatCompleted"
+	win.location_index = 0
+	win.scope_filters = {"LocationIndex": 0}
+	win.trigger_filters = {"Winner": 1}
+	var registered: bool = runtime.lingering_controller.register(win)
+	var observer := _CaptureWaveGoldObserver.new(survivor, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.victims = [dead, drawn]
+	runtime.replacements.register_replacement_effect(observer)
+	runtime.data.get_combat_location(0).opponent_life.value = 4
+	var captures: Array = []
+	runtime.outcomes.location_capturing.connect(func(index: int, _side: bool) -> void:
+		captures.append([index, observer.snapshots.size()]))
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.replacements.unregister_replacement_effect(observer)
+	var snapshots: Array = observer.snapshots.duplicate(true)
+	var passed: bool = assert_test_true(registered, "The test-owned combat-win trigger must register")
+	passed = assert_test_equal(snapshots, [
+		[10000, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.HAND_PLAYER]],
+		[1000, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.HAND_PLAYER]],
+		[100, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.HAND_PLAYER]],
+		[10, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.HAND_PLAYER]],
+		[1, 0, [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.HAND_PLAYER]],
+	], "Damage, death, draw, win and end triggers resolve together after death and draw, newest first") and passed
+	passed = assert_test_equal(captures, [[0, 5]],
+		"Capture starts only after all five combat-window effects resolve") and passed
+	runtime.shutdown()
+	return passed
+
+func test_new_trigger_resolves_ahead_of_older_stack_item() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Nested stack observer",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	_runtime_creature(runtime, "Nested draw", GameZone.e.DECK_PLAYER, true)
+	_checkpoint_gold_trigger(runtime, source, TriggeredAbility.GameEventType.SPELL_CAST, 1)
+	var draw_trigger := TriggeredAbility.new(source, TriggeredAbility.GameEventType.SPELL_CAST, EffectType.Type.DRAW)
+	draw_trigger.effect_parameters = {"Amount": 1}
+	source.triggered_abilities.append(draw_trigger)
+	draw_trigger.register_to_game(runtime)
+	_checkpoint_gold_trigger(runtime, source, TriggeredAbility.GameEventType.CARD_DRAWN, 100)
+	runtime.data.player_gold.value = 0
+	var observed: Array[int] = []
+	runtime.data.player_gold.value_changed.connect(func(value: int, _old: int) -> void:
+		observed.append(value))
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.SPELL_CAST, source)
+	var passed: bool = assert_test_equal(observed, [100, 101],
+		"The draw-generated trigger must resolve before the older one-gold stack item")
+	passed = assert_test_false(runtime.trigger_queue.has_resolvables(), "The nested stack must fully drain") and passed
+	runtime.shutdown()
+	return passed
+
+func test_strike_damage_and_trample_precede_event_and_checkpoint() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var attacker: CardData = _trample_creature(runtime, true, 5, 10, ["Trample"])
+	var blocker: CardData = _trample_creature(runtime, false, 0, 2)
+	var drawn: CardData = _runtime_creature(runtime, "Strike win draw", GameZone.e.DECK_PLAYER, true)
+	_checkpoint_gold_trigger(runtime, attacker, TriggeredAbility.GameEventType.DAMAGE_DEALT, 2)
+	_checkpoint_gold_trigger(runtime, attacker, TriggeredAbility.GameEventType.STRIKE, 1, "Card.Self")
+	_checkpoint_gold_trigger(runtime, attacker, TriggeredAbility.GameEventType.CARD_DIED, 10)
+	_checkpoint_gold_trigger(runtime, attacker, TriggeredAbility.GameEventType.END_OF_COMBAT, 100)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var strike_observations: Array = []
+	var on_strike := func(card: CardData) -> void:
+		if card == attacker:
+			strike_observations.append([blocker.getDamage(), location.opponent_life.value,
+				blocker.current_zone, drawn.current_zone, runtime.data.player_gold.value])
+	runtime.strike.connect(on_strike)
+	var observer := _CaptureWaveGoldObserver.new(attacker, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.victims = [blocker, drawn]
+	runtime.replacements.register_replacement_effect(observer)
+	var initial_gold: int = runtime.data.player_gold.value
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.strike.disconnect(on_strike)
+	runtime.replacements.unregister_replacement_effect(observer)
+	var passed: bool = assert_test_equal(strike_observations,
+		[[5, 7, GameZone.e.COMBAT_OPPONENT_1, GameZone.e.DECK_PLAYER, initial_gold]],
+		"The strike event follows creature damage and trample, before deaths, the win draw or effects")
+	passed = assert_test_equal(observer.snapshots, [
+		[100, 0, [GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.HAND_PLAYER]],
+		[10, 0, [GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.HAND_PLAYER]],
+		[1, 0, [GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.HAND_PLAYER]],
+		[2, 0, [GameZone.e.GRAVEYARD_OPPONENT, GameZone.e.HAND_PLAYER]],
+	], "End, death, strike and damage triggers share the post-death, post-win-draw checkpoint") and passed
+	runtime.shutdown()
+	return passed
+
+func test_unblocked_strike_damage_precedes_event() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var attacker: CardData = _trample_creature(runtime, true, 2, 5)
+	var drawn: CardData = _runtime_creature(runtime, "Unblocked win draw", GameZone.e.DECK_PLAYER, true)
+	_checkpoint_gold_trigger(runtime, attacker, TriggeredAbility.GameEventType.STRIKE, 1, "Card.Self")
+	_checkpoint_gold_trigger(runtime, attacker, TriggeredAbility.GameEventType.END_OF_COMBAT, 10)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var strike_life: Array[int] = []
+	runtime.strike.connect(func(card: CardData) -> void:
+		if card == attacker:
+			strike_life.append(location.opponent_life.value))
+	var observer := _CaptureWaveGoldObserver.new(attacker, {"EventType": EffectType.Type.ADD_GOLD}, {})
+	observer.victims = [drawn]
+	runtime.replacements.register_replacement_effect(observer)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	runtime.replacements.unregister_replacement_effect(observer)
+	var passed: bool = assert_test_equal(strike_life, [8],
+		"An unblocked strike damages the location before its strike event")
+	passed = assert_test_equal(observer.snapshots, [
+		[10, 0, [GameZone.e.HAND_PLAYER]],
+		[1, 0, [GameZone.e.HAND_PLAYER]],
+	], "The strike trigger waits for the win draw and the newer end-of-combat trigger") and passed
+	runtime.shutdown()
+	return passed
 
 func test_capture_waves_finish_before_triggers_and_end_turn() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -12170,6 +12404,24 @@ func test_player_deck_config_counts_load_punglynd() -> bool:
 		assert_test_equal(built.extra_deck_cards.size(), 0, "The fixture contains no legendary cards")
 		for entry: Dictionary in definition.get("cards", []):
 			assert_test_equal(_count_cards_by_name(built.deck_cards, entry["card"]), int(entry["count"]), "Built list must reflect the configured count: " + entry["card"])
+	config.free()
+	return not current_test_failed
+
+func test_archetype_power_loads_from_deck_json() -> bool:
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	var loaded: bool = config.load_deck_from_file("res://DeckData/Punglynd.json")
+	assert_test_true(loaded, "Punglynd's deck JSON must load")
+	if loaded:
+		var abilities: Array[LingeringEffect] = ArchetypeEffectLibrary.create_abilities(config.current_archetype_power)
+		assert_test_equal(abilities.size(), 1, "The JSON archetype power must build one ability")
+		if not abilities.is_empty():
+			var ability: LingeringEffect = abilities[0]
+			assert_test_equal(ability.game_event_trigger, TriggeredAbility.GameEventType.OPPONENT_TURN_END, "Trigger must come from the deck JSON")
+			assert_test_equal(ability.effect_type, EffectType.Type.ADD_KEYWORD, "Effect type must come from the deck JSON")
+			assert_test_equal(ability.effect_parameters, config.current_archetype_power["effect_parameters"], "Effect parameters must come from the deck JSON")
+			assert_test_false(ability.one_shot, "The archetype power must remain repeatable")
+			assert_test_true(ability.exhausts_on_use, "The archetype power must exhaust when used")
+			assert_test_true(ability.refreshes_on_turn_start, "The archetype power must refresh at turn start")
 	config.free()
 	return not current_test_failed
 
@@ -16704,11 +16956,15 @@ func test_rest_fighter_moved_to_camp_on_strike() -> bool:
 	var fighter: CardData = _rest_scenario_creature("Retreating On Strike", GameZone.e.COMBAT_PLAYER_1, true, 9)
 	fighter.receiveDamage(2)
 	var ability: TriggeredAbility = _rest_scenario_move_on_event(fighter, fighter, TriggeredAbility.GameEventType.STRIKE)
+	var rested: Array[CardData] = []
+	game.card_rested.connect(func(card: CardData) -> void: rested.append(card))
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	ability.effect_parameters.erase("Targets")
-	if not assert_test_equal(game.game_data.get_card_zone(fighter), GameZone.e.LOCATION_1_PLAYER_CAMP, "The fighter should move into camp during its strike"):
+	if not assert_test_equal(game.game_data.get_card_zone(fighter), GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"The fighter should return to camp before the strike trigger resolves"):
 		return false
-	return assert_test_equal(fighter.getDamage(), 1, "A fighter in camp at the rest check should heal")
+	return assert_test_equal([fighter.getDamage(), fighter in rested], [2, false],
+		"A strike trigger resolves after the combat rest check, so the fighter does not heal")
 
 func test_rest_creature_moved_from_camp_to_combat() -> bool:
 	_rest_scenario_creature("Combat Anchor", GameZone.e.COMBAT_PLAYER_1, true, 1)
@@ -21447,17 +21703,17 @@ func _check_death_valid_card_exit_power(runtime: MatchRuntime, boosted: bool,
 		[1 if should_trigger else 0, 0],
 		"Boosted death triggers once; unboosted death is the negative control")
 
-class _AnyTriggerTargetPresentation extends _TargetRangePresentation:
+class _AnyTriggerTargetPresentation extends _CheckpointTargetPresentation:
 	var runtime_to_mutate: MatchRuntime
 	var remove_after_selection: CardData
+	var moved_after_selection: Array[bool] = []
 
-	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
-		var answer: Variant = await super.select_cards(session, request)
-		if runtime_to_mutate and remove_after_selection and answer is Array \
-				and remove_after_selection in answer:
-			await runtime_to_mutate.execute_move_card(
-				remove_after_selection, GameZone.e.GRAVEYARD_PLAYER)
-		return answer
+	func present_queued_trigger(session: InteractionCoordinator.Session, identity: RefCounted,
+			source: CardData, text: Variant = null, origin: Variant = null) -> bool:
+		if runtime_to_mutate and remove_after_selection:
+			moved_after_selection.append(await runtime_to_mutate.execute_move_card(
+				remove_after_selection, GameZone.e.GRAVEYARD_PLAYER))
+		return await super.present_queued_trigger(session, identity, source, text, origin)
 
 func test_lki_triggered_any_targets_battlefield_and_revalidate() -> bool:
 	for scenario: String in ["any", "removed", "empty", "filtered"]:
@@ -21465,6 +21721,7 @@ func test_lki_triggered_any_targets_battlefield_and_revalidate() -> bool:
 		var runtime := MatchRuntime.new(port)
 		port.runtime_to_mutate = runtime
 		var passed: bool = await _check_triggered_any_target_case(runtime, port, scenario)
+		port.runtime_to_mutate = null
 		runtime.shutdown()
 		if not passed:
 			return false
@@ -21523,25 +21780,36 @@ func _check_triggered_any_target_case(runtime: MatchRuntime,
 	else:
 		await runtime.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, source)
 	var queued: Array[ResolvableQueue.QueuedResolvable] = runtime.trigger_queue.get_all_resolvables()
+	if not assert_test_equal(queued.size(), 1,
+			"The triggered ability remains unprepared while its batch collects: " + scenario):
+		return false
+	if not assert_test_true(port.target_requests.is_empty() and not queued[0].targets_prepared
+			and not queued[0].event_context.has("Targets"),
+			"Target choice must not run while the batch is collecting: " + scenario):
+		return false
+	var published: Array = []
+	runtime.trigger_queue.resolvable_added.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry == queued[0]:
+			published.append([entry.targets_prepared, entry.event_context.get("Targets", []).duplicate()]))
 	if scenario == "empty":
-		if not assert_test_equal(queued.size(), 0,
-				"An Any-target trigger with no battlefield candidates must not enqueue an invalid target"):
-			return false
 		runtime.event_batch_depth -= 1
 		await runtime.resolve_queue()
-		return assert_test_equal([source.current_zone, port.target_requests.size(),
+		return assert_test_equal([source.current_zone, port.target_requests.size(), published,
 				runtime.trigger_queue.size()],
-			[GameZone.e.GRAVEYARD_PLAYER, 0, 0],
-			"An empty battlefield target pool must resolve without prompting or affecting a card")
-	if not assert_test_equal(queued.size(), 1,
-			"Attack must enqueue one target-selecting ability: " + scenario):
-		return false
+			[GameZone.e.GRAVEYARD_PLAYER, 0, [], 0],
+			"An empty target pool must discard the unprepared trigger without prompting or publication")
 	if not assert_test_true(queued[0].source_card_data == queued_source
 			and queued[0].event_context.get("TriggeredCardData") == source,
 			"Queued target ability must remain bound to its true event source: " + scenario):
 		return false
 	runtime.event_batch_depth -= 1
 	await runtime.resolve_queue()
+	if not assert_test_equal(published, [[true, [chosen]]],
+			"The checkpoint must freeze the chosen target before publishing: " + scenario):
+		return false
+	if scenario == "removed" and not assert_test_equal(port.moved_after_selection, [true],
+			"The selected target must leave during presentation, before effect resolution"):
+		return false
 	if scenario in ["any", "removed"]:
 		if not assert_test_equal(port.target_requests.size(), 1,
 				"Any must prompt once using the live battlefield pool: " + scenario):

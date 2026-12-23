@@ -57,6 +57,9 @@ func should_present_triggers() -> bool:
 func capture_combat_lingering_origin(_source: CardData, _location_index: int) -> Variant:
 	return null
 
+func capture_trigger_presentation(_source: CardData, _text: Variant, _origin: Variant) -> Dictionary:
+	return {}
+
 ## Queue notifications are synchronous and must never wait for presentation.
 ## The identity is one occurrence, or a shared printed-trigger ticket.
 func queue_trigger_presentation(_identity: RefCounted, _source: CardData,

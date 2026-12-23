@@ -319,6 +319,7 @@ func begin_test_card_scope(manager: BaseTestManager) -> bool:
 		"card_pools": CardLoaderAL.card_pools,
 		"deck_building_data": DeckConfigAL.player_deck_building_data,
 		"deck_archetype": DeckConfigAL.current_archetype_id,
+		"deck_archetype_power": DeckConfigAL.current_archetype_power.duplicate(true),
 	}
 	_card_scope_owner_id = manager.get_instance_id()
 	CardLoaderAL.cardData = fixture_pools["card_data"]
@@ -331,6 +332,7 @@ func begin_test_card_scope(manager: BaseTestManager) -> bool:
 	# Tests opt into deck configuration explicitly rather than inheriting it.
 	DeckConfigAL.player_deck_building_data = null
 	DeckConfigAL.current_archetype_id = ""
+	DeckConfigAL.current_archetype_power = {}
 	return true
 
 func end_test_card_scope(manager: BaseTestManager) -> void:
@@ -349,6 +351,7 @@ func _restore_card_pools() -> void:
 	CardLoaderAL.card_pools = _saved_card_pools["card_pools"]
 	DeckConfigAL.player_deck_building_data = _saved_card_pools["deck_building_data"]
 	DeckConfigAL.current_archetype_id = _saved_card_pools["deck_archetype"]
+	DeckConfigAL.current_archetype_power = _saved_card_pools["deck_archetype_power"]
 	_saved_card_pools = {}
 	_card_scope_owner_id = 0
 
