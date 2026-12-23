@@ -1,61 +1,37 @@
 extends Object
 class_name ArchetypeEffectLibrary
 
-## Registry of archetype passive abilities.
-## Each archetype defines one or more LingeringEffect objects that are
-## registered as persistent, invisible lingering effects at game start.
-##
-## Adding a new archetype:
-##   1. Add an entry to _REGISTRY below.
-##   2. Write a static func _create_<archetype>_abilities() -> Array[LingeringEffect].
-##
-## The archetype ID is the lowercase name from the deck JSON ("name" field lowercased).
+## Builds and registers the passive ability configured by a deck's JSON definition.
 
-static func create_and_register(archetype_id: String, game: MatchRuntime) -> void:
-	if archetype_id.is_empty():
-		return
-
-	var abilities: Array[LingeringEffect] = _build(archetype_id)
-	for ability: LingeringEffect in abilities:
+static func create_and_register(configuration: Dictionary, game: MatchRuntime) -> void:
+	for ability: LingeringEffect in create_abilities(configuration):
 		game.lingering_controller.register(ability)
 
-# ---------------------------------------------------------------------------
-# Internal dispatch
-# ---------------------------------------------------------------------------
+static func create_abilities(configuration: Dictionary) -> Array[LingeringEffect]:
+	var result: Array[LingeringEffect] = []
+	if configuration.is_empty():
+		return result
+	var trigger_name: String = configuration.get("trigger", "")
+	var trigger_value: int = TriggeredAbility.GameEventType.get(trigger_name, -1)
+	var effect_name: String = configuration.get("effect", "")
+	var effect_type: EffectType.Type = EffectType.string_to_type(effect_name)
+	var source_name: String = configuration.get("source_name", "")
+	var effect_parameters: Variant = configuration.get("effect_parameters")
+	if trigger_value < 0 or effect_type == EffectType.Type.NONE or source_name.strip_edges().is_empty() \
+			or typeof(effect_parameters) != TYPE_DICTIONARY:
+		push_error("ArchetypeEffectLibrary: invalid archetype power configuration")
+		return result
+	for field: String in ["one_shot", "exhausts_on_use", "refreshes_on_turn_start"]:
+		if typeof(configuration.get(field)) != TYPE_BOOL:
+			push_error("ArchetypeEffectLibrary: invalid archetype power configuration")
+			return result
 
-static func _build(archetype_id: String) -> Array[LingeringEffect]:
-	match archetype_id:
-		"punglynd":
-			return _create_punglynd_abilities()
-		_:
-			push_warning("ArchetypeEffectLibrary: no abilities defined for archetype '%s'" % archetype_id)
-			return []
-
-# ---------------------------------------------------------------------------
-# Punglynd – "Dark Whisper"
-# After the opponent's main phase, add Corrupted to a random opposing creature.
-# ---------------------------------------------------------------------------
-
-static func _create_punglynd_abilities() -> Array[LingeringEffect]:
-	# Phantom source card that acts as the ability's owner for the whole game.
 	var source: CardData = CardData.new()
-	source.cardName = "Punglynd Archetype Power"
-
-	var ability: LingeringEffect = LingeringEffect.new(
-		source,
-		TriggeredAbility.GameEventType.OPPONENT_TURN_END,
-		EffectType.Type.ADD_KEYWORD
-	)
-	ability.one_shot = false
-	ability.exhausts_on_use = true
-	ability.refreshes_on_turn_start = true
-	ability.effect_parameters = {
-		"KW":          "Corrupted",
-		"Duration":    "Permanent",
-		"ValidCards":  "Creature.Opponent",
-		"NumCard":     1,
-		"Choice":      "Random",
-	}
-
-	var result: Array[LingeringEffect] = [ability]
+	source.cardName = source_name
+	var ability: LingeringEffect = LingeringEffect.new(source, trigger_value, effect_type)
+	ability.one_shot = configuration["one_shot"]
+	ability.exhausts_on_use = configuration["exhausts_on_use"]
+	ability.refreshes_on_turn_start = configuration["refreshes_on_turn_start"]
+	ability.effect_parameters = effect_parameters.duplicate(true)
+	result.append(ability)
 	return result

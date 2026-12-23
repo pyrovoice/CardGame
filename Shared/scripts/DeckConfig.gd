@@ -4,6 +4,7 @@ extends Node
 
 var player_deck_building_data: PlayerDeckBuildingData = null
 var current_archetype_id: String = ""
+var current_archetype_power: Dictionary = {}
 
 func setup_default_decks() -> void:
 	load_deck_from_file("res://DeckData/Punglynd.json")
@@ -30,6 +31,12 @@ func load_deck_from_file(path: String) -> bool:
 	if typeof(data.get("name")) != TYPE_STRING or typeof(data.get("limits")) != TYPE_ARRAY or typeof(data.get("cards")) != TYPE_ARRAY:
 		push_error("DeckConfig: expected name, limits and cards in '%s'" % path)
 		return false
+	var archetype_power: Dictionary = {}
+	if data.has("archetype_power"):
+		if not _is_valid_archetype_power(data["archetype_power"]):
+			push_error("DeckConfig: invalid archetype_power in '%s'" % path)
+			return false
+		archetype_power = data["archetype_power"].duplicate(true)
 
 	# Build separately so a malformed file never replaces the previous configuration.
 	var building_data: PlayerDeckBuildingData = PlayerDeckBuildingData.new()
@@ -58,8 +65,24 @@ func load_deck_from_file(path: String) -> bool:
 		building_data.add_configured_card(card_name, int(entry["count"]))
 
 	current_archetype_id = (data["name"] as String).to_lower()
+	current_archetype_power = archetype_power
 	player_deck_building_data = building_data
 	return true
+
+func _is_valid_archetype_power(value: Variant) -> bool:
+	if typeof(value) != TYPE_DICTIONARY:
+		return false
+	var power: Dictionary = value
+	if typeof(power.get("source_name")) != TYPE_STRING or (power["source_name"] as String).strip_edges().is_empty():
+		return false
+	if typeof(power.get("trigger")) != TYPE_STRING or not TriggeredAbility.GameEventType.has(power["trigger"]):
+		return false
+	if typeof(power.get("effect")) != TYPE_STRING or not EffectType.is_valid_string(power["effect"]):
+		return false
+	for field: String in ["one_shot", "exhausts_on_use", "refreshes_on_turn_start"]:
+		if typeof(power.get(field)) != TYPE_BOOL:
+			return false
+	return typeof(power.get("effect_parameters")) == TYPE_DICTIONARY
 
 func _is_valid_count(value: Variant) -> bool:
 	# JSON numbers can be parsed as floats, including integer-valued numbers.
@@ -88,6 +111,8 @@ func _parse_rarity(rarity_str: String) -> CardData.Rarity:
 
 func clear_decks() -> void:
 	player_deck_building_data = null
+	current_archetype_id = ""
+	current_archetype_power = {}
 
 func has_deck_configuration() -> bool:
 	return player_deck_building_data != null

@@ -9,7 +9,11 @@ var combat_slot_indicators: Array[CombatSlotIndicator] = []
 ## distinct ticket/occurrence key and never replace another source occurrence.
 var _trigger_cards: Dictionary = {}
 var _pending_trigger_order: Array[RefCounted] = []
+var _trigger_stack_order: Array[RefCounted] = []
 var _pending_trigger_animations: Dictionary = {}
+var _trigger_stack_targets: Dictionary = {}
+var _direct_stack_triggers: Dictionary = {}
+var _resolving_stack_triggers: Dictionary = {}
 var _fading_trigger_cards: Array[Card] = []
 var _queued_hidden_casts: Dictionary = {}
 var _game: Game:
@@ -107,10 +111,12 @@ func queue_trigger_presentation(identity: RefCounted, source: CardData,
 	if origin is Vector3:
 		card.global_position = origin
 	else:
-		card.position = GameView.CASTING_POSITION
+		card.position = GameView.QUEUE_STACK_POSITION
+		_direct_stack_triggers[identity] = true
 	_trigger_cards[identity] = card
 	_pending_trigger_order.append(identity)
-	_layout_pending_triggers()
+	_trigger_stack_order.append(identity)
+	_layout_trigger_stack()
 
 func reorder_queued_trigger(identity: RefCounted) -> void:
 	if not _pending_trigger_order.has(identity):
@@ -120,43 +126,63 @@ func reorder_queued_trigger(identity: RefCounted) -> void:
 		return
 	_pending_trigger_order.erase(identity)
 	_pending_trigger_order.append(identity)
-	_layout_pending_triggers()
+	_trigger_stack_order.erase(identity)
+	_trigger_stack_order.append(identity)
+	_layout_trigger_stack()
 
-func _layout_pending_triggers() -> void:
-	for index: int in range(_pending_trigger_order.size()):
-		var identity: RefCounted = _pending_trigger_order[index]
+func _layout_trigger_stack() -> void:
+	for index: int in range(_trigger_stack_order.size()):
+		var identity: RefCounted = _trigger_stack_order[index]
 		var card: Card = _trigger_cards.get(identity) as Card
 		if not is_instance_valid(card):
 			push_error("PromptCoordinator: missing pending trigger card")
 			continue
-		# Newer entries lie farther left and above older cards in the fan.
-		var target: Vector3 = GameView.CASTING_POSITION + Vector3(
-			-0.8 - index * 0.28, 0.02 + index * 0.015, -0.15 - index * 0.08)
-		_pending_trigger_animations[identity] = card.getAnimator().present_cast_position(target)
+		if _resolving_stack_triggers.has(identity):
+			continue
+		var target: Vector3 = _queue_stack_position(index)
+		if _direct_stack_triggers.has(identity):
+			card.position = target
+			_pending_trigger_animations.erase(identity)
+		elif not _trigger_stack_targets.has(identity):
+			_pending_trigger_animations[identity] = card.getAnimator().present_cast_position(target)
+		elif _trigger_stack_targets[identity] != target:
+			var animation: CardAnimator.Playback = _pending_trigger_animations.get(identity)
+			if animation and animation.status == CardAnimator.Playback.Status.RUNNING:
+				_pending_trigger_animations[identity] = card.getAnimator().present_cast_position(target)
+			else:
+				card.position = target
+		_trigger_stack_targets[identity] = target
+
+func _queue_stack_position(index: int) -> Vector3:
+	return GameView.QUEUE_STACK_POSITION + Vector3(-0.08 * index, 0.01 * index, -0.025 * index)
 
 func discard_trigger_presentation(identity: RefCounted) -> void:
 	var card: Card = _trigger_cards.get(identity) as Card
 	_trigger_cards.erase(identity)
-	var was_pending: bool = _pending_trigger_order.has(identity)
 	_pending_trigger_order.erase(identity)
+	_trigger_stack_order.erase(identity)
 	_pending_trigger_animations.erase(identity)
+	_trigger_stack_targets.erase(identity)
+	_direct_stack_triggers.erase(identity)
+	_resolving_stack_triggers.erase(identity)
+	_fading_trigger_cards.erase(card)
 	_restore_queued_casts(identity)
 	CardPresentation.release_view(card)
-	if was_pending:
-		_layout_pending_triggers()
+	_layout_trigger_stack()
 
 func clear_trigger_presentations() -> void:
 	var cards: Array = _trigger_cards.values()
-	var fading: Array[Card] = _fading_trigger_cards.duplicate()
 	for identity: RefCounted in _queued_hidden_casts.keys():
 		_restore_queued_casts(identity)
 	_trigger_cards.clear()
 	_pending_trigger_order.clear()
+	_trigger_stack_order.clear()
 	_pending_trigger_animations.clear()
+	_trigger_stack_targets.clear()
+	_direct_stack_triggers.clear()
+	_resolving_stack_triggers.clear()
 	_fading_trigger_cards.clear()
 	for card: Card in cards:
-		CardPresentation.release_view(card)
-	for card: Card in fading:
 		CardPresentation.release_view(card)
 
 func present_queued_trigger(session: InteractionCoordinator.Session, identity: RefCounted) -> bool:
@@ -168,7 +194,7 @@ func present_queued_trigger(session: InteractionCoordinator.Session, identity: R
 			discard_trigger_presentation(identity))
 	_hide_queued_casts(session, identity)
 	_game.game_view.set_session_action_buttons(session, null, null)
-	# All enqueued cards must reach the fan before the top card resolves.
+	# All triggers in this window must reach the visible stack before resolving.
 	while session.is_open and not _pending_trigger_animations.is_empty():
 		var animations: Dictionary = _pending_trigger_animations.duplicate()
 		for key: RefCounted in animations:
@@ -188,26 +214,41 @@ func present_queued_trigger(session: InteractionCoordinator.Session, identity: R
 	if not is_instance_valid(card):
 		push_error("PromptCoordinator: resolving trigger card is missing")
 		return false
+	var stack_index: int = _trigger_stack_order.find(identity)
+	if stack_index < 0:
+		push_error("PromptCoordinator: resolving trigger is missing its stack slot")
+		return false
 	_pending_trigger_order.erase(identity)
-	_layout_pending_triggers()
-	var resolving_animation: CardAnimator.Playback = card.getAnimator().present_cast_position(GameView.CASTING_POSITION)
-	var completed: bool = await resolving_animation.wait()
-	return completed and session.is_open
+	_resolving_stack_triggers[identity] = true
+	var animation: CardAnimator.Playback = card.getAnimator().hold_presentation()
+	return await animation.wait() and session.is_open
 
 func finish_queued_trigger(identity: RefCounted, effect_resolved: bool) -> void:
 	var card: Card = _trigger_cards.get(identity) as Card
 	if not is_instance_valid(card):
 		push_error("PromptCoordinator: finishing unknown queued trigger")
 		return
-	_trigger_cards.erase(identity)
+	_pending_trigger_order.erase(identity)
 	_restore_queued_casts(identity)
 	if not effect_resolved:
+		_trigger_cards.erase(identity)
+		_trigger_stack_order.erase(identity)
+		_trigger_stack_targets.erase(identity)
+		_direct_stack_triggers.erase(identity)
+		_resolving_stack_triggers.erase(identity)
+		_layout_trigger_stack()
 		CardPresentation.release_view(card)
 		return
 	_fading_trigger_cards.append(card)
 	var fade: Tween = card.getAnimator().fade_out(0.5)
 	fade.finished.connect(func() -> void:
 		_fading_trigger_cards.erase(card)
+		_trigger_cards.erase(identity)
+		_trigger_stack_order.erase(identity)
+		_trigger_stack_targets.erase(identity)
+		_direct_stack_triggers.erase(identity)
+		_resolving_stack_triggers.erase(identity)
+		_layout_trigger_stack()
 		CardPresentation.release_view(card), CONNECT_ONE_SHOT)
 
 func _hide_queued_casts(session: InteractionCoordinator.Session, identity: RefCounted) -> void:
@@ -256,11 +297,12 @@ func present_trigger(session: InteractionCoordinator.Session, source: CardData, 
 	_game.game_view.set_session_action_buttons(session, null, null)
 	if origin is Vector3:
 		card.global_position = origin
-		var animation: CardAnimator.Playback = card.getAnimator().present_cast_position(GameView.CASTING_POSITION)
+		var animation: CardAnimator.Playback = card.getAnimator().present_cast_position(
+			GameView.QUEUE_STACK_POSITION)
 		if not await animation.wait() or not session.is_open:
 			return false
 	else:
-		card.position = GameView.CASTING_POSITION
+		card.position = GameView.QUEUE_STACK_POSITION
 	if not session.is_open:
 		return false
 	var previous: Card = _trigger_cards.get(source) as Card

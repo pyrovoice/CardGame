@@ -68,6 +68,7 @@ var _movement_reveal_callbacks: Dictionary[CardData, Callable] = {}
 var _opponent_formation_snapshot: Array = []
 var _formation_previews_ready: bool = false
 var _opponent_camp_windows: Dictionary[GridContainer3D, VisualOverflowWindow] = {}
+var _pending_hand_draws: Dictionary[CardData, Dictionary] = {}
 var _pending_lieutenant_draws: Dictionary[CardData, Dictionary] = {}
 
 const LIEUTENANT_HAND_ZONES: Array[GameZone.e] = [
@@ -201,6 +202,7 @@ func _exit_tree() -> void:
 	_combat_presentation_exiting = true
 	_disconnect_combat_cancellation()
 	_cancel_combat_playbacks()
+	_pending_hand_draws.clear()
 	_cancel_all_lieutenant_draws()
 	_card_views.clear()
 	_movement_reveal_callbacks.clear()
@@ -283,7 +285,7 @@ func show_command_rejection(command: PlayerCommand) -> void:
 		show_floating_text(Vector3.ZERO, command.reason, Color.ORANGE, get_parent())
 
 const CARD_SCENE = preload("res://Game/scenes/Card.tscn")
-const CASTING_POSITION := Vector3(2.5, 1.4, 1)
+const QUEUE_STACK_POSITION := Vector3(2.5, 1.4, 1)
 const SELECTION_POSITION := Vector3(3.1, 1.4, 1)
 
 # Container visualizer instance (created on demand)
@@ -388,6 +390,8 @@ func _on_combat_positions_changed(zone: GameZone.e) -> void:
 func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool) -> void:
 	if GameZone.is_combat_zone(zone):
 		refresh_combat_strength_totals()
+	if not added and zone in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_COMMANDER]:
+		_pending_hand_draws.erase(card)
 	if zone not in LIEUTENANT_HAND_ZONES:
 		return
 	if not added:
@@ -421,6 +425,11 @@ func _sync_lieutenant_hand_count(zone: GameZone.e) -> void:
 	combat_zones[index].lieutenant_hand_count_label.text = str(count)
 
 func _on_draw_cancellation_changed() -> void:
+	for card: CardData in _pending_hand_draws.keys():
+		var pending: Dictionary = _pending_hand_draws[card]
+		var scope: InteractionCoordinator.CancellationScope = pending["scope"]
+		if scope.is_cancelled():
+			_settle_pending_hand_draw(card)
 	for card: CardData in _pending_lieutenant_draws.keys():
 		var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
 		if pending.is_empty():
@@ -430,6 +439,8 @@ func _on_draw_cancellation_changed() -> void:
 			_cancel_lieutenant_draw(card)
 
 func _on_game_reset() -> void:
+	for card: CardData in _pending_hand_draws.keys():
+		_settle_pending_hand_draw(card)
 	_cancel_all_lieutenant_draws()
 	for zone: GameZone.e in LIEUTENANT_HAND_ZONES:
 		_sync_lieutenant_hand_count(zone)
@@ -453,6 +464,26 @@ func _cancel_lieutenant_draw(card: CardData) -> void:
 	_sync_lieutenant_hand_count(pending["zone"])
 	if playback:
 		playback.call_deferred("finish", CardAnimator.Playback.Status.CANCELLED)
+
+func _settle_pending_hand_draw(card: CardData) -> void:
+	var pending: Dictionary = _pending_hand_draws.get(card, {})
+	_pending_hand_draws.erase(card)
+	if pending.is_empty() or card.zone_revision != pending["revision"] or card.current_zone != pending["zone"]:
+		return
+	var view: Card = get_card_view(card)
+	var hand: CardHand = get_zone_container(pending["zone"]) as CardHand
+	if not is_instance_valid(view) or not hand:
+		push_error("GameView: cannot settle a pending draw without its card view and hand")
+		return
+	if view.get_parent() != hand:
+		GameUtility.reparentWithoutMoving(view, hand)
+	if pending["zone"] == GameZone.e.HAND_PLAYER:
+		view.setFlip(true)
+	var positions: Dictionary[Card, Vector3] = hand.get_card_positions()
+	if positions.has(view):
+		view.position = positions[view]
+	view.card_representation.position = Vector3.ZERO
+	hand.request_group_refresh()
 
 func _related_overflow_grids(grid: GridContainer3D, window: VisualOverflowWindow = null) -> Array[GridContainer3D]:
 	var related: Array[GridContainer3D] = []
@@ -812,7 +843,7 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 		# Set card size based on zone: cards in hand are big, everywhere else is small
 		if not (zone_container is CardHand):
 			if card_data and card_data.isToken and GameZone.is_in_play(zone):
-				card.card_representation.global_position = game.to_global(CASTING_POSITION)
+				card.card_representation.global_position = game.to_global(QUEUE_STACK_POSITION)
 				card.getAnimator().settle_to_slot()
 			else:
 				card.getAnimator().make_small()
@@ -1397,14 +1428,14 @@ func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone:
 		if grid:
 			_refresh_grid_layout(grid)
 
-## Animate card to casting position
+## Animate card to the visible queue stack
 func animate_casting_preparation(card: Card, is_facedown: bool) -> bool:
 	if headless:
 		return true
 	if card.get_parent() == player_hand:
 		player_hand.reveal_card_for_presentation(card)
 	GameUtility.reparentCardWithoutMovingRepresentation(card, get_parent())
-	return await card.getAnimator().cast_position(CASTING_POSITION, is_facedown).wait()
+	return await card.getAnimator().cast_position(QUEUE_STACK_POSITION, is_facedown).wait()
 
 ## Restore cancelled card to its original location
 func restore_cancelled_card(card: Card, original_parent: Node) -> void:
@@ -1425,6 +1456,8 @@ func show_floating_text(position: Vector3, text: String, color: Color, game_node
 func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
 	if headless:
 		return
+	if card_data.current_zone != destination:
+		return
 	if destination in LIEUTENANT_HAND_ZONES:
 		var lieutenant_deck: Deck = get_zone_container(origin) as Deck
 		if not lieutenant_deck or not get_zone_container(destination):
@@ -1444,9 +1477,19 @@ func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: Ga
 		if not card_view:
 			return
 		add_child(card_view)
+	else:
+		card_view.getAnimator().cancel_animation()
+		if card_view.get_parent() != self:
+			GameUtility.reparentWithoutMoving(card_view, self)
 	card_view.global_position = source_deck.global_position
-	GameUtility.reparentWithoutMoving(card_view, hand)
+	card_view.card_representation.position = Vector3.ZERO
+	_pending_hand_draws[card_data] = {
+		"zone": destination, "revision": card_data.zone_revision,
+		"scope": (get_parent() as Game).interactions.cancellation_scope()
+	}
 	source_deck.update_size()
+	if (_pending_hand_draws[card_data]["scope"] as InteractionCoordinator.CancellationScope).is_cancelled():
+		_settle_pending_hand_draw(card_data)
 
 func begin_combat() -> void:
 	if _collecting_combat:
@@ -1688,7 +1731,9 @@ func present_resolved_events(records: Array, allow_auto_scroll: bool = true) -> 
 				and record.get("data", {}).has("presentation")) \
 				or (event_type == EffectType.Type.MOVE_CARD and record.get("data", {}).get("deck_to_hand", false))):
 			var card: Card = get_card_view(_presentation_card(record))
-			if is_instance_valid(card) and card.get_parent() == player_hand:
+			var player_draw: bool = event_type == EffectType.Type.MOVE_CARD \
+				and record.get("data", {}).get("destination_zone") == GameZone.e.HAND_PLAYER
+			if is_instance_valid(card) and (card.get_parent() == player_hand or player_draw):
 				card.hand_presentation_count += 1
 				hand_cards_reserved = true
 				if event_type == EffectType.Type.MOVE_CARD:
@@ -1775,6 +1820,11 @@ func _present_deck_to_hand_events(records: Array) -> void:
 				var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
 				if pending.is_empty() or pending["revision"] != data.get("zone_revision", -1):
 					continue
+			else:
+				var pending: Dictionary = _pending_hand_draws.get(card, {})
+				if pending.is_empty() or pending["revision"] != data.get("zone_revision", -1) \
+						or pending["zone"] != destination:
+					continue
 			if card.current_zone == destination and card not in seen:
 				seen.append(card)
 				entries.append(data)
@@ -1783,6 +1833,8 @@ func _present_deck_to_hand_events(records: Array) -> void:
 		if destination in LIEUTENANT_HAND_ZONES:
 			_start_lieutenant_draw_animations(entries, destination)
 			continue
+		for data: Dictionary in entries:
+			_pending_hand_draws.erase(data["target"])
 		var hand: CardHand = get_zone_container(destination) as CardHand
 		if not hand:
 			push_error("GameView: unable to present deck-to-hand events for invalid zones")

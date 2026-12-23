@@ -55,6 +55,7 @@ var _pending_presentations: Dictionary = {}
 
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
+	trigger_queue.resolvable_collected.connect(_on_resolvable_collected)
 	trigger_queue.resolvable_added.connect(_on_resolvable_added)
 	trigger_queue.resolvable_discarded.connect(_on_resolvable_discarded)
 	trigger_queue.cleared.connect(_on_queue_cleared)
@@ -64,6 +65,7 @@ func shutdown() -> void:
 	trigger_queue.clear()
 	if _game.interactions.changed.is_connected(_on_interaction_changed):
 		_game.interactions.changed.disconnect(_on_interaction_changed)
+	trigger_queue.resolvable_collected.disconnect(_on_resolvable_collected)
 	trigger_queue.resolvable_added.disconnect(_on_resolvable_added)
 	trigger_queue.resolvable_discarded.disconnect(_on_resolvable_discarded)
 	trigger_queue.cleared.disconnect(_on_queue_cleared)
@@ -94,6 +96,12 @@ func _trigger_descriptor(queued: ResolvableQueue.QueuedResolvable) -> Dictionary
 		return {}
 	return {"text": text, "origin": origin}
 
+func _on_resolvable_collected(queued: ResolvableQueue.QueuedResolvable) -> void:
+	var descriptor: Dictionary = _trigger_descriptor(queued)
+	if not descriptor.is_empty():
+		queued.presentation_snapshot = _game.presentation.capture_trigger_presentation(
+			queued.source_card_data, descriptor["text"], descriptor["origin"])
+
 func _on_resolvable_added(queued: ResolvableQueue.QueuedResolvable) -> void:
 	var descriptor: Dictionary = _trigger_descriptor(queued)
 	if descriptor.is_empty():
@@ -110,8 +118,9 @@ func _on_resolvable_added(queued: ResolvableQueue.QueuedResolvable) -> void:
 	if not pending.announced and not (ticket and ticket.acknowledged) \
 			and not pending.scope.is_cancelled():
 		pending.announced = true
-		_game.presentation.queue_trigger_presentation(identity, queued.source_card_data,
-			descriptor["text"], descriptor["origin"])
+		_game.presentation.queue_trigger_presentation(identity,
+			queued.presentation_snapshot.get("source", queued.source_card_data),
+			descriptor["text"], queued.presentation_snapshot.get("origin", descriptor["origin"]))
 	elif pending.announced and not pending.presenting:
 		_game.presentation.reorder_queued_trigger(identity)
 
@@ -204,7 +213,7 @@ func _state_snapshot() -> Array:
 	return state
 
 func _settle_state_checks() -> void:
-	if not state_checks_pending or state_defer_depth > 0:
+	if not state_checks_pending or state_defer_depth > 0 or is_checking_state:
 		return
 	is_checking_state = true
 	state_checks_pending = false
@@ -216,6 +225,13 @@ func _settle_state_checks() -> void:
 	is_checking_state = false
 	if not _game.is_gameplay_cancelled():
 		_game.presentation.refresh_combat_strength_totals()
+
+func settle_combat_state_checks() -> void:
+	while not _game.is_gameplay_cancelled() and state_defer_depth == 0 \
+			and _game.outcomes.has_advanceable_captures():
+		await _game.outcomes.advance_capture()
+	if not _game.is_gameplay_cancelled():
+		await _settle_state_checks()
 
 func resolve_queue() -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
@@ -230,7 +246,6 @@ func resolve_queue() -> void:
 		_on_interaction_changed()
 		_game.outcomes.cancel_pending_captures()
 		return
-	trigger_queue.publish_batches()
 	if trigger_queue.is_collecting() or effect_depth > 0 or event_batch_depth > 0 \
 			or is_checking_state or is_resolving_triggers:
 		return
@@ -249,7 +264,7 @@ func resolve_immediate(cancellation: InteractionCoordinator.CancellationScope) -
 		return
 	_resolving_immediate = true
 	while not cancellation.is_cancelled():
-		var unprepared: ResolvableQueue.QueuedResolvable = trigger_queue.next_unprepared()
+		var unprepared: ResolvableQueue.QueuedResolvable = trigger_queue.next_unprepared_immediate()
 		if unprepared:
 			if not await _game.abilities.prepare_queued_targets(unprepared, _game):
 				trigger_queue.discard_resolvable(unprepared)
@@ -259,6 +274,17 @@ func resolve_immediate(cancellation: InteractionCoordinator.CancellationScope) -
 			break
 		await _execute_queued_ability(queued)
 	_resolving_immediate = false
+
+func _prepare_waiting_triggers(cancellation: InteractionCoordinator.CancellationScope) -> void:
+	while not cancellation.is_cancelled():
+		await resolve_immediate(cancellation)
+		if state_checks_pending and state_defer_depth == 0:
+			return
+		var unprepared: ResolvableQueue.QueuedResolvable = trigger_queue.next_unprepared_pending()
+		if not unprepared:
+			return
+		if not await _game.abilities.prepare_queued_targets(unprepared, _game):
+			trigger_queue.discard_resolvable(unprepared)
 
 func _execute_queued_ability(queued: ResolvableQueue.QueuedResolvable) -> void:
 	var previous: Dictionary = _game.combat.ending_context()
@@ -292,6 +318,11 @@ func _drain_queue(cancellation: InteractionCoordinator.CancellationScope) -> voi
 			await _game.outcomes.advance_capture()
 			continue
 		await resolve_immediate(cancellation)
+		if state_checks_pending and state_defer_depth == 0:
+			continue
+		await _prepare_waiting_triggers(cancellation)
+		if state_checks_pending and state_defer_depth == 0:
+			continue
 		trigger_queue.publish_batches()
 		if trigger_queue.is_collecting() or cancellation.is_cancelled():
 			return

@@ -58,13 +58,13 @@ func _trigger_display(previous: Card = null) -> Card:
 
 func _wait_for_trigger_display(previous: Card = null) -> Card:
 	for attempt: int in range(300):
-		# Resolving occurrences have left the fan but retain their identity until
-		# their effect finishes. Otherwise the top pending occurrence is next.
+		# Resolving occurrences leave the pending order but keep their stack slot
+		# until their presentation fades.
 		var order: Array[RefCounted] = game.prompts._pending_trigger_order
 		var resolving: bool = false
 		for identity: RefCounted in game.prompts._trigger_cards:
 			var active: Card = game.prompts._trigger_cards[identity]
-			if identity not in order:
+			if identity not in order and active not in game.prompts._fading_trigger_cards:
 				resolving = true
 				if active != previous:
 					return active
@@ -85,6 +85,52 @@ func _wait_for_trigger_release() -> bool:
 func _start_trigger_drain(completed: Array[bool]) -> void:
 	await game.resolve_queue()
 	completed.append(true)
+
+func test_turn_start_window_shows_phase_and_draw_triggers_together() -> bool:
+	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Turn window witness\nTypes:Creature\nPower:1\nToughness:10")
+	var source: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var beginning := TriggeredAbility.new(source, TriggeredAbility.GameEventType.BEGINNING_OF_TURN, EffectType.Type.ADD_GOLD)
+	beginning.effect_parameters = {"Amount": 1}
+	var drawn := TriggeredAbility.new(source, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
+	drawn.effect_parameters = {"Amount": 10}
+	for ability: TriggeredAbility in [beginning, drawn]:
+		source.triggered_abilities.append(ability)
+		ability.register_to_game(game)
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	game.runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	for location: CombatLocationData in game.game_data.combatLocationDatas:
+		location.isCombatResolved.value = true
+	var gold_at_beginning: Array[int] = []
+	game.beginning_of_turn.connect(func(_card: CardData) -> void:
+		gold_at_beginning.append(game.game_data.player_gold.value))
+	var snapshots: Array = []
+	game.trigger_queue.resolvable_added.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry.ability != drawn:
+			return
+		var phase_entry: ResolvableQueue.QueuedResolvable
+		for candidate: ResolvableQueue.QueuedResolvable in game.trigger_queue.get_all_resolvables():
+			if candidate.ability == beginning:
+				phase_entry = candidate
+		var phase_view: Card = game.prompts._trigger_cards.get(
+			phase_entry.presentation_identity if phase_entry else null) as Card
+		var draw_view: Card = game.prompts._trigger_cards.get(entry.presentation_identity) as Card
+		snapshots.append([
+			is_instance_valid(phase_view) and phase_view.visible,
+			is_instance_valid(draw_view) and draw_view.visible,
+			phase_view != draw_view,
+			game.game_data.player_gold.value,
+		]))
+	await game.onTurnStart()
+	if not assert_test_equal(gold_at_beginning.size(), 1, "The turn must reach its beginning phase once"):
+		return false
+	if not assert_test_equal(snapshots, [[true, true, true, gold_at_beginning[0]]],
+			"Both distinct visible triggers must coexist before either effect resolves"):
+		return false
+	return assert_test_true(await _wait_for_trigger_release(),
+		"The completed turn must release its trigger presentations")
 
 func test_trigger_presentation_animates_from_source() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
@@ -109,17 +155,37 @@ func test_trigger_presentation_animates_from_source() -> bool:
 			"The trigger card must start at its source, without moving the source"):
 		return false
 	var animation: CardAnimator.Playback = display.getAnimator().current_animation
-	if not assert_test_not_null(animation, "The trigger card must animate toward the casting position"):
+	if not assert_test_not_null(animation, "The trigger card must animate toward the queue stack"):
 		return false
+	var resolving: Array[CardAnimator.Playback] = []
+	display.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		resolving.append(playback))
 	animation.tween.set_speed_scale(1.0)
 	animation.tween.pause()
 	animation.tween.custom_step(0.05)
 	if not assert_test_true(display.global_position.distance_to(source_position) > 0.001
-			and display.position.distance_to(GameView.CASTING_POSITION) > 0.001
+			and display.position.distance_to(GameView.QUEUE_STACK_POSITION) > 0.001
 			and source_view.global_position.is_equal_approx(source_position),
-			"The trigger card must travel independently between source and casting position"):
+			"The trigger card must travel independently between source and the queue stack"):
 		return false
-	animation.tween.play()
+	animation.tween.custom_step(0.6)
+	for attempt: int in range(120):
+		if not resolving.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_equal(resolving.size(), 1, "The trigger must pause once at its queue position"):
+		return false
+	if not assert_test_true(display.position.is_equal_approx(GameView.QUEUE_STACK_POSITION),
+			"A single trigger must reach its resolving position in its initial movement"):
+		return false
+	resolving[0].tween.custom_step(0.3)
+	if not assert_test_true(display.position.is_equal_approx(GameView.QUEUE_STACK_POSITION)
+			and completed.is_empty() and game.game_data.player_gold.value == before,
+			"The trigger must remain stationary and unresolved during its presentation"):
+		return false
+	resolving[0].tween.custom_step(0.31)
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
@@ -132,6 +198,59 @@ func test_trigger_presentation_animates_from_source() -> bool:
 			"Effect resolution must continue without waiting for the trigger card's fade"):
 		return false
 	return await _wait_for_trigger_release()
+
+func test_stack_relayout_does_not_reanimate_arrived_triggers() -> bool:
+	var source: CardData = _trigger_presentation_fixture("Stack layout source", "Pending", false)
+	var origin: Vector3 = game.to_global(Vector3(-2, 1, 0))
+	var first_id := RefCounted.new()
+	var second_id := RefCounted.new()
+	var third_id := RefCounted.new()
+	game.prompts.queue_trigger_presentation(first_id, source, null, origin)
+	var first: Card = game.prompts._trigger_cards[first_id]
+	var first_arrival: CardAnimator.Playback = first.getAnimator().current_animation
+	first_arrival.tween.set_speed_scale(1.0)
+	first_arrival.tween.pause()
+	game.prompts.queue_trigger_presentation(second_id, source, null, origin)
+	var second: Card = game.prompts._trigger_cards[second_id]
+	var second_arrival: CardAnimator.Playback = second.getAnimator().current_animation
+	second_arrival.tween.set_speed_scale(1.0)
+	second_arrival.tween.pause()
+	if not assert_test_true(first.getAnimator().current_animation == first_arrival
+			and first_arrival.status == CardAnimator.Playback.Status.RUNNING,
+			"Adding another trigger must not restart an unchanged arrival"):
+		return false
+	first_arrival.tween.custom_step(0.61)
+	second_arrival.tween.custom_step(0.61)
+	game.prompts.queue_trigger_presentation(third_id, source, null, origin)
+	var third: Card = game.prompts._trigger_cards[third_id]
+	var third_arrival: CardAnimator.Playback = third.getAnimator().current_animation
+	third_arrival.tween.set_speed_scale(1.0)
+	third_arrival.tween.pause()
+	game.prompts.reorder_queued_trigger(first_id)
+	if not assert_test_true(first.getAnimator().current_animation == null
+			and second.getAnimator().current_animation == null
+			and first.position.is_equal_approx(game.prompts._queue_stack_position(2))
+			and second.position.is_equal_approx(game.prompts._queue_stack_position(0)),
+			"Arrived triggers must move to their new slots without another animation"):
+		return false
+	var retargeted: CardAnimator.Playback = third.getAnimator().current_animation
+	if not assert_test_true(retargeted != third_arrival and retargeted != null,
+			"An arrival still in flight must follow its changed stack slot"):
+		return false
+	retargeted.tween.set_speed_scale(1.0)
+	retargeted.tween.pause()
+	retargeted.tween.custom_step(0.61)
+	if not assert_test_true(third.position.is_equal_approx(game.prompts._queue_stack_position(1)),
+			"The retargeted arrival must reach its new slot"):
+		return false
+	game.prompts.discard_trigger_presentation(third_id)
+	if not assert_test_true(first.getAnimator().current_animation == null
+			and first.position.is_equal_approx(game.prompts._queue_stack_position(1)),
+			"Removing an entry must reposition arrived triggers without animating them"):
+		return false
+	game.prompts.clear_trigger_presentations()
+	return assert_test_true(game.prompts._trigger_stack_targets.is_empty(),
+		"Clearing presentations must release their stored stack targets")
 
 func test_resolved_trigger_fades_in_half_a_second() -> bool:
 	var source: CardData = _trigger_presentation_fixture("Fade source", "Gain gold", false)
@@ -192,20 +311,34 @@ func test_trigger_presentation_retains_enqueue_origin_after_source_moves() -> bo
 		GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var source_view: Card = game.game_view.get_card_view(source)
 	var origin: Vector3 = source_view.card_representation.global_position
+	var origins: Array[Vector3] = []
+	var displays: Array[Card] = []
+	game.trigger_queue.resolvable_added.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry.source_card_data == source and entry.presentation_identity:
+			var display: Card = game.prompts._trigger_cards.get(entry.presentation_identity) as Card
+			if display:
+				displays.append(display)
+				origins.append(display.global_position))
 	game.runtime.event_batch_depth += 1
 	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
-	var display: Card = _trigger_display()
-	if not assert_test_true(display != null and display.global_position.is_equal_approx(origin),
-			"Enqueuing must create the snapshot at the battlefield source"):
+	if not assert_test_true(game.trigger_queue.size() == 1 and _trigger_display() == null,
+			"Collection must retain the origin without creating a visible card"):
 		return false
 	await game.runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
 	game.runtime.event_batch_depth -= 1
 	if not assert_test_null(game.game_view.get_card_view(source), "The source must no longer have a battlefield view"):
 		return false
+	if not assert_test_null(_trigger_display(), "A closed batch must remain invisible until its checkpoint"):
+		return false
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
-	if not assert_test_true(display in game.prompts._trigger_cards.values(),
-			"Moving the source must not replace its already queued snapshot"):
+	for attempt: int in range(300):
+		if not origins.is_empty():
+			break
+		await game.get_tree().create_timer(0.01).timeout
+	if not assert_test_true(origins.size() == 1 and origins[0].is_equal_approx(origin)
+			and displays.size() == 1 and is_instance_valid(displays[0]),
+			"Publication must use the source's collected battlefield origin after it moves"):
 		return false
 	for attempt: int in range(300):
 		if not completed.is_empty():
@@ -234,10 +367,13 @@ func test_own_death_trigger_starts_at_graveyard_anchor() -> bool:
 	game.runtime.event_batch_depth += 1
 	await game.runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
 	game.runtime.event_batch_depth -= 1
+	if not assert_test_true(origins.is_empty() and _trigger_display() == null,
+			"The collected death trigger must remain invisible before the checkpoint"):
+		return false
+	await game.resolve_queue()
 	if not assert_test_true(origins.size() == 1 and origins[0].is_equal_approx(anchor.global_position),
 			"An own-death occurrence must start at the completed graveyard movement anchor"):
 		return false
-	await game.resolve_queue()
 	if not assert_test_equal(game.game_data.player_gold.value, before + 1,
 			"The own-death trigger must still resolve"):
 		return false
@@ -286,6 +422,26 @@ func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
 	return assert_test_true(await _wait_for_trigger_release() and not game.interactions.is_busy(),
 			"The lingering presentation and its interaction must be released")
 
+func test_unanchored_trigger_presents_directly_at_queue_stack() -> bool:
+	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	var source: CardData = CardData.new()
+	source.cardName = "Unanchored archetype power"
+	var identity: RefCounted = RefCounted.new()
+	game.prompts.queue_trigger_presentation(identity, source)
+	var display: Card = game.prompts._trigger_cards.get(identity) as Card
+	if not assert_test_not_null(display, "The queued trigger must have a presentation card"):
+		return false
+	if not assert_test_true(display.position.is_equal_approx(GameView.QUEUE_STACK_POSITION),
+			"An unanchored trigger must appear directly at the queue stack"):
+		return false
+	if not assert_test_false(game.prompts._pending_trigger_animations.has(identity),
+			"An unanchored trigger must not animate from an arbitrary position"):
+		return false
+	game.prompts.discard_trigger_presentation(identity)
+	return assert_test_true(_trigger_display() == null,
+			"Discarding the direct-stack trigger must release its presentation")
+
 func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
 	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
@@ -304,6 +460,16 @@ func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	if not assert_test_equal(game.trigger_queue.size(), 5, "Three firings must retain all five queued instructions"):
 		return false
 	var entries: Array[ResolvableQueue.QueuedResolvable] = game.trigger_queue.get_all_resolvables()
+	if not assert_test_true(game.prompts._trigger_cards.is_empty()
+			and entries.all(func(entry: ResolvableQueue.QueuedResolvable) -> bool:
+				return entry.presentation_identity == null),
+			"Collected instructions must not publish cards before the checkpoint"):
+		return false
+	first.cardName = "Changed after collection"
+	first.cardArt = _location_background_test_texture(Color.BLUE)
+	first.text_box = "Changed source text"
+	# This lifecycle test publishes the closed, untargeted batch without draining it.
+	game.trigger_queue.publish_batches()
 	var first_id: RefCounted = entries[0].presentation_identity
 	var second_id: RefCounted = entries[2].presentation_identity
 	var other_id: RefCounted = entries[4].presentation_identity
@@ -334,10 +500,13 @@ func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	var current_animation: CardAnimator.Playback = display.getAnimator().current_animation
 	if current_animation:
 		await current_animation.wait()
-	if not assert_test_true(display.position == GameView.CASTING_POSITION and display.collision_layer == 0
+	if not assert_test_true(display.position.distance_to(GameView.QUEUE_STACK_POSITION) < 0.5
+			and display.position.distance_to(expected_first.position) > 0.01
+			and display.position.distance_to(expected_second.position) > 0.01
+			and display.collision_layer == 0
 			and display.collision_mask == 0 and not display.input_ray_pickable
 			and game.game_view.get_card_view(display.cardData) == null,
-			"Trigger snapshot must occupy the casting position without becoming targetable or a gameplay view"):
+			"Resolving trigger must keep its distinct queue-stack slot without becoming targetable"):
 		return false
 	if not assert_test_true(completed.is_empty() and not game.can_player_issue_commands(),
 			"Resolution and player commands must remain blocked during trigger presentation"):
@@ -351,11 +520,8 @@ func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 			[before + 100, "Split source", "A distinct trigger.", art],
 			"Stack order and described source snapshot must be preserved"):
 		return false
-	first.cardName = "Changed after presentation"
-	first.cardArt = _location_background_test_texture(Color.BLUE)
-	first.text_box = "Changed source text"
-	if not assert_test_equal([second.cardData.cardName, second.cardData.text_box, second.cardData.cardArt],
-			["Split source", "A distinct trigger.", art], "Visible presentation must be an independent snapshot"):
+	if not assert_test_equal([expected_first.cardData.cardName, expected_first.cardData.text_box, expected_first.cardData.cardArt],
+			["Split source", "A distinct trigger.", art], "The older firing must also retain its pre-mutation snapshot"):
 		return false
 	var third: Card = await _wait_for_trigger_display(second)
 	if not assert_test_true(third == expected_first, "The older split firing must reuse its own pending card"):
@@ -388,9 +554,16 @@ func test_queued_graveyard_deaths_reuse_distinct_cards_in_lifo_order() -> bool:
 			GameZone.e.COMBAT_PLAYER_1 if index < 2 else GameZone.e.COMBAT_OPPONENT_1, index < 2))
 	var arrivals: Array[Card] = []
 	var playbacks: Array[CardAnimator.Playback] = []
+	var collected_before_publication: Array[bool] = []
+	var published: Array[ResolvableQueue.QueuedResolvable] = []
+	game.trigger_queue.resolvable_collected.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry.source_card_data == source:
+			collected_before_publication.append(game.trigger_queue.is_collecting()
+				and game.prompts._trigger_cards.is_empty()))
 	game.trigger_queue.resolvable_added.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
 		if entry.source_card_data != source:
 			return
+		published.append(entry)
 		var identity: RefCounted = entry.presentation_identity
 		var display: Card = game.prompts._trigger_cards.get(identity) as Card
 		if display:
@@ -399,7 +572,7 @@ func test_queued_graveyard_deaths_reuse_distinct_cards_in_lifo_order() -> bool:
 					playback.tween.pause()
 					arrivals.append(display)
 					playbacks.append(playback))
-		# Each enqueue can relayout all earlier cards. Hold the latest fan
+		# Each enqueue can relayout all earlier cards. Hold the latest stack
 		# animations until all simultaneous deaths have published their entries.
 		for pending: CardAnimator.Playback in game.prompts._pending_trigger_animations.values():
 			if pending.status == CardAnimator.Playback.Status.RUNNING:
@@ -407,16 +580,18 @@ func test_queued_graveyard_deaths_reuse_distinct_cards_in_lifo_order() -> bool:
 	var completed: Array[bool] = []
 	_run_graveyard_batch_scenario(false, completed)
 	for attempt: int in range(500):
-		if game.trigger_queue.size() == 4:
+		if published.size() == 4:
 			break
 		await game.get_tree().create_timer(0.01).timeout
-	var entries: Array[ResolvableQueue.QueuedResolvable] = game.trigger_queue.get_all_resolvables()
-	if not assert_test_equal(entries.size(), 4, "Four simultaneous deaths must queue four Graveyard occurrences"):
+	if not assert_test_equal(collected_before_publication, [true, true, true, true],
+			"All death triggers must be collected without visible cards before the checkpoint"):
+		return false
+	if not assert_test_equal(published.size(), 4, "The checkpoint must publish all four Graveyard occurrences"):
 		return false
 	var ids: Array[RefCounted] = []
 	var displays: Array[Card] = []
 	var affected: Array[CardData] = []
-	for entry: ResolvableQueue.QueuedResolvable in entries:
+	for entry: ResolvableQueue.QueuedResolvable in published:
 		var identity: RefCounted = entry.presentation_identity
 		if not assert_test_true(entry.source_card_data == source and identity != null and identity not in ids,
 				"Each death from the same source must have a distinct occurrence identity"):
@@ -436,15 +611,17 @@ func test_queued_graveyard_deaths_reuse_distinct_cards_in_lifo_order() -> bool:
 			return victim.current_zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]),
 			"All queued cards must be visible before any exile effect"):
 		return false
-	# Finish the pending fan and check its actual card positions, not just entries.
+	# Finish the stack arrivals and check positions, not just queue entries.
 	for identity: RefCounted in ids:
 		var animation: CardAnimator.Playback = game.prompts._pending_trigger_animations[identity]
 		animation.tween.custom_step(0.61)
 		await animation.wait()
 	for index: int in range(displays.size()):
 		for other: int in range(index):
-			if not assert_test_true(displays[index].position.distance_to(displays[other].position) > 0.01,
-					"Pending snapshots must have distinct readable fan positions"):
+			if not assert_test_true(displays[index].position.distance_to(displays[other].position) > 0.01
+					and displays[index].position.distance_to(GameView.QUEUE_STACK_POSITION) < 0.5
+					and displays[other].position.distance_to(GameView.QUEUE_STACK_POSITION) < 0.5,
+					"Pending snapshots must form a visible stack at the queue location"):
 				return false
 	for step: int in range(4):
 		for attempt: int in range(300):
@@ -489,6 +666,10 @@ func test_queued_trigger_discard_and_clear_release_views() -> bool:
 	var entries: Array[ResolvableQueue.QueuedResolvable] = game.trigger_queue.get_all_resolvables()
 	if not assert_test_equal(entries.size(), 4, "Two grouped firings must enqueue four instructions"):
 		return false
+	if not assert_test_true(game.prompts._trigger_cards.is_empty(),
+			"Closed collection must not publish cards before the checkpoint"):
+		return false
+	game.trigger_queue.publish_batches()
 	var first_id: RefCounted = entries[0].presentation_identity
 	var second_id: RefCounted = entries[2].presentation_identity
 	var first: Card = game.prompts._trigger_cards.get(first_id) as Card
@@ -510,7 +691,9 @@ func test_queued_trigger_discard_and_clear_release_views() -> bool:
 	game.trigger_queue.clear()
 	if not assert_test_true(second.is_queued_for_deletion()
 			and animation.status == CardAnimator.Playback.Status.CANCELLED
-			and game.prompts._trigger_cards.is_empty() and game.prompts._pending_trigger_order.is_empty(),
+			and game.prompts._trigger_cards.is_empty() and game.prompts._pending_trigger_order.is_empty()
+			and game.prompts._trigger_stack_order.is_empty()
+			and game.prompts._resolving_stack_triggers.is_empty(),
 			"Queue clear must cancel pending animations and release every snapshot"):
 		return false
 	await game.get_tree().process_frame
@@ -527,6 +710,9 @@ func test_queued_trigger_clear_releases_animation_waiter() -> bool:
 	game.runtime.event_batch_depth += 1
 	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
 	game.runtime.event_batch_depth -= 1
+	if not assert_test_null(_trigger_display(), "Collection must not create a visible trigger card"):
+		return false
+	game.trigger_queue.publish_batches()
 	var display: Card = _trigger_display()
 	if not assert_test_not_null(display, "The queued card must exist before draining"):
 		return false
@@ -534,7 +720,7 @@ func test_queued_trigger_clear_releases_animation_waiter() -> bool:
 	animation.tween.pause()
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
-	if not assert_test_true(completed.is_empty(), "Drain must be waiting for the paused fan animation"):
+	if not assert_test_true(completed.is_empty(), "Drain must be waiting for the paused stack animation"):
 		return false
 	game.trigger_queue.clear()
 	for attempt: int in range(120):
@@ -557,6 +743,10 @@ func test_queued_trigger_cancellation_releases_active_and_pending_views() -> boo
 	for index: int in range(2):
 		await game.runtime.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, source, {"actual_amount": 1})
 	game.runtime.event_batch_depth -= 1
+	if not assert_test_true(game.prompts._trigger_cards.is_empty(),
+			"Neither occurrence may be visible before publication"):
+		return false
+	game.trigger_queue.publish_batches()
 	var displays: Array = game.prompts._trigger_cards.values()
 	for card: Card in displays:
 		card.getAnimator().current_animation.tween.pause()
@@ -629,6 +819,10 @@ func test_trigger_presentation_internal_ticks_do_not_pause() -> bool:
 				or queued.ability.effect_type not in [EffectType.Type.COUNTDOWN_TICK, EffectType.Type.RELIC_DURABILITY_TICK]),
 				"Artwork and automatic ticks must not remain on the player-facing stack"):
 			return false
+	if not assert_test_true(game.prompts._trigger_cards.is_empty(),
+			"Collected visible triggers must wait for publication"):
+		return false
+	game.trigger_queue.publish_batches()
 	if not assert_test_equal(game.prompts._trigger_cards.size(), 1,
 			"Only the player-facing trigger may create a pending scene card"):
 		return false
@@ -4808,8 +5002,8 @@ func test_token_view_settles_from_casting_position() -> bool:
 			"A newly created in-play token must use the normal slot-settling animation"):
 		return false
 	if not assert_test_true(token_view.card_representation.global_position.is_equal_approx(
-			game.to_global(GameView.CASTING_POSITION)),
-			"The token representation must begin at the casting location"):
+			game.to_global(GameView.QUEUE_STACK_POSITION)),
+			"The token representation must begin at the queue stack"):
 		return false
 	await animator.current_animation.wait()
 	await animator.size_tween.finished
@@ -5123,8 +5317,9 @@ func _verify_post_combat_capture_presentation(cancel: bool) -> bool:
 	if not assert_test_equal(paused.size(), 1, "Combat death movement must pause before its trigger and capture"):
 		return false
 	if not assert_test_true(results.is_empty() and captures.is_empty() and observer.snapshots.is_empty()
-			and survivor.current_zone == GameZone.e.COMBAT_PLAYER_1,
-			"Combat must wait for the death animation while the survivor remains on the frontline"):
+			and survivor.current_zone == GameZone.e.COMBAT_PLAYER_1
+			and drawn.current_zone == GameZone.e.DECK_PLAYER and game.prompts._trigger_cards.is_empty(),
+			"Death animation must finish before the win draw, trigger publication and capture"):
 		return false
 	if cancel:
 		game.interactions.shutdown()
@@ -5144,8 +5339,8 @@ func _verify_post_combat_capture_presentation(cancel: bool) -> bool:
 			and game.game_data.player_gold.value == gold and game.game_data.player_points.value == 0
 			and not game.playerControlLock.isLocked(),
 			"Cancellation must release the lock without death effects or capture rewards")
-	if not assert_test_equal(observer.snapshots, [[2, GameZone.e.COMBAT_PLAYER_1, 0]],
-			"The death trigger must resolve while the surviving fighter is still alive"):
+	if not assert_test_equal(observer.snapshots, [[2, GameZone.e.LOCATION_1_PLAYER_CAMP, 0]],
+			"The death trigger resolves after the survivor returns, but before capture"):
 		return false
 	if not assert_test_equal(captures, [[0, true, GameZone.e.HAND_PLAYER, true, 1]],
 			"The combat draw must be presented and the death trigger resolved before capture: " + str(captures)):
@@ -6635,20 +6830,28 @@ func test_shutdown_during_strike_prompt_releases_combat_collection() -> bool:
 	ability.register_to_game(game)
 	var completed: Array[bool] = []
 	_resolve_buffered_combat(completed)
-	if not assert_test_true(game.game_view.card_choice_picker.visible and game.game_view._collecting_combat,
-			"Combat must suspend in a strike prompt after presentation collection opens"):
+	for attempt: int in range(300):
+		if game.game_view.card_choice_picker.visible or not completed.is_empty():
+			break
+		await game.get_tree().create_timer(0.01).timeout
+	if not assert_test_true(game.game_view.card_choice_picker.visible and completed.is_empty()
+			and game.interactions.is_busy() and game.playerControlLock.isLocked(),
+			"Combat must suspend in the strike trigger's checkpoint prompt"):
 		return false
-	# Seed the same buffers later strikes would fill, ensuring cleanup releases
-	# retained model references as well as the blocking flag.
-	game.game_view.record_combat_hit(player, opponent)
-	game.game_view.queue_resolved_event({
-		"event_type": EffectType.Type.DEAL_DAMAGE, "success": true,
-		"data": {"combat_damage": true, "presentation": {"text": "Cancelled", "position": Vector3.ZERO}}
-	})
-	if not assert_test_true(not game.game_view._combat_hits.is_empty() and not game.game_view._combat_presentations.is_empty(),
-			"The regression must exercise nonempty combat buffers"):
+	if not assert_test_true(not game.game_view._collecting_combat and not game.game_view._playing_combat
+			and game.game_view._combat_hits.is_empty() and game.game_view._combat_presentations.is_empty(),
+			"Combat animation and its buffers must finish before the strike prompt"):
+		return false
+	if not assert_test_equal([player.damage, opponent.damage, player.current_zone, opponent.current_zone,
+			game.state_based_defer_depth],
+			[1, 1, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT, 0],
+			"Combat damage and deaths must settle before the strike prompt"):
 		return false
 	game.interactions.shutdown()
+	for attempt: int in range(120):
+		if not completed.is_empty():
+			break
+		await game.get_tree().process_frame
 	if not assert_test_equal(completed, [true], "Cancelled prompt must let combat unwind"):
 		return false
 	if not assert_test_false(game.game_view._collecting_combat or game.game_view._playing_combat or
@@ -6657,8 +6860,8 @@ func test_shutdown_during_strike_prompt_releases_combat_collection() -> bool:
 	if not assert_test_true(game.game_view._combat_hits.is_empty() and game.game_view._combat_presentations.is_empty(),
 			"Cancelled combat must discard buffered hits and event records"):
 		return false
-	if not assert_test_equal([player.damage, opponent.damage, game.state_based_defer_depth], [0, 0, 0],
-			"Cancelled strike must not apply damage, and deferred state checks must unwind"):
+	if not assert_test_equal([player.damage, opponent.damage, game.state_based_defer_depth], [1, 1, 0],
+			"Cancellation must preserve already-applied damage and release deferred state checks"):
 		return false
 	return assert_test_false(game.playerControlLock.isLocked(), "Cancelled combat must release its control lock")
 
@@ -8907,6 +9110,107 @@ func _start_draw_for_view_test(amount: int, result: Array) -> void:
 func _play_card_for_view_test(card: CardData, destination: GameZone.e, completed: Array) -> void:
 	await game.tryPlayCard(card, destination)
 	completed.append(true)
+
+func test_combat_draw_waits_at_deck_until_draw_presentation() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Combat draw fixture\nTypes:Creature\nPower:1\nToughness:1")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	game.runtime.event_batch_depth += 1
+	var result: Dictionary = await game.runtime.drawCard(1, true, "Combat")
+	var card: Card = game.game_view.get_card_view(drawn)
+	if not assert_test_true(result["cards"] == [drawn] and drawn.current_zone == GameZone.e.HAND_PLAYER
+			and is_instance_valid(card) and card.get_parent() != game.game_view.player_hand,
+			"A collected combat draw must enter the model hand without joining its visual layout"):
+		return false
+	var deck_position: Vector3 = game.game_view.deck.global_position
+	for frame: int in range(3):
+		await game.get_tree().process_frame
+	if not assert_test_true(card.global_position.is_equal_approx(deck_position)
+			and card.getAnimator().current_animation == null,
+			"The prepared card must remain at the deck without a premature hand animation"):
+		return false
+	var animator: CardAnimator = card.getAnimator()
+	var arrivals: Array[CardAnimator.Playback] = []
+	var on_started: Callable = func(playback: CardAnimator.Playback) -> void:
+		if animator._current_animation_name == "draw_card":
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause()
+			arrivals.append(playback)
+	animator.gameplay_started.connect(on_started)
+	game.runtime.event_batch_depth -= 1
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	animator.gameplay_started.disconnect(on_started)
+	if not assert_test_true(arrivals.size() == 1 and card.get_parent() == game.game_view.player_hand
+			and card.card_representation.global_position.is_equal_approx(deck_position)
+			and completed.is_empty(),
+			"The draw must reparent the view when its single deck-to-hand animation begins"):
+		return false
+	arrivals[0].tween.custom_step(3.0)
+	for attempt: int in range(120):
+		if not completed.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(completed == [true] and arrivals.size() == 1
+			and card.get_parent() == game.game_view.player_hand and card.hand_presentation_count == 0,
+			"The draw must complete once and release its hand presentation reservation")
+
+func _hold_cancelled_draw(session: InteractionCoordinator.Session, drawn: Array) -> void:
+	drawn.append(await game.runtime.drawCard(1, true, "Combat"))
+	await session.settled
+
+func _start_cancelled_draw(drawn: Array) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_hold_cancelled_draw.bind(drawn))
+
+func test_cancelled_pending_draw_settles_without_replaying() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Cancelled draw fixture\nTypes:Creature\nPower:1\nToughness:1")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	game.runtime.event_batch_depth += 1
+	var results: Array = []
+	_start_cancelled_draw(results)
+	var view: Card = game.game_view.get_card_view(drawn)
+	if not assert_test_true(results.size() == 1 and is_instance_valid(view)
+			and view.get_parent() != game.game_view.player_hand,
+			"The committed draw must wait outside the hand before cancellation"):
+		return false
+	game.interactions.cancel_current()
+	game.runtime.event_batch_depth -= 1
+	if not assert_test_true(view.get_parent() == game.game_view.player_hand
+			and not drawn.is_facedown and not game.game_view._pending_hand_draws.has(drawn),
+			"Cancelling must settle the committed card into its model hand"):
+		return false
+	await game.resolve_queue()
+	return assert_test_true(view.get_parent() == game.game_view.player_hand
+			and view.getAnimator()._current_animation_name != "draw_card",
+			"A cancelled pending draw must not replay during a later presentation flush")
+
+func test_pending_draw_reuses_view_and_skips_stale_movement() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Reused draw fixture\nTypes:Creature\nPower:1\nToughness:1")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	var view: Card = game.game_view.create_card_view(drawn)
+	game.game_view.add_child(view)
+	GameUtility.reparentWithoutMoving(view, game.game_view.player_hand)
+	game.runtime.event_batch_depth += 1
+	await game.runtime.drawCard(1, true, "Combat")
+	if not assert_test_true(game.game_view.get_card_view(drawn) == view
+			and view.get_parent() == game.game_view
+			and view.global_position.is_equal_approx(game.game_view.deck.global_position),
+			"An existing view must be taken out of hand layout and prepared at the deck"):
+		return false
+	var moved: bool = await game.runtime.execute_move_card(
+		drawn, GameZone.e.GRAVEYARD_PLAYER, GameZone.e.HAND_PLAYER)
+	game.runtime.event_batch_depth -= 1
+	await game.resolve_queue()
+	return assert_test_true(moved and drawn.current_zone == GameZone.e.GRAVEYARD_PLAYER
+			and not game.game_view._pending_hand_draws.has(drawn)
+			and game.game_view.get_card_view(drawn) == null,
+			"A card moved again before publication must not replay its stale draw")
 
 func _check_grouped_draw(replacement: ReplacementEffect, expected: int) -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()

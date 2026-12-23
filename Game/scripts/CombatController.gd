@@ -261,6 +261,8 @@ func _begin_post_combat_step(
 		post_combat_batch[0] = true
 		if _game.game_data.fight_result(location_index) == 1:
 			await _game.drawCard(1, true, "Combat")
+			if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
+				await _game.presentation.flush_resolved_events()
 	return not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() \
 		and result_revision == _game.game_data.fight_results_revision \
 		and initial_reset_revision == location.reset_revision \

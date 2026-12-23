@@ -1,6 +1,7 @@
 class_name ResolvableQueue extends RefCounted
 
-## Stack of resolvable abilities and effects. The newest resolvable resolves first.
+## Collected entries become visible only when published; the newest resolves first.
+signal resolvable_collected(resolvable: QueuedResolvable)
 signal resolvable_added(resolvable: QueuedResolvable)
 signal resolvable_discarded(resolvable: QueuedResolvable)
 signal cleared
@@ -12,6 +13,8 @@ class QueuedResolvable:
 	var batch_id: int = -1
 	var targets_prepared: bool = false
 	var presentation_identity: RefCounted
+	var showable: bool = true
+	var presentation_snapshot: Dictionary = {}
 	
 	func _init(p_source: CardData, p_ability, p_context: Dictionary = {}):
 		source_card_data = p_source
@@ -79,9 +82,17 @@ func next_immediate() -> QueuedResolvable:
 			return batch.immediate.pop_front()
 	return null
 
-func next_unprepared() -> QueuedResolvable:
+func next_unprepared_immediate() -> QueuedResolvable:
 	for batch: TriggerBatch in _batches:
-		for pending: QueuedResolvable in batch.immediate + batch.pending:
+		for pending: QueuedResolvable in batch.immediate:
+			if not pending.targets_prepared:
+				pending.targets_prepared = true
+				return pending
+	return null
+
+func next_unprepared_pending() -> QueuedResolvable:
+	for batch: TriggerBatch in _batches:
+		for pending: QueuedResolvable in batch.pending:
 			if not pending.targets_prepared:
 				pending.targets_prepared = true
 				return pending
@@ -108,18 +119,24 @@ func publish_batches() -> void:
 			return
 		queue.append_array(batch.pending)
 		_batches.pop_front()
+		for resolvable: QueuedResolvable in batch.pending:
+			if resolvable.showable:
+				resolvable_added.emit(resolvable)
 
 func add_resolvable(source_card_data: CardData, ability, event_context: Dictionary = {}, showable: bool = true) -> void:
 	var resolvable: QueuedResolvable = QueuedResolvable.new(source_card_data, ability, event_context)
+	resolvable.showable = showable
 	if _current_batch:
 		resolvable.batch_id = _current_batch.id
 		_current_batch.pending.append(resolvable)
 	else:
 		resolvable.batch_id = _next_batch_id
 		_next_batch_id += 1
-		queue.append(resolvable)
+		var batch := TriggerBatch.new(resolvable.batch_id)
+		batch.pending.append(resolvable)
+		_batches.append(batch)
 	if showable:
-		resolvable_added.emit(resolvable)
+		resolvable_collected.emit(resolvable)
 
 func has_resolvables() -> bool:
 	if not queue.is_empty():

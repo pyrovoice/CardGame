@@ -241,7 +241,7 @@ func _ready() -> void:
 		var encounter_path: String = AdventureRunState.ENCOUNTER_PATH
 		game_data.encounter_deck_list = EncounterDeckList.load_from_file(encounter_path)
 		# Register persistent archetype abilities
-		ArchetypeEffectLibrary.create_and_register(DeckConfigAL.current_archetype_id, runtime)
+		ArchetypeEffectLibrary.create_and_register(DeckConfigAL.current_archetype_power, runtime)
 	else:
 		# No deck configuration - leave empty (for tests)
 		print("⚠️ No deck configuration found - decks will be empty")

@@ -1,7 +1,7 @@
 Name:Late Hero
 Color:Red
 Rarity:Common
-ManaCost:3
+ManaCost:2
 Types:Creature Punglynd
 Power:3
 Toughness:4
@@ -9,3 +9,5 @@ CardTextSmall: XXX
 AC:$ CostReduction | Amount$ FightsWonThisTurn
 CardTextSmall: Costs 1 less for each fight won this turn.
 CardText: I cost Y less to be played, where Y is how many fight you won this turn.
+When I enter, if you won three or more fights this turn, refresh combat at this location. It can give rewards once more this turn.
+When you win a combat I participated in, gain 1 gold.
