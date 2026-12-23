@@ -12,7 +12,7 @@ enum Type {
 	CREATE_TOKEN,  # Create token creatures
 	CREATE_CARD,  # Create a card from a pool into hand
 	CAST,  # Cast/play a card from any zone
-	CREATE_DELAYED_EFFECT,  # Create a delayed/orphaned effect that triggers at a specific time
+	CREATE_DELAYED_EFFECT,  # Register a lingering wrapper that triggers at a configured time.
 	
 	# Modification effects
 	ADD_TYPE,  # Add types/subtypes to cards
@@ -60,6 +60,7 @@ enum Type {
 	REDIRECT_DAMAGE,
 	CHANGE_ART,
 	SET_BASE_STATS,  # Static, self-only battlefield characteristic
+	LOSE_GOLD,  # Lose gold from the recipient's pool
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -115,6 +116,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "Draft"
 		Type.ADD_GOLD:
 			return "AddGold"
+		Type.LOSE_GOLD:
+			return "LoseGold"
 		Type.RECYCLE:
 			return "Recycle"
 		Type.CHANNEL:
@@ -198,6 +201,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.DRAFT
 		"AddGold":
 			return Type.ADD_GOLD
+		"LoseGold":
+			return Type.LOSE_GOLD
 		"Recycle":
 			return Type.RECYCLE
 		"Channel":
@@ -232,7 +237,7 @@ static func is_valid_string(s: String) -> bool:
 # Get all available effect type strings
 static func get_all_strings() -> Array[String]:
 	return [
-		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType",
+		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType", "LoseGold",
 		"AddKeyword", "ChangeArt", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "RedirectDamage", "Destroy", "Bounce", "Exile", "Mill",
 		"Discard", "Search", "Shuffle"
 	]

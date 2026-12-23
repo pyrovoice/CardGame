@@ -36,7 +36,7 @@ func is_source_available(card: CardData) -> bool:
 func validate(command: PlayerCommand, executing: bool = true) -> String:
 	if _runtime.is_gameplay_cancelled() or _runtime.finished:
 		return "Game stopped"
-	if command.kind in [PlayerCommand.Kind.START_COMBAT, PlayerCommand.Kind.RESOLVE_COMBAT, PlayerCommand.Kind.END_TURN]:
+	if command.kind in [PlayerCommand.Kind.DECLARE_ATTACKERS, PlayerCommand.Kind.RESOLVE_COMBAT, PlayerCommand.Kind.END_TURN]:
 		if command.card != null:
 			return "Unexpected source card"
 		if command.kind == PlayerCommand.Kind.END_TURN and _runtime.combat.has_active_combat():
@@ -47,7 +47,7 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 			var location: CombatLocationData = _runtime.data.get_combat_location(GameZone.location_index_of(command.destination))
 			if location.isCombatResolved.value:
 				return "Combat already resolved"
-			if (command.kind == PlayerCommand.Kind.START_COMBAT) == location.isCombatStarted:
+			if (command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS) == location.isCombatStarted:
 				return "Combat phase changed"
 		return ""
 	var card: CardData = command.card
@@ -97,10 +97,10 @@ func execute(command: PlayerCommand) -> bool:
 	match command.kind:
 		PlayerCommand.Kind.ACTIVATE:
 			return await _runtime.abilities.activateAbility(card, command.ability, _runtime)
-		PlayerCommand.Kind.START_COMBAT:
-			await _runtime.combat.start_zone(command.destination)
+		PlayerCommand.Kind.DECLARE_ATTACKERS:
+			await _runtime.combat.declare_attackers(command.destination)
 		PlayerCommand.Kind.RESOLVE_COMBAT:
-			await _runtime.combat.resolve_zone(command.destination)
+			await _runtime.combat.resolve_combat(command.destination)
 		PlayerCommand.Kind.END_TURN:
 			await _runtime.turns.start_turn()
 		PlayerCommand.Kind.PLAY:

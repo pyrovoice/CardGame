@@ -6,7 +6,7 @@ enum Type {
 	CARD_DRAWN,
 	CARD_PLAYED,  # Card played from hand
 	CARD_ENTERS,  # Card entering the battlefield (played from hand or created by effects)
-	CARD_ATTACKS,  # Card moving from camp to a combat location
+	CARD_ATTACKS,  # Fighter declared during the first-click attacker declaration step
 	CHANGED_ZONE,  # Card changing zones (with Origin/Destination filtering)
 	PHASE,  # Phase-based triggers (beginning of turn, combat, end of turn)
 	STRIKE,  # Creature strikes in combat
@@ -34,7 +34,7 @@ static func type_to_string(trigger_type: Type) -> String:
 		Type.CARD_ENTERS:
 			return "CardEnters"
 		Type.CARD_ATTACKS:
-			return "StartAttack"
+			return "AttackerDeclaration"
 		Type.CHANGED_ZONE:
 			return "ChangedZone"
 		Type.PHASE:
@@ -69,7 +69,7 @@ static func string_to_type(trigger_string: String) -> Type:
 			return Type.CARD_PLAYED
 		"CardEnters":
 			return Type.CARD_ENTERS
-		"StartAttack":
+		"AttackerDeclaration", "StartAttack":
 			return Type.CARD_ATTACKS
 		"ChangedZone":
 			return Type.CHANGED_ZONE
@@ -106,7 +106,7 @@ static func string_to_type(trigger_string: String) -> Type:
 
 # Get all available trigger type strings (in card file format)
 static func get_all_strings() -> Array[String]:
-	return ["CardDraw", "CardPlayed", "CardEnters", "StartAttack", "ChangedZone", "Phase", "WouldFight", "CardHealed", "CardChanneled", "CountdownZero", "SubtypeAdded", "DamageTaken"]
+	return ["CardDraw", "CardPlayed", "CardEnters", "AttackerDeclaration", "ChangedZone", "Phase", "WouldFight", "CardHealed", "CardChanneled", "CountdownZero", "SubtypeAdded", "DamageTaken"]
 
 # Check if a trigger type represents a card entering the battlefield
 static func is_battlefield_entry(trigger_type: Type) -> bool:

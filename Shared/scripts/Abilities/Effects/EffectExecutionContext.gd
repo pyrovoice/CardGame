@@ -1,0 +1,246 @@
+extends RefCounted
+class_name EffectExecutionContext
+
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
+# Backend references are used only by this central adapter, never by effects.
+var _source: CardData
+var _game: MatchRuntime
+var _source_zones: Array = []
+var _valid_source_binding: bool = true
+var _had_bound_source: bool = false
+var _original_parameters: Dictionary
+
+func _init(parameters: Dictionary, source: CardData, game: MatchRuntime) -> void:
+	_source = source
+	_game = game
+	_original_parameters = parameters
+	_had_bound_source = parameters.has("BoundSourceCardData")
+	_valid_source_binding = not parameters.has("BoundSourceCardData") \
+		or parameters["BoundSourceCardData"] == source
+	var zones: Variant = parameters.get(CardAbility.SOURCE_ZONES, Effect.default_source_zones())
+	if zones is Array:
+		_source_zones.assign(zones)
+
+## Resolve again at each evaluation, rather than holding a stale source snapshot.
+func source_view() -> SourceCardView:
+	if not _valid_source_binding:
+		return null
+	return SourceCardView.resolve(_source, _game, _source_zones)
+
+## Events retain the original source for rules, attribution and replacement effects.
+func event(type: EffectType.Type, parameters: Dictionary) -> GameEventScript:
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	return _make_event(type, event_parameters, _source)
+
+## Use when the instruction acts on its source rather than a selected target.
+func source_event(type: EffectType.Type, parameters: Dictionary) -> GameEventScript:
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	event_parameters["Targets"] = [_source]
+	return _make_event(type, event_parameters, _source)
+
+func source_target_event(type: EffectType.Type, parameters: Dictionary) -> GameEventScript:
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	event_parameters["TargetCard"] = _source
+	event_parameters["Targets"] = [_source]
+	return _make_event(type, event_parameters, _source)
+
+func source_and_target_event(type: EffectType.Type, parameters: Dictionary, target: CardData) -> GameEventScript:
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	event_parameters["TargetCard"] = target
+	event_parameters["Targets"] = [_source, target]
+	return _make_event(type, event_parameters, _source)
+
+func source_sacrifice_event(parameters: Dictionary) -> GameEventScript:
+	var zone: GameZone.e = source_live_zone()
+	if not GameZone.is_in_play(zone):
+		return null
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	event_parameters["OriginZone"] = zone
+	event_parameters["DestinationZone"] = GameZone.e.GRAVEYARD_PLAYER if _source.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
+	event_parameters["Cause"] = "Sacrifice"
+	event_parameters["dying_card"] = _source
+	event_parameters["from_zone"] = zone
+	event_parameters["Targets"] = [_source]
+	return _make_event(EffectType.Type.MOVE_CARD, event_parameters, _source)
+
+func source_move_event(parameters: Dictionary) -> GameEventScript:
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	event_parameters["dying_card"] = _source
+	event_parameters["from_zone"] = event_parameters["OriginZone"]
+	event_parameters["Targets"] = [_source]
+	return _make_event(EffectType.Type.MOVE_CARD, event_parameters, _source)
+
+func event_from_target(type: EffectType.Type, parameters: Dictionary, target: CardData) -> GameEventScript:
+	var event_parameters: Dictionary = _copy_graph(parameters, false)
+	return _make_event(type, event_parameters, target)
+
+func _make_event(type: EffectType.Type, event_parameters: Dictionary, event_source: CardData) -> GameEventScript:
+	_restore_hidden_metadata(event_parameters)
+	if _had_bound_source:
+		event_parameters["BoundSourceCardData"] = _source
+	return GameEventScript.new(type, event_parameters, event_source, true)
+
+func unattributed_event(type: EffectType.Type, parameters: Dictionary) -> GameEventScript:
+	return GameEventScript.new(type, parameters, null)
+
+func has_source() -> bool:
+	return _source != null and _valid_source_binding
+
+func source_live_zone() -> GameZone.e:
+	if not has_source() or not _game:
+		return GameZone.e.UNKNOWN
+	for permitted_zone: Variant in _source_zones:
+		if not permitted_zone is int or permitted_zone == GameZone.e.UNKNOWN \
+				or permitted_zone not in GameZone.e.values():
+			return GameZone.e.UNKNOWN
+	var zone: GameZone.e = _game.game_data.get_card_zone(_source)
+	return zone if zone != GameZone.e.UNKNOWN and zone in _source_zones else GameZone.e.UNKNOWN
+
+func target_zone(card: CardData) -> GameZone.e:
+	return _game.game_data.get_card_zone(card)
+
+func cards_in_zone(zone: GameZone.e) -> Array[CardData]:
+	return _game.game_data.get_cards_in_zone(zone)
+
+func cards_in_play() -> Array[CardData]:
+	return _game.data.get_cards_in_play()
+
+func cards_for_effect(zone: GameZone.e, parameters: Dictionary) -> Array[CardData]:
+	return _game.game_data.get_cards_for_effect(zone, _source,
+		parameters.get("GeneralControllerIsPlayer"), _source_zones)
+
+func matching_cards(filter: String) -> Array[CardData]:
+	return _game._matches_card_filter(filter)
+
+func affected_cards(parameters: Dictionary) -> Array[CardData]:
+	return Effect.resolve_affected(parameters, _source, _game)
+
+func resolved_targets(parameters: Dictionary) -> Array[CardData]:
+	if parameters.get("Target", "") == "Self":
+		push_error("EffectExecutionContext: use a source event for Self")
+		return []
+	return TargetResolver.resolve_targets(parameters, _source, _game)
+
+func condition_matches(condition: String) -> bool:
+	return _game.check_effect_condition(condition, _source, _source_zones)
+
+func target_condition_matches(condition: String, target: CardData) -> bool:
+	return _game.abilities.evaluateCondition(condition, _source, _game, target, _source_zones)
+
+func fights_won(player_side: bool) -> int:
+	return _game.data.fights_won_this_turn(player_side)
+
+func valid_location(index: int) -> bool:
+	return index >= 0 and index < _game.data.combatLocationDatas.size()
+
+func recipient_role(parameters: Dictionary, owner: GameEventScript.Owner) -> String:
+	return GameEventScript.recipient_role(parameters, owner, _game.data.lieutenant_datas)
+
+func hand_zone_for_role(role: String) -> GameZone.e:
+	var lieutenant: LieutenantData = _game.game_data.get_lieutenant_data_by_role(role)
+	return lieutenant.hand_zone if lieutenant else GameZone.e.HAND_COMMANDER
+
+func last_drafted_card() -> CardData:
+	return _game.last_drafted_card
+
+func choose_card(choices: Array[CardData], optional: bool) -> Variant:
+	return await _game.choose_card(choices, optional, _source)
+
+func filter_and_select(effect: Effect, cards: Array[CardData], parameters: Dictionary,
+		origin: String, description: String, optional: bool = false) -> Array[CardData]:
+	return await effect.filter_and_select_cards(
+		cards, parameters, origin, description, _source, _game, optional)
+
+func last_other_in_source_combat() -> CardData:
+	var zone: GameZone.e = source_live_zone()
+	if not GameZone.is_combat_zone(zone):
+		return null
+	var cards: Array[CardData] = _game.game_data.get_cards_in_zone(zone)
+	for index: int in range(cards.size() - 1, -1, -1):
+		if cards[index] != _source:
+			return cards[index]
+	return null
+
+## Remove sequencing-only identity metadata before invoking extension code.
+static func effect_parameters(parameters: Dictionary) -> Dictionary:
+	return _copy_graph(parameters, true)
+
+static func _is_backend(value: Variant) -> bool:
+	return value is MatchRuntime or value is MatchContext
+
+static func _is_hidden_entry(key: Variant, value: Variant) -> bool:
+	return ((key is String or key is StringName) and key in ["BoundSourceCardData", "SourceCard"]) \
+		or _is_backend(key) or _is_backend(value)
+
+## Copy container graphs iteratively. Identity is tracked rather than compared
+## by value: equality on a cyclic Array or Dictionary is itself recursive.
+static func _copy_graph(root: Variant, sanitize: bool) -> Variant:
+	var originals: Array = []
+	var copies: Array = []
+	var result: Variant = _copy_value(root, sanitize, originals, copies)
+	var cursor: int = 0
+	while cursor < originals.size():
+		var original: Variant = originals[cursor]
+		var copy: Variant = copies[cursor]
+		if original is Dictionary:
+			for key: Variant in original:
+				var value: Variant = original[key]
+				if sanitize and _is_hidden_entry(key, value):
+					copy.erase(key)
+				else:
+					copy[key] = _copy_value(value, sanitize, originals, copies)
+		else:
+			for index: int in range(original.size()):
+				copy[index] = _copy_value(original[index], sanitize, originals, copies)
+		cursor += 1
+	return result
+
+static func _copy_value(value: Variant, sanitize: bool, originals: Array, copies: Array) -> Variant:
+	if sanitize and _is_backend(value):
+		return null
+	if not value is Dictionary and not value is Array:
+		return value
+	for index: int in range(originals.size()):
+		if is_same(originals[index], value):
+			return copies[index]
+	# Shallow duplication retains typed container information without following
+	# its edges. The worklist fills those edges after registering the identity.
+	var copy: Variant = value.duplicate(false)
+	originals.append(value)
+	copies.append(copy)
+	return copy
+
+func _restore_hidden_metadata(parameters: Dictionary) -> void:
+	var originals: Array = [_original_parameters]
+	var destinations: Array = [parameters]
+	var cursor: int = 0
+	while cursor < originals.size():
+		var original: Variant = originals[cursor]
+		var destination: Variant = destinations[cursor]
+		if original is Dictionary and destination is Dictionary:
+			for key: Variant in original:
+				var value: Variant = original[key]
+				if _is_hidden_entry(key, value):
+					if not destination.has(key):
+						destination[key] = value
+				elif destination.has(key):
+					_queue_matching_containers(value, destination[key], originals, destinations)
+		elif original is Array and destination is Array:
+			for index: int in range(mini(original.size(), destination.size())):
+				if _is_backend(original[index]) and destination[index] == null:
+					destination[index] = original[index]
+				else:
+					_queue_matching_containers(original[index], destination[index], originals, destinations)
+		cursor += 1
+
+static func _queue_matching_containers(original: Variant, destination: Variant,
+		originals: Array, destinations: Array) -> void:
+	if not ((original is Dictionary and destination is Dictionary) \
+			or (original is Array and destination is Array)):
+		return
+	for index: int in range(originals.size()):
+		if is_same(originals[index], original) and is_same(destinations[index], destination):
+			return
+	originals.append(original)
+	destinations.append(destination)

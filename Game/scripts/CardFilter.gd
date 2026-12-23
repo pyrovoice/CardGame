@@ -41,7 +41,8 @@ static func is_valid(filter: String) -> bool:
 	return true
 
 ## Matches the trigger/payment filter dialect against an explicit pool.
-static func select(filter: String, pool: Array[CardData], source: CardData = null) -> Array[CardData]:
+static func select(filter: String, pool: Array[CardData], source: CardData = null,
+		candidate_view: SourceCardView = null) -> Array[CardData]:
 	var result: Array[CardData] = []
 	for branch: String in filter.split("/"):
 		var cards: Array[CardData] = pool.duplicate()
@@ -53,7 +54,7 @@ static func select(filter: String, pool: Array[CardData], source: CardData = nul
 					cards = []
 				else:
 					var name: String = criterion.substr(5, criterion.length() - 6)
-					cards = cards.filter(func(card: CardData) -> bool: return card.cardName.nocasecmp_to(name) == 0)
+					cards = cards.filter(func(card: CardData) -> bool: return _name(card, candidate_view).nocasecmp_to(name) == 0)
 				continue
 			var tokens: PackedStringArray = condition.split(".")
 			var index: int = 0
@@ -69,29 +70,27 @@ static func select(filter: String, pool: Array[CardData], source: CardData = nul
 						else:
 							cards = cards.filter(func(card: CardData) -> bool: return card != source)
 					"Creature":
-						cards = cards.filter(func(card: CardData) -> bool: return card.hasType(CardData.CardType.CREATURE))
+						cards = cards.filter(func(card: CardData) -> bool: return _has_type(card, CardData.CardType.CREATURE, candidate_view))
 					"Relic":
-						cards = cards.filter(func(card: CardData) -> bool: return card.hasType(CardData.CardType.RELIC))
+						cards = cards.filter(func(card: CardData) -> bool: return _has_type(card, CardData.CardType.RELIC, candidate_view))
 					"Legendary":
-						cards = cards.filter(func(card: CardData) -> bool: return card.hasType(CardData.CardType.LEGENDARY))
+						cards = cards.filter(func(card: CardData) -> bool: return _has_type(card, CardData.CardType.LEGENDARY, candidate_view))
 					"Instant", "Spell", "Sorcery":
-						cards = cards.filter(func(card: CardData) -> bool: return card.hasType(CardData.CardType.SPELL))
+						cards = cards.filter(func(card: CardData) -> bool: return _has_type(card, CardData.CardType.SPELL, candidate_view))
 					"YouCtrl", "You Control":
-						cards = cards.filter(func(card: CardData) -> bool: return card.playerControlled)
+						cards = cards.filter(func(card: CardData) -> bool: return _controller(card, candidate_view))
 					"OppCtrl", "Opponent Control":
-						cards = cards.filter(func(card: CardData) -> bool: return not card.playerControlled)
+						cards = cards.filter(func(card: CardData) -> bool: return not _controller(card, candidate_view))
 					"Token":
-						cards = cards.filter(func(card: CardData) -> bool: return card.isToken)
+						cards = cards.filter(func(card: CardData) -> bool: return _is_token(card, candidate_view))
 					"NonToken":
-						cards = cards.filter(func(card: CardData) -> bool: return not card.isToken)
+						cards = cards.filter(func(card: CardData) -> bool: return not _is_token(card, candidate_view))
 					"HasReplace":
-						cards = cards.filter(func(card: CardData) -> bool:
-							return card.hasAdditionalCosts() and card.additionalCosts.any(
-								func(cost: Dictionary) -> bool: return cost.get("cost_type", "") == "Replace"))
+						cards = cards.filter(func(card: CardData) -> bool: return _has_replace(card, candidate_view))
 					"Cost":
 						if index + 1 < tokens.size():
 							var cost: int = int(tokens[index + 1])
-							cards = cards.filter(func(card: CardData) -> bool: return card.goldCost == cost)
+							cards = cards.filter(func(card: CardData) -> bool: return _value(card, "cost", candidate_view) == cost)
 							index += 1
 						else:
 							cards = []
@@ -104,13 +103,43 @@ static func select(filter: String, pool: Array[CardData], source: CardData = nul
 								threshold_text = key.substr(10)
 							if threshold_text.is_valid_int():
 								var threshold: int = int(threshold_text)
-								cards = cards.filter(func(card: CardData) -> bool: return int(card.get(stat)) > threshold)
+								cards = cards.filter(func(card: CardData) -> bool: return _value(card, stat, candidate_view) > threshold)
 							else:
 								cards = []
 						else:
-							cards = cards.filter(func(card: CardData) -> bool: return card.hasSubtype(key))
+							cards = cards.filter(func(card: CardData) -> bool: return _has_subtype(card, key, candidate_view))
 				index += 1
 		for card: CardData in cards:
 			if card not in result:
 				result.append(card)
 	return result
+
+## Explicit battlefield targets share this wildcard behavior at selection and resolution.
+static func select_battlefield(filter: String, pool: Array[CardData], source: CardData) -> Array[CardData]:
+	return select("Card" if filter == "Any" else filter, pool, source)
+
+static func _has_type(card: CardData, type: CardData.CardType, view: SourceCardView) -> bool:
+	return view.has_type(type) if view and view.is_for(card) else card.hasType(type)
+
+static func _has_subtype(card: CardData, subtype: String, view: SourceCardView) -> bool:
+	return view.has_subtype(subtype) if view and view.is_for(card) else card.hasSubtype(subtype)
+
+static func _controller(card: CardData, view: SourceCardView) -> bool:
+	return view.player_controlled if view and view.is_for(card) else card.playerControlled
+
+static func _name(card: CardData, view: SourceCardView) -> String:
+	return view.card_name if view and view.is_for(card) else card.cardName
+
+static func _is_token(card: CardData, view: SourceCardView) -> bool:
+	return view.is_token if view and view.is_for(card) else card.isToken
+
+static func _has_replace(card: CardData, view: SourceCardView) -> bool:
+	if view and view.is_for(card):
+		return view.has_replace
+	return card.hasAdditionalCosts() and card.additionalCosts.any(
+		func(cost: Dictionary) -> bool: return cost.get("cost_type", "") == "Replace")
+
+static func _value(card: CardData, property: String, view: SourceCardView) -> int:
+	if view and view.is_for(card):
+		return int(view.get(property))
+	return card.goldCost if property == "cost" else int(card.get(property))

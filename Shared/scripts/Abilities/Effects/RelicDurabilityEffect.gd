@@ -6,20 +6,20 @@ class_name RelicDurabilityEffect
 ## This effect is attached as a universal BEGINNING_OF_TURN trigger on every card,
 ## but only fires when the card currently has the Artifact subtype.
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# Re-check subtype at resolution time: the card may have lost Artifact between
 	# trigger and resolution (e.g., another effect removed the type this same turn).
-	if not source_card_data:
+	var source_view: SourceCardView = context.source_view()
+	if not source_view:
 		push_error("RelicDurabilityEffect: an original source is required")
 		return []
-	if not source_card_data.hasSubtype("Artifact"):
-		print("⚠️ [ARTIFACT] ", source_card_data.cardName, " is not an Artifact at resolution time")
+	if not source_view.has_subtype("Artifact"):
+		print("⚠️ [ARTIFACT] ", source_view.card_name, " is not an Artifact at resolution time")
 		return []
 	
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["Amount"] = 1
-	event_params["Targets"] = [source_card_data]
-	var event = GameEventScript.new(EffectType.Type.RELIC_DURABILITY_TICK, event_params, source_card_data)
+	var event: GameEventScript = context.source_event(EffectType.Type.RELIC_DURABILITY_TICK, event_params)
 	return [event]
 
 func validate_parameters(_parameters: Dictionary) -> bool:

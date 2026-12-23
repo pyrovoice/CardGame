@@ -28,9 +28,6 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER),
 			event.source, event.parameters.get("Cause", "Effect") == "Combat")
 		applied_amount = maxi(damage, 0)
-		if event.parameters.get("Cause", "Effect") == "Combat":
-			game_context.combat.record_location_combat_damage(location_index,
-				event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER), applied_amount)
 		applied_data = {"amount": applied_amount, "location_index": location_index}
 		return []
 	var event_targets: Array = event.parameters.get("Targets", [])
@@ -53,10 +50,12 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	applied_data["remaining_life_before_damage"] = remaining_life
 	applied_data["presentation"] = {"card": target, "text": "-" + str(damage), "color": Color.RED}
 	if damage > 0:
-		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, {
+		var details: Dictionary = {
 			"source": event.source, "cause": event.parameters.get("Cause", "Effect"),
 			"eventOwner": event.eventOwner,
 			"requested_amount": requested_amount, "actual_amount": damage,
-			"controller_is_player": event.eventOwner == Owner.PLAYER
-		})
+		}
+		if event.eventOwner != Owner.UNASSIGNED:
+			details["controller_is_player"] = event.eventOwner == Owner.PLAYER
+		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, details)
 	return [target]

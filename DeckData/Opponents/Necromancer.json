@@ -9,7 +9,8 @@
 		"control": [
 			{ "card": "Opp2", "count": 2 },
 			{ "card": "Opp3", "count": 3 },
-			{ "card": "Grave powered Ritualist", "count": 1 }
+			{ "card": "Grave powered Ritualist", "count": 1 },
+			{ "card": "Inevitable Doom", "count": 1 }
 		],
 		"combo": [
 			{ "card": "Opp1", "count": 1 },

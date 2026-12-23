@@ -2,12 +2,12 @@ extends Object
 class_name ArchetypeEffectLibrary
 
 ## Registry of archetype passive abilities.
-## Each archetype defines one or more TriggeredAbility objects that are
-## registered as permanent orphaned abilities at game start.
+## Each archetype defines one or more LingeringEffect objects that are
+## registered as persistent, invisible lingering effects at game start.
 ##
 ## Adding a new archetype:
 ##   1. Add an entry to _REGISTRY below.
-##   2. Write a static func _create_<archetype>_abilities(game) -> Array[TriggeredAbility].
+##   2. Write a static func _create_<archetype>_abilities() -> Array[LingeringEffect].
 ##
 ## The archetype ID is the lowercase name from the deck JSON ("name" field lowercased).
 
@@ -15,18 +15,18 @@ static func create_and_register(archetype_id: String, game: MatchRuntime) -> voi
 	if archetype_id.is_empty():
 		return
 
-	var abilities := _build(archetype_id, game)
-	for ability in abilities:
-		game.register_orphaned_ability(ability)
+	var abilities: Array[LingeringEffect] = _build(archetype_id)
+	for ability: LingeringEffect in abilities:
+		game.lingering_controller.register(ability)
 
 # ---------------------------------------------------------------------------
 # Internal dispatch
 # ---------------------------------------------------------------------------
 
-static func _build(archetype_id: String, game: MatchRuntime) -> Array[TriggeredAbility]:
+static func _build(archetype_id: String) -> Array[LingeringEffect]:
 	match archetype_id:
 		"punglynd":
-			return _create_punglynd_abilities(game)
+			return _create_punglynd_abilities()
 		_:
 			push_warning("ArchetypeEffectLibrary: no abilities defined for archetype '%s'" % archetype_id)
 			return []
@@ -36,17 +36,19 @@ static func _build(archetype_id: String, game: MatchRuntime) -> Array[TriggeredA
 # After the opponent's main phase, add Corrupted to a random opposing creature.
 # ---------------------------------------------------------------------------
 
-static func _create_punglynd_abilities(game: MatchRuntime) -> Array[TriggeredAbility]:
+static func _create_punglynd_abilities() -> Array[LingeringEffect]:
 	# Phantom source card that acts as the ability's owner for the whole game.
-	var source := CardData.new()
+	var source: CardData = CardData.new()
 	source.cardName = "Punglynd Archetype Power"
 
-	var ability := TriggeredAbility.new(
+	var ability: LingeringEffect = LingeringEffect.new(
 		source,
 		TriggeredAbility.GameEventType.OPPONENT_TURN_END,
-		EffectType.Type.ADD_KEYWORD,
-		game
+		EffectType.Type.ADD_KEYWORD
 	)
+	ability.one_shot = false
+	ability.exhausts_on_use = true
+	ability.refreshes_on_turn_start = true
 	ability.effect_parameters = {
 		"KW":          "Corrupted",
 		"Duration":    "Permanent",
@@ -55,5 +57,5 @@ static func _create_punglynd_abilities(game: MatchRuntime) -> Array[TriggeredAbi
 		"Choice":      "Random",
 	}
 
-	var result: Array[TriggeredAbility] = [ability]
+	var result: Array[LingeringEffect] = [ability]
 	return result

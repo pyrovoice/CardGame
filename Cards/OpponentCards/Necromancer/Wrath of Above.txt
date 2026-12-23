@@ -1,9 +1,7 @@
 Name:Wrath of Above
 ManaCost:3
-Types:Lingering
+Types:Spell
 CC:$ LocationDanger>=5
 CC:$ LocationCount>=4:Creature+YouCtrl
-LingeringTrigger:EndOfTurn
-LingeringRemoveOnCapture:True
-E:$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation
+E:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Location$ Source | LingeringText$ Play only at a location with danger 5 or greater where the player controls four or more creatures. At the end of this turn, destroy all creatures at that location. Remove this effect if the location is captured. | RemoveOnCapture$ True | Effect$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation
 CardText:Play only at a location with danger 5 or greater where the player controls four or more creatures. At the end of this turn, destroy all creatures at that location. Remove this effect if the location is captured.

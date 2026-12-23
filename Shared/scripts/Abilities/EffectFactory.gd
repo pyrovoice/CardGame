@@ -61,6 +61,8 @@ static func create_effect(effect_type: EffectType.Type) -> Effect:
 	
 		EffectType.Type.ADD_GOLD:
 			return AddGoldEffect.new()
+		EffectType.Type.LOSE_GOLD:
+			return preload("res://Shared/scripts/Abilities/Effects/LoseGoldEffect.gd").new()
 		
 		EffectType.Type.DRAFT:
 			return DraftEffect.new()

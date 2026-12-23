@@ -12,21 +12,24 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		return []
 	if not require_owner():
 		return []
+	var recipient: Owner = GameEventScript.recipient_owner(event.parameters, event.eventOwner)
 	var destination: GameZone.e = event.parameters.get("DestinationZone", GameZone.e.UNKNOWN)
 	if event.parameters.has("OwnerRelativeDestination") and destination == event.parameters.get("OwnerDestinationZone", destination):
-		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], event.eventOwner == Owner.PLAYER)
+		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], recipient == Owner.PLAYER)
 		var creator_location: int = event.parameters.get("CreatorLocationIndex", -1)
 		if creator_location >= 0:
-			destination = GameZone.camp_zone_for(creator_location, event.eventOwner == Owner.PLAYER)
+			destination = GameZone.camp_zone_for(creator_location, recipient == Owner.PLAYER)
 	elif destination == GameZone.e.UNKNOWN:
-		var creator_location: int = event.source.last_battlefield_location if event.source else -1
-		destination = GameZone.camp_zone_for(maxi(0, creator_location), event.eventOwner == Owner.PLAYER)
+		var source_view: SourceCardView = Effect.resolve_source_view(
+			event.parameters, event.source, game_context)
+		var creator_location: int = source_view.location_index if source_view else -1
+		destination = GameZone.camp_zone_for(maxi(0, creator_location), recipient == Owner.PLAYER)
 	var count: int = resolve_numeric(event.parameters.get("tokens_to_create", 1))
 	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
 	var created: Array[CardData] = []
 	for index in range(count):
 		var token: CardData = game_context.createCardData(template, destination,
-			event.eventOwner == Owner.PLAYER, compartment_source, "", false, true)
+			recipient == Owner.PLAYER, compartment_source, "", false, true)
 		if not token:
 			application_succeeded = false
 			continue

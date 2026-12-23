@@ -1,9 +1,8 @@
 Name:Necromancer's Hand
 ManaCost:0
-Types:Lingering
+Types:Spell
 K:Free
 LocationChoice:Strongest
 GeneralTiming:AfterLieutenants
-LingeringTrigger:OpponentWinsCombat
-E:$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3
+E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ If the Necromancer wins combat there this turn, steal three random cards from the player's graveyard into the Necromancer's graveyard. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3
 CardText:If the Necromancer wins combat there this turn, steal three random cards from the player's graveyard into the Necromancer's graveyard.

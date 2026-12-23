@@ -12,6 +12,8 @@ static func snapshot(source: CardData, text: Variant = null) -> CardData:
 	data.rarity = source.rarity
 	data._types = source._types.duplicate()
 	data._subtypes = source._subtypes.duplicate()
+	if source.has_meta("presentation_type_label"):
+		data.set_meta("presentation_type_label", source.get_meta("presentation_type_label"))
 	data._power = source.power
 	data._toughness = source.toughness
 	data.durability = source.durability

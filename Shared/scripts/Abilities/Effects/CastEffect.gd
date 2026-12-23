@@ -3,17 +3,15 @@ class_name CastEffect
 
 ## Effect that plays/casts a card from any zone (deck, hand, graveyard, etc.)
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# target is already parsed by _parse_parameters()
 	if target == "Self":
-		if not source_card_data:
+		if not context.has_source():
 			push_error("CastEffect: Self requires an original source")
 			return []
-		print("🎭 [CAST] Casting ", source_card_data.cardName, " from its current zone")
+		print("🎭 [CAST] Casting source from its current zone")
 		var event_params: Dictionary = parameters.duplicate()
-		event_params["TargetCard"] = source_card_data
-		event_params["Targets"] = [source_card_data]
-		return [GameEventScript.new(EffectType.Type.CAST, event_params, source_card_data)]
+		return [context.source_target_event(EffectType.Type.CAST, event_params)]
 	else:
 		print("❌ Unsupported Cast target: ", target)
 		return []

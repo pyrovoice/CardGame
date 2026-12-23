@@ -4,7 +4,7 @@ class_name AddKeywordEffect
 ## Effect that adds keyword abilities to creatures (formerly PumpAll)
 ## Expects targets to be pre-resolved and passed in parameters["Targets"]
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# keyword, duration, and targets are already parsed by _parse_parameters()
 	if keyword.is_empty():
 		print("❌ No keyword specified for AddKeyword effect")
@@ -26,7 +26,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 		event_params["Targets"] = [target_card]
 		event_params["KW"] = keyword
 		event_params["Duration"] = duration
-		var event = GameEventScript.new(EffectType.Type.ADD_KEYWORD, event_params, source_card_data)
+		var event: GameEventScript = context.event(EffectType.Type.ADD_KEYWORD, event_params)
 		events.append(event)
 	return events
 

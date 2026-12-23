@@ -5,12 +5,14 @@ class_name RemoveCardFromPlayEffect
 ## The card ceases to exist entirely (not graveyard, not exile)
 ## Used for replacement effects that need to prevent normal death
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# defined is already parsed by _parse_parameters()
 	var card_to_remove: CardData = null
 	
 	if defined == "Self":
-		card_to_remove = source_card_data
+		if not context.has_source():
+			return []
+		return [context.source_target_event(EffectType.Type.REMOVE_CARD_FROM_PLAY, parameters)]
 	elif defined == "ReplacedCard":
 		card_to_remove = parameters.get("ReplacedCard")
 		if not card_to_remove:
@@ -29,7 +31,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 	var event_params: Dictionary = parameters.duplicate()
 	event_params["TargetCard"] = card_to_remove
 	event_params["Targets"] = [card_to_remove]
-	return [GameEventScript.new(EffectType.Type.REMOVE_CARD_FROM_PLAY, event_params, source_card_data)]
+	return [context.event(EffectType.Type.REMOVE_CARD_FROM_PLAY, event_params)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Defined") or parameters.has("TargetCard")

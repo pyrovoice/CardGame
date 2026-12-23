@@ -7,7 +7,7 @@ signal dirty_data
 signal zone_changed(from_zone: GameZone.e, to_zone: GameZone.e)
 
 # Define the card types
-enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN, LINGERING }
+enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN }
 
 enum CardColor { NONE, BLUE, BLACK, GREEN, WHITE, RED }
 enum Rarity { COMMON, UNCOMMON, RARE, MYTHIC }
@@ -67,8 +67,6 @@ var replacement_abilities: Array[ReplacementAbility] = []  # R: effects - replac
 # Spell effects - stored as simple dictionaries with effect_type and effect_parameters
 # Format: [{effect_type: EffectType.Type, effect_parameters: Dictionary}]
 var spell_effects: Array[Dictionary] = []
-var lingering_trigger: String = ""
-var lingering_remove_on_capture: bool = false
 var location_choice: String = ""
 var general_timing: String = "BeforeLieutenants"
 # Keyword abilities (separate from complex abilities)
@@ -109,6 +107,10 @@ var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects ap
 var isToken = false
 var zone_revision: int = 0
 var last_battlefield_location: int = -1
+## Most recent effective battlefield characteristics, refreshed on each true exit.
+var last_known_battlefield_information: LastKnownInformation
+## Latest exit from each exact zone, ordered by this card's zone revision.
+var last_known_zone_information: Dictionary = {}
 var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 	set(value):
 		if GameZone.is_in_play(value):
@@ -129,6 +131,153 @@ func _init() -> void:
 	# Intrinsic, lifetime-bound binding also applies to unbound cards and fresh copies.
 	zone_changed.connect(_on_zone_changed)
 
+# Display grouping only, not card identity; unknown or unsafe state conservatively returns false.
+func is_equal(other: CardData) -> bool:
+	if other == null:
+		return false
+	var a: CardData = self
+	var b: CardData = other
+	if a.get_script() != CardData or b.get_script() != CardData \
+			or not a.get_meta_list().is_empty() or not b.get_meta_list().is_empty():
+		return false
+	if not a.temporary_effects.is_empty() or not b.temporary_effects.is_empty() \
+			or not a.replacement_abilities.is_empty() or not b.replacement_abilities.is_empty() \
+			or not a.display_values.is_empty() or not b.display_values.is_empty() \
+			or not a.zone_query_modifiers.is_empty() or not b.zone_query_modifiers.is_empty():
+		return false
+	if a.cardArt != b.cardArt \
+			or not _same_abilities(a.triggered_abilities, b.triggered_abilities, a, b) \
+			or not _same_presentation_groups(a.triggered_abilities, b.triggered_abilities) \
+			or not _same_abilities(a.activated_abilities, b.activated_abilities, a, b) \
+			or not _same_abilities(a.static_abilities, b.static_abilities, a, b) \
+			or not _same_values(a._hand_group_state(), b._hand_group_state()):
+		return false
+	for effect: Dictionary in a.spell_effects:
+		if typeof(effect.get("effect_type")) != TYPE_INT or effect["effect_type"] not in EffectType.Type.values():
+			return false
+	return true
+
+func _hand_group_state() -> Array:
+	return [cardName, goldCost, x_cost_count, min_x, max_x, x_value, colors, rarity,
+		durability, countdown, refresh_base, refresh_condition, refresh_event, refresh_player_filter,
+		refresh_remaining, is_extra_deck_slot, _types, _subtypes, _power, _toughness,
+		power_is_x, toughness_is_x, power_x_coefficient, toughness_x_coefficient, power, toughness,
+		text_box, text_box_small, spell_effects,
+		location_choice, general_timing, _keywords, printed_keywords, additionalCosts,
+		castingConditions, location_background, playerControlled, playerOwned, lieutenant_role,
+		played_by_general, casting_location, hasAttackedThisTurn, isToken,
+		last_battlefield_location, current_zone, damage, is_facedown, _original_stats]
+
+func _same_abilities(first: Array, second: Array, owner_a: CardData, owner_b: CardData) -> bool:
+	if first.size() != second.size():
+		return false
+	for index: int in range(first.size()):
+		var a: CardAbility = first[index]
+		var b: CardAbility = second[index]
+		if not a or not b or a.get_script() != b.get_script() or a.get_owner() != owner_a or b.get_owner() != owner_b \
+				or a.effect_type not in EffectType.Type.values() \
+				or not a.get_meta_list().is_empty() or not b.get_meta_list().is_empty():
+			return false
+		var state_a: Array = [a.effect_type, a.effect_parameters, a.targeting_requirements,
+			a.description, a.exhausted, a.refreshes_on_turn_start, a.exhausts_on_use, a.is_one_time, a._used_up]
+		var state_b: Array = [b.effect_type, b.effect_parameters, b.targeting_requirements,
+			b.description, b.exhausted, b.refreshes_on_turn_start, b.exhausts_on_use, b.is_one_time, b._used_up]
+		if a.get_script() == TriggeredAbility:
+			var ta: TriggeredAbility = a as TriggeredAbility
+			var tb: TriggeredAbility = b as TriggeredAbility
+			if ta.game_event_trigger not in TriggeredAbility.GameEventType.values() \
+					or not _same_runtime(ta.game_ref, tb.game_ref):
+				return false
+			state_a.append_array([ta.game_event_trigger, ta.trigger_conditions, ta.presentation_member])
+			state_b.append_array([tb.game_event_trigger, tb.trigger_conditions, tb.presentation_member])
+		elif a.get_script() == ActivatedAbility:
+			var aa: ActivatedAbility = a as ActivatedAbility
+			var ab: ActivatedAbility = b as ActivatedAbility
+			state_a.append_array([aa.activation_costs, aa.alternative_activation_costs, aa.can_be_activated_by_any_player])
+			state_b.append_array([ab.activation_costs, ab.alternative_activation_costs, ab.can_be_activated_by_any_player])
+			if not _same_runtime(aa.game_ref, ab.game_ref):
+				return false
+		elif a.get_script() == StaticAbility:
+			var sa: StaticAbility = a as StaticAbility
+			var sb: StaticAbility = b as StaticAbility
+			if not sa.affected_cards.is_empty() or not sb.affected_cards.is_empty() \
+					or not sa._observed_cards.is_empty() or not sb._observed_cards.is_empty() \
+					or not _same_runtime(sa._game_ref, sb._game_ref) \
+					or not _same_runtime(sa._zone_lifecycle_game_ref, sb._zone_lifecycle_game_ref):
+				return false
+		else:
+			return false
+		if not _same_values(state_a, state_b):
+			return false
+	return true
+
+func _same_runtime(a: WeakRef, b: WeakRef) -> bool:
+	if not a or not b:
+		return a == b
+	var runtime: Object = a.get_ref()
+	return runtime is MatchRuntime and runtime == b.get_ref()
+
+func _same_presentation_groups(first: Array, second: Array) -> bool:
+	var groups: Dictionary = {}
+	var reverse_groups: Dictionary = {}
+	var members: Dictionary = {}
+	for index: int in range(first.size()):
+		var a: TriggeredAbility = first[index]
+		var b: TriggeredAbility = second[index]
+		var group_a: TriggeredAbility.PresentationGroup = a.presentation_group
+		var group_b: TriggeredAbility.PresentationGroup = b.presentation_group
+		if (group_a == null) != (group_b == null):
+			return false
+		if group_a == null:
+			continue
+		if (groups.has(group_a) and groups[group_a] != group_b) \
+				or (reverse_groups.has(group_b) and reverse_groups[group_b] != group_a):
+			return false
+		groups[group_a] = group_b
+		reverse_groups[group_b] = group_a
+		if a.presentation_member < 0:
+			return false
+		var info: Array = members.get(group_a, [0, -1])
+		info[0] += 1
+		info[1] = maxi(info[1], a.presentation_member)
+		members[group_a] = info
+	for group_a: TriggeredAbility.PresentationGroup in groups:
+		var group_b: TriggeredAbility.PresentationGroup = groups[group_a]
+		var info: Array = members[group_a]
+		var last: int = info[1]
+		if info[0] == 1 and last != 0:
+			return false
+		for group: TriggeredAbility.PresentationGroup in [group_a, group_b]:
+			# A completed group, like a single-member group, starts a new
+			# ticket on its next member. An in-progress ticket can still be
+			# shared with queued effects, so it is not safe to group cards.
+			if not ((group.last_member == -1 and group.ticket == null) \
+					or (group.last_member == last and group.ticket != null)):
+				return false
+	return true
+
+func _same_values(a: Variant, b: Variant, depth: int = 0) -> bool:
+	if typeof(a) != typeof(b) or depth > 16:
+		return false
+	if a is Array:
+		if a.size() != b.size():
+			return false
+		for index: int in range(a.size()):
+			if not _same_values(a[index], b[index], depth + 1):
+				return false
+		return true
+	if a is Dictionary:
+		if a.size() != b.size():
+			return false
+		for key: Variant in a:
+			if typeof(key) not in [TYPE_STRING, TYPE_STRING_NAME, TYPE_INT] or not b.has(key) \
+					or not _same_values(a[key], b[key], depth + 1):
+				return false
+		return true
+	if typeof(a) not in [TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_STRING_NAME]:
+		return false
+	return a == b
+
 func getArt() -> Texture2D:
 	return cardArt if cardArt != null else preload("res://icon.svg")
 
@@ -140,6 +289,54 @@ func get_cost_text() -> String:
 func capture_original_stats() -> void:
 	if _original_stats.is_empty():
 		_original_stats = {"power": _power, "toughness": _toughness, "goldCost": goldCost, "durability": durability}
+
+func capture_last_known_zone_information(from_zone: GameZone.e, leaving_play: bool = false) -> void:
+	var effective_types: Array[int] = []
+	for card_type: CardType in get("types"):
+		effective_types.append(card_type)
+	var effective_subtypes: Array[String] = []
+	effective_subtypes.assign(get("subtypes"))
+	var effective_keywords: Array[String] = []
+	effective_keywords.assign(get("keywords"))
+	var effective_colors: Array[int] = []
+	for card_color: CardColor in colors:
+		effective_colors.append(card_color)
+	var information: LastKnownInformation = LastKnownInformation.capture(
+		power, toughness, effective_types, effective_subtypes, effective_keywords,
+		effective_colors, from_zone, playerControlled, playerOwned, lieutenant_role,
+		zone_revision)
+	if information:
+		information.cost = goldCost
+		information.countdown = countdown
+		information.attacked_this_turn = hasAttackedThisTurn
+		information.card_name = cardName
+		information.is_token = isToken
+		information.has_replace = hasAdditionalCosts() and additionalCosts.any(
+			func(cost: Dictionary) -> bool: return cost.get("cost_type", "") == "Replace")
+		information.casting_location = casting_location
+		information.played_by_general = played_by_general
+		last_known_zone_information[from_zone] = information
+		if leaving_play:
+			last_known_battlefield_information = information
+
+func capture_last_known_battlefield_information(from_zone: GameZone.e) -> void:
+	if not GameZone.is_in_play(from_zone):
+		push_error("CardData: battlefield information requires a battlefield zone")
+		return
+	capture_last_known_zone_information(from_zone, true)
+
+func last_known_information_in_zones(zones: Array) -> LastKnownInformation:
+	var latest: LastKnownInformation
+	for zone: Variant in zones:
+		var information: LastKnownInformation = last_known_zone_information.get(zone)
+		if information and (latest == null or information.zone_revision > latest.zone_revision):
+			latest = information
+	return latest
+
+func get_last_known_battlefield_power() -> Variant:
+	if last_known_battlefield_information == null:
+		return null
+	return last_known_battlefield_information.power
 
 func get_original_stat(stat: String) -> int:
 	return _original_stats.get(stat, get(stat))
@@ -312,7 +509,6 @@ static func cardTypeToString(card_type: CardType) -> String:
 		CardType.RELIC: return "Relic"
 		CardType.LEGENDARY: return "Legendary"
 		CardType.TOKEN: return "Token"
-		CardType.LINGERING: return "Lingering"
 	return "Unknown"
 
 static func stringToCardType(type_string: String) -> CardType:
@@ -323,20 +519,19 @@ static func stringToCardType(type_string: String) -> CardType:
 		"Relic": return CardType.RELIC
 		"Legendary": return CardType.LEGENDARY
 		"Token": return CardType.TOKEN
-		"Lingering": return CardType.LINGERING
 	push_error("Unknown card type string: " + type_string)
 	return CardType.CREATURE  # Default fallback
 
 static func isValidCardTypeString(type_string: String) -> bool:
 	"""Check if a string represents a valid card type"""
 	match type_string.strip_edges():
-		"Creature", "Spell", "Relic", "Legendary", "Token", "Lingering":
+		"Creature", "Spell", "Relic", "Legendary", "Token":
 			return true
 	return false
 
 static func getAllCardTypeStrings() -> Array[String]:
 	"""Get all valid card type strings for validation/UI purposes"""
-	return ["Creature", "Spell", "Relic", "Legendary", "Token", "Lingering"]
+	return ["Creature", "Spell", "Relic", "Legendary", "Token"]
 
 func getTypesAsString() -> String:
 	"""Get all types as a space-separated string"""

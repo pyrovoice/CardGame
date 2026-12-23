@@ -117,14 +117,35 @@ func test_trigger_presentation_animates_from_source() -> bool:
 	if not assert_test_equal([completed, game.game_data.player_gold.value], [[true], before + 100],
 			"The trigger must resolve automatically after its presentation"):
 		return false
-	await game.get_tree().create_timer(0.35).timeout
-	var material: ShaderMaterial = display.card_representation.get_surface_override_material(0) as ShaderMaterial
 	if not assert_test_true(completed == [true] and is_instance_valid(display)
-			and float(material.get_shader_parameter("opacity")) > 0.0
-			and float(material.get_shader_parameter("opacity")) < 1.0,
-			"Effect resolution must continue without waiting for the trigger card's one-second fade"):
+			and not display.is_queued_for_deletion(),
+			"Effect resolution must continue without waiting for the trigger card's fade"):
 		return false
 	return await _wait_for_trigger_release()
+
+func test_resolved_trigger_fades_in_half_a_second() -> bool:
+	var source: CardData = _trigger_presentation_fixture("Fade source", "Gain gold", false)
+	var display: Card = CardPresentation.create_view(game, source)
+	game.prompts._trigger_cards[source] = display
+	var before: Array[Tween] = game.get_tree().get_processed_tweens()
+	game.prompts.finish_trigger_presentation(source)
+	var fades: Array[Tween] = []
+	for tween: Tween in game.get_tree().get_processed_tweens():
+		if tween not in before:
+			fades.append(tween)
+	if not assert_test_equal(fades.size(), 1, "Resolving a trigger must start one fade"):
+		return false
+	var fade: Tween = fades[0]
+	fade.pause()
+	fade.custom_step(0.25)
+	var material: ShaderMaterial = display.card_representation.get_surface_override_material(0) as ShaderMaterial
+	if not assert_test_true(is_instance_valid(display) and not display.is_queued_for_deletion()
+			and is_equal_approx(float(material.get_shader_parameter("opacity")), 0.5),
+			"The resolved ability must be half faded after 0.25 seconds"):
+		return false
+	fade.custom_step(0.26)
+	return assert_test_true(display.is_queued_for_deletion(),
+			"The resolved ability must be released after 0.5 seconds")
 
 func test_trigger_presentation_shutdown_during_animation() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
@@ -181,39 +202,48 @@ func test_trigger_presentation_animates_from_graveyard_when_source_view_is_gone(
 		return false
 	return await _wait_for_trigger_release()
 
-func _start_combat_lingering_presentation(location: CombatLocationData, completed: Array[bool]) -> void:
-	await game.runtime.combat._resolve_combat_lingerings(
-		location, 0, game.runtime.interactions.cancellation_scope())
-	completed.append(true)
-
 func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
 	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
-	var source: CardData = CardLoaderAL.parse_card_data(
-		"Name:Expiring lingering\nTypes:Lingering\nLingeringTrigger:OpponentWinsCombat\nCardText:Gain gold.")
-	source.spell_effects = [{"effect_type": EffectType.Type.ADD_GOLD, "effect_parameters": {"Amount": 1}}]
+	var source: CardData = game.runtime.createCardData(CardLoaderAL.parse_card_data(
+		"Name:Expiring lingering\nTypes:Spell\n" +
+		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ Gain gold. | Effect$ AddGold | Amount$ 1"),
+		GameZone.e.HAND_PLAYER, true)
 	var location: CombatLocationData = game.game_data.get_combat_location(0)
-	location.add_lingering(source)
-	var source_view: Card = game.game_view.combat_zones[0].get_lingering_view(source)
+	if not assert_test_true(await game.runtime.tryPlayCard(source, GameZone.e.COMBAT_PLAYER_1, null, false),
+			"The spell must cast through the ordinary coordinator"):
+		return false
+	if not assert_test_true(location.lingering_effects.size() == 1 and source.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+			"The spell must create a display and enter its graveyard"):
+		return false
+	var lingering: CardData = location.lingering_effects[0]
+	if not assert_test_true(lingering != source and lingering._types.is_empty(),
+			"The display must be separate and have no gameplay types"):
+		return false
+	var source_view: Card = game.game_view.combat_zones[0].get_lingering_view(lingering)
 	if not assert_test_not_null(source_view, "The lingering must have a visible source card"):
 		return false
 	var source_position: Vector3 = source_view.card_representation.global_position
-	game.game_data.record_fight_result(0, 0, 1)
+	var before: int = game.game_data.player_gold.value
+	game.runtime.apply_location_damage(0, 1, true)
 	var completed: Array[bool] = []
-	_start_combat_lingering_presentation(location, completed)
-	var display: Card = _trigger_display()
-	if not assert_test_true(source not in location.lingering_effects and display != null
+	_run_post_combat_presentation(completed)
+	var display: Card = await _wait_for_trigger_display()
+	if not assert_test_true(lingering not in location.lingering_effects and display != null
 			and display.global_position.is_equal_approx(source_position)
-			and display.getAnimator().current_animation != null,
-			"The removed lingering's trigger must travel from its original visible position"):
+			and display.getAnimator().current_animation != null and completed.is_empty()
+			and game.game_data.player_gold.value == before,
+			"The removed lingering must animate from its visible origin while combat and its effect are suspended"):
 		return false
 	for attempt: int in range(300):
 		if not completed.is_empty():
 			break
 		await game.get_tree().create_timer(0.01).timeout
-	if not assert_test_equal(completed, [true], "The expiring lingering must finish resolving automatically"):
+	if not assert_test_equal([completed, game.game_data.player_gold.value], [[true], before + 1],
+			"The queued lingering effect and combat must finish automatically"):
 		return false
-	return await _wait_for_trigger_release()
+	return assert_test_true(await _wait_for_trigger_release() and not game.interactions.is_busy(),
+			"The lingering presentation and its interaction must be released")
 
 func test_trigger_presentation_split_batch_and_snapshot() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
@@ -469,12 +499,18 @@ func test_trigger_presentation_lingering_end_of_turn() -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
 	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	# Test-owned Wrath-shaped effect; no dependency on the editable real card.
-	var lingering: CardData = CardLoaderAL.parse_card_data(
-		"Name:End turn storm\nTypes:Lingering\nLingeringTrigger:EndOfTurn\n" +
-		"E:$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation\n" +
-		"CardText:At end of turn, destroy creatures here.")
+	var source: CardData = game.runtime.createCardData(CardLoaderAL.parse_card_data(
+		"Name:End turn storm\nTypes:Spell\n" +
+		"E:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Location$ Source | LingeringText$ At end of turn, destroy creatures here. | Effect$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation"),
+		GameZone.e.HAND_PLAYER, true)
 	var location: CombatLocationData = game.game_data.get_combat_location(0)
-	location.add_lingering(lingering)
+	if not assert_test_true(await game.runtime.tryPlayCard(source, GameZone.e.COMBAT_PLAYER_1, null, false),
+			"The storm must cast through the ordinary coordinator"):
+		return false
+	if not assert_test_true(location.lingering_effects.size() == 1 and source.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+			"The storm spell must create its display and enter the graveyard"):
+		return false
+	var lingering: CardData = location.lingering_effects[0]
 	var victim: CardData = game.runtime.createCardData(
 		_trigger_presentation_fixture("Storm victim", "", false), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var neighbor: CardData = game.runtime.createCardData(
@@ -625,14 +661,18 @@ func _hand_presentation_creature(name: String) -> CardData:
 func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bool:
 	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
 	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
-	var hand: CardData = CardLoaderAL.parse_card_data(
-		"Name:Postcombat Hand fixture\nTypes:Lingering\nLingeringTrigger:OpponentWinsCombat\n" +
-		"E:$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3\n" +
-		"CardText:After an opponent combat win, steal three cards.")
-	hand.playerControlled = false
-	hand.playerOwned = false
+	var hand: CardData = game.runtime.createCardData(CardLoaderAL.parse_card_data(
+		"Name:Postcombat Hand fixture\nTypes:Spell\n" +
+		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ After an opponent combat win, steal three cards. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
+		GameZone.e.HAND_AGGRO, false)
 	var location: CombatLocationData = game.game_data.get_combat_location(0)
-	location.add_lingering(hand)
+	if not assert_test_true(await game.runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_1, null, false),
+			"The Hand must cast through the ordinary coordinator"):
+		return false
+	if not assert_test_true(location.lingering_effects.size() == 1 and hand.current_zone == GameZone.e.GRAVEYARD_OPPONENT,
+			"The Hand spell must create its display and enter the graveyard"):
+		return false
+	var hand_display: CardData = location.lingering_effects[0]
 	var cards: Array[CardData] = []
 	for index: int in range(3):
 		cards.append(game.runtime.createCardData(_hand_presentation_creature("Stealable %d" % index),
@@ -659,7 +699,7 @@ func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bo
 			return false
 		if not assert_test_equal([display.cardData.cardName, display.cardData.text_box, completed.is_empty(),
 				captures.is_empty(), location.reset_revision, game.game_data.fight_result(0)],
-				["Postcombat Hand fixture", hand.text_box, true, true, 0, -1],
+				["Postcombat Hand fixture", hand_display.text_box, true, true, 0, -1],
 				"Trigger presentation must precede stealing and deferred capture after recording the opponent win"):
 			return false
 		if not assert_test_true(cards.all(func(card: CardData) -> bool:
@@ -675,7 +715,7 @@ func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bo
 	if not await _wait_for_trigger_release():
 		return assert_test_true(false, "Combat trigger presentation must fade and release")
 	if not assert_test_true(_trigger_display() == null and not game.interactions.is_busy()
-			and not game.playerControlLock.isLocked() and hand not in location.lingering_effects,
+			and not game.playerControlLock.isLocked() and hand_display not in location.lingering_effects,
 			"Combat must expire the Hand and release its prompt, snapshot and locks"):
 		return false
 	if outcome == -1:
@@ -1482,18 +1522,21 @@ func test_capture_keeps_default_lingering_visible_but_removes_wrath() -> bool:
 		GameZone.e.HAND_AGGRO, false)
 	if not assert_test_not_null(hand, "The Hand fixture must enter the Lieutenant's hand"):
 		return false
-	await runtime._executeCardPlay(hand, [], GameZone.e.COMBAT_OPPONENT_2)
-	var hand_location: CombatLocationData = runtime.data.get_combat_location(1)
-	if not assert_test_equal(hand_location.lingering_effects, [hand],
-			"Necromancer's Hand must attach to its selected location before capture"):
+	if not assert_test_true(await runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_2, null, false),
+			"The Hand must cast through the ordinary coordinator"):
 		return false
+	var hand_location: CombatLocationData = runtime.data.get_combat_location(1)
+	if not assert_test_true(hand_location.lingering_effects.size() == 1 and hand_location.lingering_effects[0] != hand,
+			"Necromancer's Hand must create a separate display at its selected location before capture"):
+		return false
+	var hand_reminder: CardData = hand_location.lingering_effects[0]
 	await runtime.outcomes.capture(0, true)
 	await runtime.outcomes.capture(1, true)
 	await test_runner.get_tree().process_frame
 	var wrath_view: CombatZone = game.game_view.combat_zones[0]
 	var hand_view: CombatZone = game.game_view.combat_zones[1]
 	if not assert_test_true(wrath not in wrath_location.lingering_effects
-			and hand in hand_location.lingering_effects
+			and hand_reminder in hand_location.lingering_effects
 			and wrath_view._lingering_cards.is_empty()
 			and hand_view._lingering_cards.size() == 1,
 			"Capture removes Wrath by its explicit opt-in but retains default Lingering effects in the scene"):
@@ -2080,6 +2123,214 @@ func _wait_for_hand_groups() -> void:
 	# CardHand connects its card signals and refreshes groups deferred.
 	for index: int in range(3):
 		await test_runner.get_tree().process_frame
+
+func test_hand_group_card_data_comparison_preserves_identity() -> bool:
+	var first := CardData.new()
+	var second := CardData.new()
+	if not assert_test_true(first != second and first.is_equal(second)
+			and second.is_equal(first),
+			"Equivalent card data must remain distinct game objects"):
+		return false
+	if not assert_test_false(first.is_equal(null),
+			"A missing card cannot be grouped"):
+		return false
+	second.damage = 1
+	if not assert_test_false(first.is_equal(second),
+			"Different game state must prevent grouping"):
+		return false
+	second.damage = 0
+	first.spell_effects = [{"unsupported": first}]
+	second.spell_effects = [{"unsupported": first}]
+	return assert_test_false(first.is_equal(second),
+			"Unrecognized object-bearing data must prevent grouping")
+
+func test_hand_group_card_data_compares_ability_state() -> bool:
+	var first := CardData.new()
+	var second := CardData.new()
+	var first_ability := TriggeredAbility.new(first, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
+	var second_ability := TriggeredAbility.new(second, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
+	first_ability.effect_parameters = {"Amount": 1}
+	second_ability.effect_parameters = {"Amount": 1}
+	first.triggered_abilities.append(first_ability)
+	second.triggered_abilities.append(second_ability)
+	if not assert_test_true(first.is_equal(second), "Equivalent ability definitions should group"):
+		return false
+	second_ability.effect_parameters["Amount"] = 2
+	if not assert_test_false(first.is_equal(second), "Different ability effects must prevent grouping"):
+		return false
+	second_ability.effect_parameters["Amount"] = 1
+	second_ability.trigger_conditions[TriggeredAbility.TriggerCondition.ORIGIN] = GameZone.e.HAND_PLAYER
+	if not assert_test_false(first.is_equal(second), "Different trigger conditions must prevent grouping"):
+		return false
+	second_ability.trigger_conditions.clear()
+	second_ability.exhausted = true
+	return assert_test_false(first.is_equal(second), "Different ability availability must prevent grouping")
+
+func test_hand_group_card_data_compares_effective_state() -> bool:
+	var first := CardData.new()
+	var second := CardData.new()
+	first.power_is_x = true
+	second.power_is_x = true
+	first.x_value = 1
+	second.x_value = 2
+	if not assert_test_false(first.is_equal(second), "Different effective power must prevent grouping"):
+		return false
+	second.x_value = 1
+	second.refresh_remaining = 1
+	return assert_test_false(first.is_equal(second), "Different refresh state must prevent grouping")
+
+func test_hand_group_updates_when_ability_availability_changes() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var first_ability := TriggeredAbility.new(first, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
+	var second_ability := TriggeredAbility.new(second, TriggeredAbility.GameEventType.CARD_DRAWN, EffectType.Type.ADD_GOLD)
+	first.triggered_abilities.append(first_ability)
+	second.triggered_abilities.append(second_ability)
+	await _wait_for_hand_groups()
+	var second_view: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(second_view.hand_group_hidden, "Equal abilities should initially group"):
+		return false
+	second_ability.mark_exhausted()
+	await _wait_for_hand_groups()
+	if not assert_test_false(second_view.hand_group_hidden, "Exhaustion should reveal the distinct card"):
+		return false
+	second_ability.refresh()
+	await _wait_for_hand_groups()
+	return assert_test_true(second_view.hand_group_hidden, "Refreshing the ability should regroup equal cards")
+
+func test_hand_group_registered_abilities_with_matching_state() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Hand ability fixture\nTypes:Creature\nPower:1\nToughness:1\n" +
+		"T:Mode$ DamageTaken | ValidCard$ Card.Self | Execute$ Gain\n" +
+		"SVar:Gain$ AddGold | Amount$ 1")
+	var first: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var second: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	await _wait_for_hand_groups()
+	var second_view: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(first.is_equal(second) and second_view.hand_group_hidden,
+			"Equivalent cards with registered abilities must group"):
+		return false
+	second.triggered_abilities[0].mark_exhausted()
+	await _wait_for_hand_groups()
+	return assert_test_false(second_view.hand_group_hidden,
+			"An exhausted registered ability must separate the cards")
+
+func test_hand_group_split_trigger_copies_and_move() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Hand split fixture\nTypes:Creature Punglynd\nPower:2\nToughness:2\n" +
+		"AC:$ CastDiscount | Amount$ 1\n" +
+		"T:Mode$ CardEnters | ValidCard$ Card.Self | Condition$ Self.AloneAtLocation+Now | Execute$ A & B\n" +
+		"SVar:A$ Pump | Target$ Self | PowerBonus$ 2 | ToughnessBonus$ 2 | Duration$ EndOfTurn\n" +
+		"SVar:B$ AddKeyword | Target$ Self | KW$ Giant | Duration$ EndOfTurn")
+	var first: CardData = game.runtime.createCardData(
+		template, GameZone.e.HAND_PLAYER, true)
+	var second: CardData = game.runtime.createCardData(
+		template, GameZone.e.HAND_PLAYER, true)
+	await _wait_for_hand_groups()
+	var leader: Card = game.game_view.get_card_view(first)
+	var hidden: Card = game.game_view.get_card_view(second)
+	if not assert_test_true(first != second and leader != null and hidden != null and leader != hidden,
+			"Equivalent split triggers must retain distinct card instances and views"):
+		return false
+	if not assert_test_true(first.triggered_abilities.size() >= 2 and second.triggered_abilities.size() >= 2
+			and first.triggered_abilities[0].presentation_group != second.triggered_abilities[0].presentation_group,
+			"Each copy must have its own split-trigger presentation group"):
+		return false
+	if not assert_test_true(first.is_equal(second) and second.is_equal(first) and hidden.hand_group_hidden
+			and leader._hand_group_label.visible and leader._hand_group_label.text == "x2",
+			"Equivalent split triggers must group distinct card instances and views"):
+		return false
+	second.triggered_abilities[1].effect_parameters["KW"] = "Flying"
+	second.dirty_data.emit()
+	await _wait_for_hand_groups()
+	if not assert_test_true(not first.is_equal(second) and hidden.visible and not hidden.hand_group_hidden,
+			"A changed split instruction must make the card visible separately"):
+		return false
+	second.triggered_abilities[1].effect_parameters["KW"] = first.triggered_abilities[1].effect_parameters["KW"]
+	var original_group: TriggeredAbility.PresentationGroup = second.triggered_abilities[1].presentation_group
+	second.triggered_abilities[1].presentation_group = TriggeredAbility.PresentationGroup.new()
+	second.triggered_abilities[1].presentation_member = 0
+	second.dirty_data.emit()
+	await _wait_for_hand_groups()
+	if not assert_test_true(not first.is_equal(second) and hidden.visible and not hidden.hand_group_hidden,
+			"Different presentation relationships must make the card visible separately"):
+		return false
+	second.triggered_abilities[1].presentation_group = original_group
+	second.triggered_abilities[1].presentation_member = 1
+	second.dirty_data.emit()
+	await _wait_for_hand_groups()
+	if not assert_test_true(first.is_equal(second) and hidden.hand_group_hidden,
+			"Restoring split trigger data and relationships must regroup the copies"):
+		return false
+	var moved: bool = await game.execute_move_card(second, GameZone.e.GRAVEYARD_PLAYER)
+	await _wait_for_hand_groups()
+	return assert_test_true(moved and second.current_zone == GameZone.e.GRAVEYARD_PLAYER
+			and first.current_zone == GameZone.e.HAND_PLAYER and is_instance_valid(leader)
+			and leader.visible and not leader.hand_group_hidden and not leader._hand_group_label.visible,
+			"Moving the hidden real copy must leave the other copy visible in hand")
+
+func test_hand_group_presentation_topology_is_bijective() -> bool:
+	var fixture: String = "Name:Hand topology fixture\nTypes:Creature\nPower:1\nToughness:1\n" + \
+		"T:Mode$ DamageTaken | ValidCard$ Card.Self | Execute$ A & B\n" + \
+		"T:Mode$ DamageTaken | ValidCard$ Card.Self | Execute$ C & D\n" + \
+		"SVar:A$ AddGold | Amount$ 1\nSVar:B$ AddGold | Amount$ 2\n" + \
+		"SVar:C$ AddGold | Amount$ 3\nSVar:D$ AddGold | Amount$ 4"
+	var first: CardData = CardLoaderAL.parse_card_data(fixture)
+	var second: CardData = CardLoaderAL.parse_card_data(fixture)
+	if not assert_test_true(first.triggered_abilities.size() == 4 and second.triggered_abilities.size() == 4,
+			"The topology fixture must contain four instructions"):
+		return false
+	if not assert_test_true(first.is_equal(second), "Corresponding separate groups must match"):
+		return false
+	# Keep the same member indices on both cards while crossing the group edges.
+	for card: CardData in [first, second]:
+		var group_a: TriggeredAbility.PresentationGroup = TriggeredAbility.PresentationGroup.new()
+		var group_b: TriggeredAbility.PresentationGroup = TriggeredAbility.PresentationGroup.new()
+		for index: int in range(4):
+			card.triggered_abilities[index].presentation_member = 0 if index < 2 else 1
+			card.triggered_abilities[index].presentation_group = group_a if index % 2 == 0 else group_b
+	second.triggered_abilities[2].presentation_group = second.triggered_abilities[1].presentation_group
+	second.triggered_abilities[3].presentation_group = second.triggered_abilities[0].presentation_group
+	if not assert_test_true(not first.is_equal(second) and not second.is_equal(first),
+			"Crossed group relationships must not match even when member indices do"):
+		return false
+	second.triggered_abilities[2].presentation_group = second.triggered_abilities[0].presentation_group
+	second.triggered_abilities[3].presentation_group = second.triggered_abilities[1].presentation_group
+	if not assert_test_true(first.is_equal(second), "Matching interleaved relationships must group"):
+		return false
+	second.triggered_abilities[2].presentation_group = null
+	return assert_test_false(first.is_equal(second), "A missing presentation group must not match")
+
+func test_hand_group_presentation_ticket_state() -> bool:
+	var first: CardData = _trigger_presentation_fixture("Hand ticket fixture", "Gain gold", true)
+	var second: CardData = _trigger_presentation_fixture("Hand ticket fixture", "Gain gold", true)
+	var group_a: TriggeredAbility.PresentationGroup = first.triggered_abilities[0].presentation_group
+	var group_b: TriggeredAbility.PresentationGroup = second.triggered_abilities[0].presentation_group
+	group_a.for_member(0)
+	group_b.for_member(0)
+	if not assert_test_false(first.is_equal(second),
+			"In-progress tickets must not group even when their member positions match"):
+		return false
+	var completed_ticket: TriggeredAbility.PresentationTicket = group_a.for_member(1)
+	completed_ticket.acknowledged = true
+	if not assert_test_false(first.is_equal(second), "A completed group must not match an in-progress group"):
+		return false
+	group_b.for_member(1)
+	if not assert_test_true(first.is_equal(second), "Completed tickets reset before the next member"):
+		return false
+	group_b.last_member = -1
+	group_b.ticket = null
+	if not assert_test_true(first.is_equal(second), "A completed group and a fresh group both reset"):
+		return false
+	group_b.last_member = 0
+	if not assert_test_false(first.is_equal(second), "Inconsistent ticket state must not group"):
+		return false
+	var single_a: CardData = _trigger_presentation_fixture("Hand single fixture", "Gain gold", false)
+	var single_b: CardData = _trigger_presentation_fixture("Hand single fixture", "Gain gold", false)
+	var single_ticket: TriggeredAbility.PresentationTicket = single_a.triggered_abilities[0].presentation_group.for_member(0)
+	single_ticket.acknowledged = true
+	return assert_test_true(single_a.is_equal(single_b),
+			"A used single-member group must retain its existing grouping behavior")
 
 func test_hand_group_equivalent_copies_and_hidden_input() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -3772,7 +4023,7 @@ func test_mixed_formation_preview_matches_actual_deployment() -> bool:
 		var logical: Vector3 = row.to_local(game.game_view.get_card_view(fighter).global_position)
 		logical.x += row.overflow_window.visual_offset * row.spacing
 		predicted.append(logical)
-	await game.start_combat_for_zone(GameZone.combat_zone_for(0, true))
+	await game.declare_attackers_for_zone(GameZone.combat_zone_for(0, true))
 	await _wait_for_formation_preview()
 	for i: int in range(3):
 		var fighter: CardData = [first, giant, hybrid][i]
@@ -3809,7 +4060,7 @@ func test_mixed_formation_preview_requests_controller_selection() -> bool:
 	var requested: bool = probe.requests > previous_requests
 	var selected: bool = _formation_test_camp_slot(relic, 0, 0) \
 		and _formation_test_camp_slot(excluded, 0, 1) and _preview_matches_frontline(fighter, 0, 0)
-	await game.start_combat_for_zone(GameZone.combat_zone_for(0, true))
+	await game.declare_attackers_for_zone(GameZone.combat_zone_for(0, true))
 	await _wait_for_formation_preview()
 	var deployed: bool = fighter.current_zone == GameZone.combat_zone_for(0, false) \
 		and game.game_data.get_combat_column(fighter) == 0 \
@@ -4009,7 +4260,7 @@ func test_ai_formation_preview_respects_started_resolved_and_next_turn_states() 
 	await _wait_for_formation_preview()
 	var frontline: GridContainer3D = game.game_view.combat_zones[0].opponent_side
 	var before: Vector3 = frontline.to_local(game.game_view.get_card_view(last).global_position)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	if not assert_test_true(frontline.to_local(game.game_view.get_card_view(last).global_position).is_equal_approx(before), 	"Real combat entry must match the predicted frontline position without changing the battlefield view"):
 		return false
 	await game.execute_move_card(first, GameZone.e.GRAVEYARD_OPPONENT)
@@ -4111,7 +4362,7 @@ func test_player_advance_selects_clickable_gap_in_started_combat() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var last: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
 	var incoming: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	await game.execute_move_card(first, GameZone.e.GRAVEYARD_PLAYER)
 	var command: PlayerCommand = game.submit_player_drop(incoming, game.game_view.combat_zones[1])
 	await _wait_for_combat_slot_indicators()
@@ -4151,7 +4402,7 @@ func test_player_advance_selects_clickable_gap_in_started_combat() -> bool:
 func test_movement_slot_prompt_cancellation_preserves_card_and_cleans_ui() -> bool:
 	var incoming: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	var command: PlayerCommand = game.submit_player_drop(incoming, game.game_view.combat_zones[0])
 	await _wait_for_combat_slot_indicators()
 	if not assert_test_equal(game.prompts.combat_slot_indicators.size(), 1, "Even a single available rightmost slot must be indicated"):
@@ -4178,7 +4429,7 @@ func test_move_ability_shows_only_allowed_fitting_slots_and_selects_rightmost() 
 	var existing: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var incoming: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	incoming.add_keyword("Giant")
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	await game.execute_move_card(removed, GameZone.e.GRAVEYARD_PLAYER)
 	var results: Array[OperationResult] = []
 	_move_effect_for_slot_test(incoming, [0, 2], results)
@@ -4202,7 +4453,7 @@ func test_move_ability_shows_only_allowed_fitting_slots_and_selects_rightmost() 
 func test_combat_slot_prompt_teardown_settles_without_movement() -> bool:
 	var incoming: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	var results: Array[bool] = []
 	_move_card_for_batch_test(incoming, GameZone.e.COMBAT_PLAYER_1, results)
 	await _wait_for_combat_slot_indicators()
@@ -4223,7 +4474,7 @@ func test_combat_slot_prompt_teardown_settles_without_movement() -> bool:
 func test_slot_selection_restores_graveyard_view_and_repositions_frontline() -> bool:
 	var removed: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var existing: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	await game.execute_move_card(removed, GameZone.e.GRAVEYARD_PLAYER)
 	var results: Array[bool] = []
 	_move_card_for_batch_test(removed, GameZone.e.COMBAT_PLAYER_1, results)
@@ -4266,7 +4517,7 @@ func test_started_combat_death_preserves_visual_slots_until_resolution() -> bool
 	for card: CardData in [first, last, opponent_first, opponent_last]:
 		card.power = 0
 		card.toughness = 0
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	await game.get_tree().create_timer(0.1).timeout
 	var last_view: Card = game.game_view.get_card_view(last)
 	var opponent_last_view: Card = game.game_view.get_card_view(opponent_last)
@@ -4363,7 +4614,7 @@ func test_token_view_settles_from_casting_position() -> bool:
 
 func _run_combat_movement_batch(starting: bool, results: Array[bool]) -> void:
 	if starting:
-		await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+		await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	else:
 		await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	results.append(true)
@@ -4629,7 +4880,7 @@ func test_post_combat_death_animation_cancellation_prevents_capture() -> bool:
 	return await _verify_post_combat_capture_presentation(true)
 
 func _run_post_combat_presentation(results: Array[bool]) -> void:
-	await game.runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	results.append(true)
 
 func _verify_post_combat_capture_presentation(cancel: bool) -> bool:
@@ -5099,17 +5350,17 @@ func test_combat_controller_position_exchange_updates_model_and_view() -> bool:
 	return assert_test_null(game_ref.get_ref(), "Neither the retained combat owner nor its internal resolver may retain Game")
 
 func test_orphaned_registry_clears_on_teardown_without_retaining_game() -> bool:
-	var registry: OrphanedAbilityRegistry = game.orphaned_registry
+	var registry: LingeringEffectController = game.lingering_controller
 	var game_ref: WeakRef = weakref(game)
 	var source := CardData.new()
 	source.cardName = "Persistent Teardown Source"
-	var ability := TriggeredAbility.new(source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
-	game.register_orphaned_ability(ability)
-	if not assert_test_equal(registry.abilities, [ability], "Registry must own the live ability before teardown"):
+	var ability := LingeringEffect.new(source, TriggeredAbility.GameEventType.END_OF_TURN, EffectType.Type.ADD_GOLD)
+	game.lingering_controller.register(ability)
+	if not assert_test_equal(registry.effects, [ability], "Controller must own the live ability before teardown"):
 		return false
 	await test_runner.cleanup_game()
 	await test_runner.get_tree().process_frame
-	if not assert_test_true(registry.abilities.is_empty(), "Game exit must clear even persistent abilities from a retained registry"):
+	if not assert_test_true(registry.effects.is_empty(), "Game exit must detach even persistent abilities from a retained controller"):
 		return false
 	if not assert_test_null(ability.game_ref.get_ref(), "Retained ability must not keep Game alive"):
 		return false
@@ -6209,7 +6460,7 @@ func test_shutdown_during_strike_prompt_releases_combat_collection() -> bool:
 func test_shutdown_during_combat_animation_unwinds_without_finishing_turn() -> bool:
 	var player: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	var opponent: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_OPPONENT_1, false)
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	await game.get_tree().create_timer(0.1).timeout
 	var animators: Array[CardAnimator] = [
 		game.game_view.get_card_view(player).getAnimator(), game.game_view.get_card_view(opponent).getAnimator()
@@ -6453,7 +6704,7 @@ func test_combat_completion_presents_player_draw_before_end_event() -> bool:
 	game.end_of_combat.connect(func(_card: CardData, _zone: GameZone.e) -> void:
 		var view: Card = game.game_view.get_card_view(drawn)
 		end_observations.append(drawn.current_zone == GameZone.e.HAND_PLAYER and is_instance_valid(view) and view.get_parent() == game.game_view.player_hand))
-	await game.start_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
 	var command: PlayerCommand = game.submit_player_combat(GameZone.e.COMBAT_PLAYER_1)
 	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
 		await command.settled
@@ -6534,7 +6785,7 @@ func test_starting_combat_preserves_selected_view() -> bool:
 		for zone: CombatZone in view.combat_zones:
 			positions.append(zone.position)
 			widths.append((zone.floor_mesh.mesh as QuadMesh).size.x)
-		await game.start_combat_for_zone(GameZone.combat_zone_for(index, true))
+		await game.declare_attackers_for_zone(GameZone.combat_zone_for(index, true))
 		await game.get_tree().create_timer(0.4).timeout
 		if not assert_test_true(game.game_data.get_combat_location(index).isCombatStarted,
 				"Combat must still start at the requested location"):
@@ -7007,12 +7258,11 @@ func test_hand_group_distinguishes_printed_and_acquired_keywords() -> bool:
 		"Name:Group keyword fixture\nTypes:Creature\nPower:1\nToughness:1\nK:Giant\nCardTextSmall:Rules.")
 	var first: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
 	var second: CardData = game.runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
-	var hand: CardHand = game.game_view.player_hand
-	if not assert_test_true(hand._equivalent(first, second), "Identical printed cards must remain groupable"):
+	if not assert_test_true(first.is_equal(second), "Identical printed cards must remain groupable"):
 		return false
 	second.remove_keyword("Giant")
 	second.add_keyword("Giant")
-	return assert_test_false(hand._equivalent(first, second),
+	return assert_test_false(first.is_equal(second),
 		"Cards with identical mechanics but different keyword text must not share one hand view")
 
 func test_survivor_popup_reminder_updates_after_capture() -> bool:
@@ -7951,7 +8201,7 @@ class _HandTransferReplacementObserver extends ReplacementEffect:
 		return context
 
 func _resolve_hand_combat_for_view_test(done: Array[bool]) -> void:
-	await game.runtime.combat.resolve_zone(GameZone.e.COMBAT_PLAYER_1)
+	await game.runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
 	done.append(true)
 
 func _verify_hand_transfer_visual_batch(cancel: bool) -> bool:
@@ -8439,11 +8689,11 @@ class _FirstDrawOwnerChange extends _FirstDrawReplacement:
 		return context
 
 class _MixedPresentationEffect extends Effect:
-	func create_events(_parameters: Dictionary, source: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+	func create_events(_parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 		return [
-			GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {"Targets": [source], "NumDamage": 1}, source),
-			GameEventScript.new(EffectType.Type.HEAL, {"Targets": [source], "Amount": 1}, source),
-			GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {"Targets": [source], "NumDamage": 2}, source),
+			context.source_event(EffectType.Type.DEAL_DAMAGE, {"NumDamage": 1}),
+			context.source_event(EffectType.Type.HEAL, {"Amount": 1}),
+			context.source_event(EffectType.Type.DEAL_DAMAGE, {"NumDamage": 2}),
 		]
 
 func _start_draw_for_view_test(amount: int, result: Array) -> void:
@@ -8844,6 +9094,36 @@ func test_empty_combat_button_click_completes_and_draws() -> bool:
 	if not assert_test_equal(camped.current_zone, GameZone.e.LOCATION_1_PLAYER_CAMP, "Camp units must not be forced into an empty fight"):
 		return false
 	return assert_test_false(game.combat.has_active_combat(), "Empty combat must not leave the turn blocked")
+
+func test_combat_button_declaration_shows_saboteur_damage_and_lingering() -> bool:
+	var attacker: CardData = createCardFromName("declaration saboteur", GameZone.e.COMBAT_PLAYER_1)
+	var zone: CombatZone = game.game_view.combat_zones[0]
+	var location: CombatLocationData = game.game_data.get_combat_location(0)
+	var strikes: Array[CardData] = []
+	game.runtime.strike.connect(func(card: CardData) -> void: strikes.append(card))
+	await game._on_left_click(zone.resolve_fight_button)
+	var deadline: int = Time.get_ticks_msec() + 10000
+	while game.has_pending_player_command(null) and Time.get_ticks_msec() < deadline:
+		await game.get_tree().process_frame
+	if not assert_test_false(game.has_pending_player_command(null), "The declaration command must finish"):
+		return false
+	if not assert_test_equal([location.opponent_life.value, location.lingering_effects.size(),
+			strikes, attacker.current_zone, location.isCombatResolved.value],
+			[9, 1, [], GameZone.e.COMBAT_PLAYER_1, false],
+			"First button click resolves declaration damage and creates the lingering, but does not strike"):
+		return false
+	var display: CardData = location.lingering_effects[0]
+	var view: Card = zone.get_lingering_view(display)
+	if not assert_test_true(is_instance_valid(view) and view.get_parent() == zone.ally_camp.card_views,
+			"The combat lingering must be displayed at its location during the response window"):
+		return false
+	await game._on_left_click(zone.resolve_fight_button)
+	deadline = Time.get_ticks_msec() + 10000
+	while game.has_pending_player_command(null) and Time.get_ticks_msec() < deadline:
+		await game.get_tree().process_frame
+	return assert_test_equal([game.has_pending_player_command(null), location.opponent_life.value,
+			strikes, location.isCombatResolved.value], [false, 7, [attacker], true],
+			"Second button click deals only the two-power strike, without repeating declaration damage")
 
 func test_combat_zone_button_click():
 	"""Test starting and resolving combat with the combat zone button."""

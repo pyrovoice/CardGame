@@ -35,7 +35,8 @@ static func resolve_targets(parameters: Dictionary, source_card_data: CardData, 
 			return find_valid_cards(valid_cards, game_context)
 		"":
 			# No target spec - use ValidCards/ValidTargets to find all matching
-			if valid_cards != "Any":
+			if valid_cards != "Any" or (parameters.has("ValidCards") \
+					and not str(parameters.get("Choice", "")).is_empty()):
 				return find_valid_cards(valid_cards, game_context)
 			else:
 				return []

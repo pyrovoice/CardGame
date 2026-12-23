@@ -8,7 +8,9 @@ signal spell_cast(card_data: CardData)
 signal beginning_of_turn(card_data: CardData)
 signal between_turns()
 signal end_of_turn(card_data: CardData)
-signal end_of_turn_cleanup()  # Fires after end_of_turn for cleanup (remove temporary effects, orphaned abilities)
+signal end_of_turn_cleanup()  # Fires after end_of_turn for temporary effects and lingering expiry.
+## Internal timing windows share the ordinary trigger batch/stack.
+signal timed_effect_event(name: StringName, context: Dictionary)
 signal card_drawn(card_data: CardData, event_context: Dictionary)
 signal card_changed_zones(card_data: CardData, from_zone: GameZone.e, to_zone: GameZone.e)
 var zone_event_revision: int = -1
@@ -32,6 +34,7 @@ signal readiness_changed
 signal battle_finished(won: bool)
 var finished: bool = false
 var _shutdown_started: bool = false
+var _player_resources_lost_signal: Signal
 var playerControlLock := PlayerControlLock.new()
 var last_drafted_card: CardData
 var resolution: ResolutionCoordinator
@@ -41,7 +44,7 @@ var decks: DeckCoordinator
 var casting: CardCastCoordinator
 var player_actions: PlayerActionRules
 var turns: TurnCoordinator
-var orphaned_registry: OrphanedAbilityRegistry
+var lingering_controller: LingeringEffectController
 var opponent_ai: OpponentAI
 var replacements := ReplacementEffectRegistry.new()
 var abilities := MatchAbilities.new()
@@ -55,9 +58,6 @@ var event_resolver: EventResolver:
 var trigger_queue: ResolvableQueue:
 	get:
 		return resolution.trigger_queue
-var orphaned_abilities: Array[TriggeredAbility]:
-	get:
-		return orphaned_registry.abilities
 var is_resolving_triggers: bool:
 	get:
 		return resolution.is_resolving_triggers
@@ -80,7 +80,8 @@ const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent
 func _init(presentation_port: MatchPresentation, initial_data: GameData = null) -> void:
 	presentation = presentation_port
 	data = initial_data if initial_data != null else GameData.new()
-	data.player_resources_lost.connect(_on_player_resources_lost)
+	_player_resources_lost_signal = data.player_resources_lost
+	_player_resources_lost_signal.connect(_on_player_resources_lost)
 	outcomes = MatchOutcomeRules.new(self)
 	resolution = ResolutionCoordinator.new(self)
 	combat = CombatController.new(self)
@@ -89,10 +90,11 @@ func _init(presentation_port: MatchPresentation, initial_data: GameData = null) 
 	casting = CardCastCoordinator.new(self)
 	player_actions = PlayerActionRules.new(self)
 	turns = TurnCoordinator.new(self)
-	orphaned_registry = OrphanedAbilityRegistry.new(self)
+	lingering_controller = LingeringEffectController.new(self)
 	opponent_ai = OpponentAI.new(self)
 	payment = MatchPayment.new()
 	payment.set_game_context(self)
+	lingering_controller.restore_scheduled_effects()
 
 func _on_player_resources_lost(amount: int) -> void:
 	for slot: CardData in data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
@@ -185,7 +187,10 @@ func shutdown() -> void:
 	_shutdown_started = true
 	interactions.shutdown()
 	outcomes.cancel_pending_captures()
-	orphaned_registry.clear()
+	lingering_controller.shutdown()
+	if _player_resources_lost_signal.get_object() \
+			and _player_resources_lost_signal.is_connected(_on_player_resources_lost):
+		_player_resources_lost_signal.disconnect(_on_player_resources_lost)
 	for zone: GameZone.e in GameZone.e.values():
 		if zone != GameZone.e.UNKNOWN:
 			for card: CardData in data.get_cards_in_zone(zone):
@@ -201,19 +206,31 @@ func is_gameplay_cancelled() -> bool:
 func _canPlayCard(zone: GameZone.e) -> bool:
 	return GameZone.is_hand_zone(zone) or zone == GameZone.e.EXTRA_DECK_PLAYER
 
-func execute_move_card(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null, capture_sacrifice: bool = false) -> bool:
-	var result: OperationResult = await movement.resolve_move(card, destination, origin, index, cause, source, context, capture_sacrifice)
+func execute_move_card(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> bool:
+	var result: OperationResult = await _resolve_card_movement(card, destination, origin, index, cause, source, context)
+	return card in result.affected_cards
+
+func execute_move_request(request: MoveRequest) -> bool:
+	var card: CardData = request.card if request else null
+	var result: OperationResult = await movement.resolve_move(request)
 	return card in result.affected_cards
 
 func _resolve_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e = GameZone.e.UNKNOWN, index: int = -1, cause: String = "Move", source: CardData = null, context: ResolutionContext = null) -> OperationResult:
-	return await movement.resolve_move(card, destination, origin, index, cause, source, context)
+	var request := MoveRequest.new(card, destination)
+	request.origin = origin
+	request.index = index
+	request.cause = cause
+	request.source = source
+	request.context = context
+	return await movement.resolve_move(request)
 
 func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1,
 		defer_draw_view: bool = false, allowed_columns: Variant = null,
 		placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED,
-		compartment_source: CardData = null, context: ResolutionContext = null) -> bool:
+		compartment_source: CardData = null, context: ResolutionContext = null, combat_return: bool = false,
+		combat_end_context: Dictionary = {}) -> bool:
 	return await movement.apply_move(card, destination, origin, index, defer_draw_view, allowed_columns,
-		placement_owner, compartment_source, context)
+		placement_owner, compartment_source, context, combat_return, combat_end_context)
 
 func choose_combat_column(card: CardData, zone: GameZone.e, columns: Array[int], player_chooses: bool) -> Variant:
 	if not player_chooses:
@@ -264,20 +281,20 @@ func emit_game_event(type: TriggeredAbility.GameEventType, card, context: Dictio
 	trigger_queue.end_batch()
 	await resolve_queue()
 
+func emit_timing_event(name: StringName, context: Dictionary = {}) -> void:
+	if is_gameplay_cancelled():
+		return
+	trigger_queue.begin_batch()
+	timed_effect_event.emit(name, context.duplicate(true))
+	await resolution.resolve_immediate(interactions.cancellation_scope())
+	trigger_queue.end_batch()
+	await resolve_queue()
+
 func get_creatures_in_front(card: CardData) -> Array[CardData]:
 	return combat.get_creatures_in_front(card)
 
 func exchange_card_positions_in_combat(first: CardData, second: CardData) -> bool:
 	return combat.exchange_positions(first, second)
-
-func register_orphaned_ability(ability: TriggeredAbility) -> void:
-	orphaned_registry.register(ability)
-
-func unregister_orphaned_ability(ability: TriggeredAbility) -> void:
-	orphaned_registry.unregister(ability)
-
-func _cleanup_one_shot_orphaned_abilities() -> void:
-	orphaned_registry.cleanup_end_of_turn()
 
 func defer_countdown_sacrifice(card: CardData, context: ResolutionContext) -> void:
 	resolution.defer_countdown_sacrifice(card, context)
@@ -289,7 +306,7 @@ func _refill_decks_at_end_of_turn() -> void:
 	decks.refill_at_end_of_turn()
 
 func _check_battle_end() -> bool:
-	if outcomes.has_pending_captures() or outcomes.capture_window_active:
+	if outcomes.has_pending_captures() or outcomes.capture_step_active:
 		return false
 	var result: MatchOutcomeRules.Result = outcomes.result()
 	if result == MatchOutcomeRules.Result.ONGOING:
@@ -300,9 +317,12 @@ func _check_battle_end() -> bool:
 	return true
 
 func apply_location_damage(index: int, damage: int, by_player: bool, source: CardData = null, combat_damage: bool = false) -> void:
-	if is_gameplay_cancelled() or not data.get_combat_location(index):
+	if is_gameplay_cancelled():
 		return
-	outcomes.apply_location_damage(index, damage, by_player)
+	var location: CombatLocationData = data.get_combat_location(index)
+	if not location:
+		return
+	outcomes.apply_location_damage(index, damage, by_player, combat_damage)
 	if damage > 0:
 		if combat_damage:
 			presentation.combat_location_damage(index, damage, by_player, source)
@@ -355,7 +375,7 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 	return new_card_data
 
 
-func check_effect_condition(condition: String, source_card_data: CardData) -> bool:
+func check_effect_condition(condition: String, source_card_data: CardData, source_zones: Array) -> bool:
 	"""Check if an effect condition is met (Controller method)
 
 	Args:
@@ -367,12 +387,8 @@ func check_effect_condition(condition: String, source_card_data: CardData) -> bo
 	"""
 	match condition:
 		"IfAlive":
-			# Check if source card is in play using GameData (Model) - headless-safe
-			var source_zone = game_data.get_card_zone(source_card_data)
-			if not GameZone.is_in_play(source_zone):
-				print("⚠️ ", source_card_data.cardName, " is not alive (zone: ", GameZone.e.keys()[source_zone], "), condition not met")
-				return false
-			return true
+			var source_view: SourceCardView = SourceCardView.resolve(source_card_data, self, source_zones)
+			return source_view != null and source_view.is_live and GameZone.is_in_play(source_view.zone)
 		"":
 			# No condition - always passes
 			return true
@@ -407,7 +423,10 @@ func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 	return (GameZone.e.COMBAT_OPPONENT_1 + index) as GameZone.e
 
 
-func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:
+func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData],
+		destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null,
+		spell_source_targets: Array[CardData] = [], spell_target_groups: Array = [],
+		spell_target_parameters: Array[Dictionary] = []) -> OperationResult:
 	var slot: CardData = null
 	if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER and cardData.is_extra_deck_slot:
 		if cardData.refresh_remaining > 0:
@@ -421,7 +440,9 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 		cardData.casting_location = slot.casting_location
 		cardData.x_value = slot.x_value
 		slot.refresh_remaining = slot.refresh_base
-	var result: OperationResult = await _execute_card_play_instance(cardData, spell_targets, destination_zone, context)
+	var result: OperationResult = await _execute_card_play_instance(
+		cardData, spell_targets, destination_zone, context, spell_source_targets,
+		spell_target_groups, spell_target_parameters)
 	if slot and not result.success:
 		slot.refresh_remaining = 0
 		if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER:
@@ -432,23 +453,18 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData], destin
 				presentation.destroy_card(cardData)
 	return result
 
-func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardData], destination_zone: GameZone.e, context: ResolutionContext) -> OperationResult:
+func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardData],
+		destination_zone: GameZone.e, context: ResolutionContext,
+		spell_source_targets: Array[CardData] = [], spell_target_groups: Array = [],
+		spell_target_parameters: Array[Dictionary] = []) -> OperationResult:
 	var movement_source: CardData = cardData if context else null
-	if cardData.hasType(CardData.CardType.LINGERING):
-		var index: int = GameZone.location_index_of(destination_zone)
-		if index < 0 or index >= game_data.combatLocationDatas.size() \
-				or cardData.lingering_trigger not in ["OpponentWinsCombat", "EndOfTurn"]:
-			push_error("Cannot play Lingering card: unsupported trigger or invalid location")
-			return OperationResult.new(OperationResult.Status.FAILED)
-		cardData.last_battlefield_location = index
-		unregister_card_abilities(cardData)
-		if not game_data.destroy_card(cardData):
-			return OperationResult.new(OperationResult.Status.FAILED)
-		presentation.destroy_card(cardData)
-		game_data.get_combat_location(index).add_lingering(cardData)
-		return OperationResult.new(OperationResult.Status.COMPLETED, [], [cardData])
 	# Handle spells differently - they cast their effects then go to graveyard
 	if cardData.hasType(CardData.CardType.SPELL):
+		var spell_source_zone: GameZone.e = game_data.get_card_zone(cardData)
+		# The casting coordinator has already registered the chosen cast location.
+		# Capture it before signal delivery rather than deriving it from the
+		# spell's current zone or its last battlefield characteristics.
+		var registered_cast_location: int = cardData.casting_location
 		var cast_location: int = GameZone.location_index_of(destination_zone)
 		if cast_location < 0:
 			cast_location = 0 if cardData.playerControlled else GameZone.location_index_of(_default_combat_zone_for_opponent_card(cardData))
@@ -456,7 +472,9 @@ func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardDa
 		await emit_game_event(TriggeredAbility.GameEventType.SPELL_CAST, cardData)
 		if is_gameplay_cancelled():
 			return OperationResult.new(OperationResult.Status.CANCELLED)
-		var cast: OperationResult = await _executeSpellWithTargets(cardData, spell_targets, context)
+		var cast: OperationResult = await _executeSpellWithTargets(
+			cardData, spell_targets, context, spell_source_targets, [spell_source_zone],
+			spell_target_groups, spell_target_parameters, registered_cast_location)
 		if cast.status == OperationResult.Status.CANCELLED:
 			return cast
 		# Move spell to graveyard after effects resolve using centralized movement system
@@ -487,7 +505,11 @@ func _resolve_permanent_play(card: CardData, destination: GameZone.e, source: Ca
 	return OperationResult.new(OperationResult.Status.COMPLETED if played else OperationResult.Status.PREVENTED, movement.events, cards)
 
 
-func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], resolution_context: ResolutionContext = null) -> OperationResult:
+func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData],
+		resolution_context: ResolutionContext = null,
+		source_targets: Array[CardData] = [], expected_source_zones: Array = [],
+		target_groups: Array = [], target_parameters: Array[Dictionary] = [],
+		cast_location: int = -1) -> OperationResult:
 	if not cardData.hasType(CardData.CardType.SPELL):
 		print("❌ Tried to execute spell effects on non-spell card: ", cardData.cardName)
 		return OperationResult.new(OperationResult.Status.FAILED)
@@ -508,6 +530,14 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], reso
 	var target_index = 0
 	var context: ResolutionContext = resolution_context.snapshot() if resolution_context else ResolutionContext.new()
 	context.bind_interaction(interactions)
+	if context.event_owner == GameEventScript.Owner.UNASSIGNED:
+		context.event_owner = GameEventScript.Owner.PLAYER if cardData.playerControlled else GameEventScript.Owner.OPPONENT
+		context.owner_role = "" if cardData.playerControlled else cardData.lieutenant_role
+	var source_zones: Array = expected_source_zones.duplicate()
+	if source_zones.is_empty():
+		var source_zone: GameZone.e = game_data.get_card_zone(cardData)
+		source_zones = [source_zone] if source_zone != GameZone.e.UNKNOWN \
+			else GameZone.parse_trigger_zones("Battlefield")
 	for spell_effect in spell_effects:
 		if context.is_cancelled():
 			cast.status = OperationResult.Status.CANCELLED
@@ -515,7 +545,11 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], reso
 		var effect_type = spell_effect.get("effect_type")
 		var effect_parameters: Dictionary = spell_effect.get("effect_parameters", {}).duplicate()
 		effect_parameters["ResolutionContext"] = context
+		effect_parameters[CardAbility.SOURCE_ZONES] = source_zones.duplicate()
+		if cast_location >= 0 and not effect_parameters.has("SourceLocationIndex"):
+			effect_parameters["SourceLocationIndex"] = cast_location
 		var effect_targets = []
+		var power_source_target: CardData = null
 
 		print("🔍 [SPELL] Effect ", target_index + 1, ": ", EffectType.type_to_string(effect_type))
 		print("  requires_target: ", Effect.requires_target(effect_parameters))
@@ -523,11 +557,26 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData], reso
 
 		# Assign targets to effects that need them
 		if Effect.requires_target(effect_parameters):
-			if target_index < targets.size() and targets[target_index] != null:
+			if target_index < target_groups.size():
+				effect_targets = target_groups[target_index].duplicate()
+				effect_parameters[InstructionSequence.EXPLICIT_TARGET_FILTER] = str(
+					effect_parameters.get("ValidTargets", ""))
+				effect_parameters[InstructionSequence.EXPLICIT_TARGET_POOL] = "Spell"
+				effect_parameters["Targets"] = effect_targets.duplicate()
+				if target_index < target_parameters.size():
+					effect_parameters.merge(target_parameters[target_index], true)
+			elif target_index < targets.size() and targets[target_index] != null:
 				effect_targets = [targets[target_index]]
 				effect_parameters[InstructionSequence.EXPLICIT_TARGET_FILTER] = str(
 					effect_parameters.get("ValidTargets", ""))
 				effect_parameters[InstructionSequence.EXPLICIT_TARGET_POOL] = "Spell"
+			if not str(effect_parameters.get("SourceValidTargets", "")).is_empty():
+				effect_parameters[InstructionSequence.EXPLICIT_TARGET_CASTER_RELATIVE] = true
+				if target_index < source_targets.size():
+					power_source_target = source_targets[target_index]
+				effect_parameters["PowerSourceTarget"] = power_source_target
+				effect_parameters[InstructionSequence.EXPLICIT_POWER_SOURCE_FILTER] = str(
+					effect_parameters["SourceValidTargets"])
 			target_index += 1
 			print("  ✅ Assigned target: ", effect_targets[0].cardName if effect_targets.size() > 0 else "none")
 		else:
@@ -664,12 +713,11 @@ func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data,
 		TriggeredAbility.GameEventType.SPELL_CAST:
 			spell_cast.emit(card_data)
 		TriggeredAbility.GameEventType.END_OF_TURN:
-			resolution.queue_end_of_turn_lingerings()
+			timed_effect_event.emit(&"EndOfTurn", {})
 			end_of_turn.emit(card_data)
 		TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP:
 			end_of_turn_cleanup.emit()
-			# Perform cleanup of orphaned abilities after signal is emitted
-			_cleanup_one_shot_orphaned_abilities()
+			lingering_controller.cleanup_end_of_turn()
 		TriggeredAbility.GameEventType.BEGINNING_OF_TURN:
 			beginning_of_turn.emit(card_data)
 		TriggeredAbility.GameEventType.STRIKE:

@@ -4,7 +4,7 @@ class_name CreateTokenEffect
 ## Effect that creates token creatures
 ## Token count, destination, and script are parsed automatically by Effect._parse_parameters()
 
-func create_events(parameters: Dictionary, source_card_data: CardData, _game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# token_script, num_cards, and dest_zone are already parsed by _parse_parameters()
 	if token_script.is_empty():
 		print("❌ No TokenScript specified for token creation")
@@ -18,9 +18,15 @@ func create_events(parameters: Dictionary, source_card_data: CardData, _game_con
 		event_params["DestinationZone"] = dest_zone
 		event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
 		event_params["OwnerDestinationZone"] = dest_zone
-		if not parameters.has("Destination") and source_card_data:
-			event_params["CreatorLocationIndex"] = source_card_data.last_battlefield_location
-	var event = GameEventScript.new(EffectType.Type.CREATE_TOKEN, event_params, source_card_data)
+		if not parameters.has("Destination") and not parameters.has("SourceLocationIndex") \
+				and not parameters.has("LocationIndex"):
+			var source_view: SourceCardView = context.source_view()
+			if source_view and source_view.location_index >= 0:
+				event_params["CreatorLocationIndex"] = source_view.location_index
+		elif not parameters.has("Destination"):
+			event_params["CreatorLocationIndex"] = parameters.get(
+				"SourceLocationIndex", parameters.get("LocationIndex", -1))
+	var event: GameEventScript = context.event(EffectType.Type.CREATE_TOKEN, event_params)
 	return [event]
 
 func validate_parameters(parameters: Dictionary) -> bool:

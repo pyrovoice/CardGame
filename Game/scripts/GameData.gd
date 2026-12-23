@@ -14,6 +14,9 @@ var player_life: SignalInt # Soulfire; the name is retained for existing game-st
 var player_shield: SignalInt
 var player_points: SignalInt
 var player_gold: SignalInt
+signal resetting
+## Pure snapshots of controller-owned wrappers; only the lingering controller executes them.
+var scheduled_effects: Array[Dictionary] = []
 var commander_gold: SignalInt  # Legacy alias for the leftmost Lieutenant's budget.
 var channeling_remaining: SignalInt
 var combatLocationDatas: Array[CombatLocationData] = []
@@ -33,6 +36,9 @@ func record_fight_result(index: int, player_damage: int, opponent_damage: int) -
 
 func fight_result(index: int) -> int:
 	return int(_fight_results.get(index, 0))
+
+func has_fight_result(index: int) -> bool:
+	return _fight_results.has(index)
 
 func fights_won_this_turn(player_side: bool) -> int:
 	var winner: int = 1 if player_side else -1
@@ -90,11 +96,15 @@ func lock_combat_positions(index: int) -> void:
 		_locked_combat_zones.append(zone)
 
 func unlock_combat_positions(index: int) -> void:
+	# Finish both mutations before notifying observers: a notification may
+	# synchronously start a new combat and lock both rows again.
 	for player_side: bool in [true, false]:
 		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
 		for card: CardData in get_cards_in_zone(zone):
 			_combat_columns.erase(card)
 		_locked_combat_zones.erase(zone)
+	for player_side: bool in [true, false]:
+		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
 		combat_positions_changed.emit(zone)
 
 func get_combat_column(card: CardData) -> int:
@@ -200,6 +210,8 @@ func add_gold(amount: int):
 func spend_gold(amount: int, card_data: CardData) -> bool:
 	"""Spend gold from the appropriate pool for this card if enough is available, returns true if successful"""
 	var gold = get_gold_pool(card_data)
+	if amount == 0:
+		return true
 	if gold.getValue() >= amount:
 		gold.setValue(gold.getValue() - amount)
 		return true
@@ -207,7 +219,7 @@ func spend_gold(amount: int, card_data: CardData) -> bool:
 
 func has_gold(amount: int, card_data: CardData) -> bool:
 	"""Check if the appropriate pool for this card has enough gold"""
-	return get_gold_pool(card_data).getValue() >= amount
+	return amount == 0 or get_gold_pool(card_data).getValue() >= amount
 
 func get_gold_pool(card_data: CardData) -> SignalInt:
 	"""Resolve the player's or owning Lieutenant's gold pool."""
@@ -222,6 +234,8 @@ func get_gold_pool(card_data: CardData) -> SignalInt:
 func start_new_turn():
 	"""Start a new turn and reset channeling uses"""
 	_reset_fight_results()
+	for location: CombatLocationData in combatLocationDatas:
+		location.reset_turn_damage()
 	current_turn.value += 1
 	# Reset channeling uses
 	channeling_remaining.value = 3
@@ -237,6 +251,7 @@ func get_game_state() -> Dictionary:
 		"player_shield": player_shield.value,
 		"player_points": player_points.value,
 		"player_gold": player_gold.value,
+		"scheduled_effects": _serialize_scheduled_value(scheduled_effects),
 		"current_turn": current_turn.value,
 		"fight_results": _fight_results.duplicate(),
 		"combat_locations": _serialize_combat_locations(),
@@ -245,17 +260,20 @@ func get_game_state() -> Dictionary:
 
 func reset_game():
 	"""Reset the game to initial state"""
+	resetting.emit()
 	var had_fight_wins: bool = _reset_fight_results(false)
 	player_life.value = 3
 	player_shield.value = 3
 	player_points.value = 0
 	player_gold.value = 3
+	scheduled_effects.clear()
 	commander_gold.value = 0
 	current_turn.value = 1
 	
 	# Reset both sides' location life without replacing reactive bindings.
 	for c: CombatLocationData in combatLocationDatas:
 		c.reset_life()
+		c.reset_turn_damage()
 		c.clear_lingering()
 		c.base_danger.value = 0
 		c.accumulated_danger.value = 0
@@ -304,7 +322,8 @@ func setOpponentGold() -> void:
 		location.increase_accumulated_danger()
 	for index: int in range(combatLocationDatas.size(), lieutenant_datas.size()):
 		var lieutenant: LieutenantData = lieutenant_datas[index]
-		lieutenant.gold.setValue(LieutenantData.BASE_BUDGET)
+		var budget: int = LieutenantData.BASE_BUDGET
+		lieutenant.gold.setValue(budget)
 
 func debug_player_resources():
 	"""Debug function to print current player resources"""
@@ -397,6 +416,12 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 		push_error("GameData: compartment cards require another in-play source and a graveyard destination")
 		return -1
 	var from_zone: GameZone.e = card_data.current_zone
+	if from_zone != GameZone.e.UNKNOWN \
+			and (not _cards_by_zone.has(from_zone) or not _cards_by_zone[from_zone].has(card_data)):
+		return -1
+	if from_zone != GameZone.e.UNKNOWN and from_zone != zone:
+		card_data.capture_last_known_zone_information(from_zone,
+			GameZone.is_in_play(from_zone) and not GameZone.is_in_play(zone))
 	
 	# Remove from previous zone if exists
 	if from_zone != GameZone.e.UNKNOWN:
@@ -444,6 +469,10 @@ func remove_card_from_zone(card_data: CardData, destination: GameZone.e = GameZo
 	if not card_data:
 		return false
 	var from_zone: GameZone.e = card_data.current_zone
+	if from_zone == GameZone.e.UNKNOWN or not _cards_by_zone.has(from_zone) \
+			or not _cards_by_zone[from_zone].has(card_data):
+		return false
+	card_data.capture_last_known_zone_information(from_zone, GameZone.is_in_play(from_zone))
 	if not _detach_card_from_zone(card_data):
 		return false
 	card_data.zone_changed.emit(from_zone, GameZone.e.UNKNOWN)
@@ -563,14 +592,26 @@ func get_visible_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
 			result.append(card)
 	return result
 
-func get_cards_for_effect(zone: GameZone.e, source: CardData, general_controller: Variant = null) -> Array[CardData]:
+func get_cards_for_effect(zone: GameZone.e, source: CardData, general_controller: Variant = null,
+		source_zones: Variant = null) -> Array[CardData]:
 	var result: Array[CardData] = get_cards_in_zone(zone).duplicate()
 	if (not source and not general_controller is bool) \
 			or zone not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
 		return result
+	var source_context: Dictionary
+	if source:
+		if source_zones != null and not source_zones is Array:
+			push_error("GameData: invalid effect source zones")
+			return []
+		var permitted_zones: Array = source_zones if source_zones != null \
+			else GameZone.parse_trigger_zones("Battlefield")
+		source_context = SourceCardView.resolve_zone_context(source, self, permitted_zones)
+		if source_context.is_empty():
+			push_warning("GameData: effect source is unavailable; tracked graveyard cards are excluded")
+			return result
 	for tracker: CardData in _tracked_exile_cards:
 		if not GameZone.is_in_play(get_card_zone(tracker)) \
-				or (source.playerControlled if source else general_controller) != tracker.playerControlled:
+				or (source_context["controller"] if source else general_controller) != tracker.playerControlled:
 			continue
 		var contributes: bool = false
 		for modifier: Dictionary in tracker.zone_query_modifiers:
@@ -585,11 +626,10 @@ func get_cards_for_effect(zone: GameZone.e, source: CardData, general_controller
 			else GameZone.e.GRAVEYARD_OPPONENT
 		if zone != tracker_graveyard:
 			continue
-		if source and not source.played_by_general:
-			var source_location: int = GameZone.location_index_of(source.current_zone)
-			if source_location < 0:
-				source_location = source.casting_location if source.casting_location >= 0 \
-					else source.last_battlefield_location
+		if source and not source_context["general"]:
+			var source_location: int = source_context["location"]
+			if source_location < 0 and not GameZone.is_in_play(source_context["zone"]):
+				source_location = source_context["casting_location"]
 			if source_location != GameZone.location_index_of(tracker.current_zone):
 				continue
 		for card: CardData in _tracked_exile_cards[tracker]:
@@ -772,6 +812,7 @@ func serialize() -> Dictionary:
 		"compartments": {},
 		"tracked_exiles": {},
 		"fight_results": _fight_results.duplicate(),
+		"scheduled_effects": _serialize_scheduled_value(scheduled_effects),
 		"combat_locations": _serialize_combat_locations(),
 		"lieutenants": _serialize_lieutenants()
 	}
@@ -810,6 +851,21 @@ func _serialize_lieutenants() -> Array[Dictionary]:
 		})
 	return lieutenants
 
+func _serialize_scheduled_value(value: Variant) -> Variant:
+	if value is CardData:
+		return value.get_instance_id()
+	if value is Dictionary:
+		var result: Dictionary = {}
+		for key: Variant in value:
+			result[_serialize_scheduled_value(key)] = _serialize_scheduled_value(value[key])
+		return result
+	if value is Array:
+		var result: Array = []
+		for item: Variant in value:
+			result.append(_serialize_scheduled_value(item))
+		return result
+	return value
+
 func _serialize_card_array(cards: Array[CardData]) -> Array:
 	var result = []
 	for card in cards:
@@ -825,6 +881,7 @@ func duplicate_state() -> GameData:
 	copy.player_shield.value = player_shield.value
 	copy.player_points.value = player_points.value
 	copy.player_gold.value = player_gold.value
+	copy.scheduled_effects = scheduled_effects.duplicate(true)
 	copy.commander_gold.value = commander_gold.value
 	copy.current_turn.value = current_turn.value
 	copy._fight_results = _fight_results.duplicate()

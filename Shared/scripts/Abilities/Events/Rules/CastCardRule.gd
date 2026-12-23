@@ -11,9 +11,15 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	if card.hasType(CardData.CardType.SPELL):
 		var spell_targets: Array[CardData] = []
 		spell_targets.assign(event.parameters.get("SpellTargets", []))
-		if not spell_targets.is_empty():
+		var source_targets: Array[CardData] = []
+		source_targets.assign(event.parameters.get("SpellSourceTargets", []))
+		var target_groups: Array = event.parameters.get("SpellTargetGroups", [])
+		if not spell_targets.is_empty() or not source_targets.is_empty() or not target_groups.is_empty():
 			selections = MatchSelections.CardPlaySelections.new()
 			selections.spell_targets = spell_targets
+			selections.spell_source_targets = source_targets
+			selections.spell_target_groups = target_groups.duplicate(true)
+			selections.spell_target_parameters.assign(event.parameters.get("SpellTargetParameters", []))
 	context.lineage.assign(active_lineage)
 	context.event_owner = event.eventOwner
 	context.owner_role = event.parameters.get("eventOwnerRole", "")

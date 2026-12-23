@@ -12,21 +12,24 @@ class_name RecycleEffect
 ##   subAbility_effect_type (String)    — follow-up effect type (embedded by CardLoader)
 ##   subAbility_parameters (Dictionary) — follow-up effect parameters
 
-func can_execute(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> bool:
+func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> bool:
 	# Base class handles pre-selected targets, conditions, parsing, and ValidTargets checks
-	if not super.can_execute(parameters, source_card_data, game_context):
+	if not super.can_execute(parameters, context):
 		return false
 	
 	print("🔍 [RECYCLE CAN_EXECUTE] mandatory=", mandatory, ", num_cards=", num_cards)
 	
-	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
-	var graveyard_size = game_context.game_data.get_cards_for_effect(
-		graveyard_zone, source_card_data, parameters.get("GeneralControllerIsPlayer")).size()
+	var recipient: GameEventScript.Owner = GameEventScript.recipient_owner(parameters, event_owner)
+	if recipient == GameEventScript.Owner.UNASSIGNED:
+		push_warning("RecycleEffect: recipient is unavailable")
+		return false
+	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if recipient != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
+	var graveyard_size: int = context.cards_for_effect(graveyard_zone, parameters).size()
 	var result = graveyard_size >= num_cards
 	print("🔍 [RECYCLE CAN_EXECUTE] graveyard_size=", graveyard_size, ", num_cards=", num_cards, ", result=", result)
 	return result
 
-func declare_selections(parameters: Dictionary, _source_card_data: CardData, _game_context: MatchRuntime) -> Array:
+func declare_selections(parameters: Dictionary, context: EffectExecutionContext) -> Array:
 	# mandatory and num_cards are already parsed by _parse_parameters()
 	if mandatory:
 		return []  # can_execute() already guards the precondition; no player choice needed
@@ -38,12 +41,12 @@ func declare_selections(parameters: Dictionary, _source_card_data: CardData, _ga
 			.with_result_key("RecycleChoice")
 	]
 
-func create_events(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> Array[GameEventScript]:
+func create_events(parameters: Dictionary, context: EffectExecutionContext) -> Array[GameEventScript]:
 	# mandatory and num_cards are already parsed by _parse_parameters()
-	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if event_owner != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
+	var recipient: GameEventScript.Owner = GameEventScript.recipient_owner(parameters, event_owner)
+	var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if recipient != GameEventScript.Owner.OPPONENT else GameZone.e.GRAVEYARD_OPPONENT
 
-	var graveyard_cards = game_context.game_data.get_cards_for_effect(
-		graveyard_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
+	var graveyard_cards: Array[CardData] = context.cards_for_effect(graveyard_zone, parameters)
 
 	if graveyard_cards.size() < num_cards:
 		print("⚠️ [RECYCLE] Not enough cards in graveyard (need ", num_cards, ", have ", graveyard_cards.size(), ")")
@@ -56,8 +59,7 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 			return []  # Empty return — sub-ability will not fire
 
 	# Re-fetch after prompt in case graveyard changed
-	graveyard_cards = game_context.game_data.get_cards_for_effect(
-		graveyard_zone, source_card_data, parameters.get("GeneralControllerIsPlayer"))
+	graveyard_cards = context.cards_for_effect(graveyard_zone, parameters)
 	if graveyard_cards.size() < num_cards:
 		print("⚠️ [RECYCLE] Graveyard no longer has enough cards after prompt")
 		return []
@@ -68,20 +70,20 @@ func create_events(parameters: Dictionary, source_card_data: CardData, game_cont
 
 	var events: Array[GameEventScript] = []
 	for card: CardData in to_exile:
-		events.append(make_recycle_event(card, graveyard_zone, parameters, source_card_data, game_context))
+		events.append(make_recycle_event(card, graveyard_zone, parameters, context))
 	return events
 
 static func make_recycle_event(card: CardData, graveyard_zone: GameZone.e, parameters: Dictionary,
-		source: CardData, game: MatchRuntime) -> GameEventScript:
+		context: EffectExecutionContext) -> GameEventScript:
 	var event_params: Dictionary = parameters.duplicate()
-	var origin: GameZone.e = game.game_data.get_card_zone(card)
+	var origin: GameZone.e = context.target_zone(card)
 	event_params["Targets"] = [card]
 	event_params["OriginZone"] = origin
 	event_params["RecycleFromZone"] = graveyard_zone
 	event_params["Cause"] = "Recycle"
 	event_params["dying_card"] = card
 	event_params["from_zone"] = origin
-	return GameEventScript.new(EffectType.Type.RECYCLE_CARD, event_params, source)
+	return context.event(EffectType.Type.RECYCLE_CARD, event_params)
 
 func validate_parameters(_parameters: Dictionary) -> bool:
 	return true

@@ -135,7 +135,7 @@ func finish_trigger_presentation(source: CardData, effect_resolved: bool = true)
 	if not effect_resolved:
 		CardPresentation.release_view(card)
 		return
-	var fade: Tween = card.getAnimator().fade_out(1.0)
+	var fade: Tween = card.getAnimator().fade_out(0.5)
 	fade.finished.connect(CardPresentation.release_view.bind(card), CONNECT_ONE_SHOT)
 
 func present_combat_placement(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:

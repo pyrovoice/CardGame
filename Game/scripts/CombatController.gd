@@ -5,29 +5,23 @@ var _game_ref: WeakRef
 var _game: MatchRuntime:
 	get:
 		return _game_ref.get_ref() as MatchRuntime
-var _damage_location: int = -1
-var _player_location_damage: int = 0
-var _opponent_location_damage: int = 0
 var _resolving_locations: Dictionary = {}
 var _combat_depth: int = 0
 
 func is_resolving_combat() -> bool:
 	return _combat_depth > 0
 
-func record_location_combat_damage(index: int, by_player: bool, amount: int) -> void:
-	if index != _damage_location:
-		return
-	if by_player:
-		_player_location_damage += amount
-	else:
-		_opponent_location_damage += amount
-
 var _resolver: CombatResolver
-var _ending_participants: Array[CardData] = []
-var _ending_zone: GameZone.e = GameZone.e.UNKNOWN
+var _ending_context: Dictionary = {}
 
 func did_fight(card: CardData) -> bool:
-	return _ending_zone != GameZone.e.UNKNOWN and card in _ending_participants
+	return card in _ending_context.get("participants", [])
+
+func ending_context() -> Dictionary:
+	return _ending_context.duplicate(true)
+
+func restore_ending_context(context: Dictionary) -> void:
+	_ending_context = context.duplicate(true)
 
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
@@ -49,15 +43,15 @@ func resolve_unresolved() -> void:
 		if cancellation.is_cancelled() or _game.is_gameplay_cancelled() or _game.finished:
 			break
 		if not _game.game_data.get_combat_location(index).isCombatResolved.value:
-			await resolve_zone(GameZone.combat_zone_for(index, true))
+			await resolve_combat(GameZone.combat_zone_for(index, true))
 	_game.playerControlLock.removeLock(lock)
 
-func start_zone(zone: GameZone.e) -> void:
+func declare_attackers(zone: GameZone.e) -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
-	await _start_zone(zone)
+	var declared: bool = await _declare_attackers(zone)
 	var index: int = GameZone.location_index_of(zone)
-	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and index >= 0:
+	if declared and not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and index >= 0:
 		await _game.resolveStateBasedAction()
 		if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
 			var has_fighters: bool = false
@@ -66,7 +60,7 @@ func start_zone(zone: GameZone.e) -> void:
 					if card.hasType(CardData.CardType.CREATURE):
 						has_fighters = true
 			if not has_fighters:
-				await resolve_zone(zone)
+				await resolve_combat(zone)
 	_game.playerControlLock.removeLock(lock)
 
 func has_active_combat() -> bool:
@@ -86,7 +80,7 @@ func prepare_end_turn() -> bool:
 		if location.isCombatResolved.value:
 			continue
 		var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
-		await start_zone(player_zone)
+		await declare_attackers(player_zone)
 		if cancellation.is_cancelled() or _game.is_gameplay_cancelled() or _game.finished:
 			return false
 		if location.isCombatResolved.value:
@@ -94,7 +88,7 @@ func prepare_end_turn() -> bool:
 		for card: CardData in _game.game_data.get_cards_in_zone(player_zone):
 			if card.hasType(CardData.CardType.CREATURE):
 				return false
-		await resolve_zone(player_zone)
+		await resolve_combat(player_zone)
 	return not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and not _game.finished
 
 ## Ordered camp fighters eligible to deploy now. Call again after any awaited move.
@@ -108,30 +102,40 @@ func get_opponent_combat_formation(index: int) -> Array[CardData]:
 			fighters.append(card)
 	return fighters
 
-func _start_zone(zone: GameZone.e) -> void:
+func _declare_attackers(zone: GameZone.e) -> bool:
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	var index: int = GameZone.location_index_of(zone)
 	if index < 0:
-		return
-	var location: CombatLocationData = _game.game_data.get_combat_location(index)
+		push_error("CombatController: attacker declaration requires a combat location")
+		return false
+	var data: GameData = _game.game_data
+	var location: CombatLocationData = data.get_combat_location(index)
 	if location.isCombatStarted or location.isCombatResolved.value:
-		return
+		return false
 	location.isCombatStarted = true
+	var generation: int = location.combat_generation
+	var reset_revision: int = location.reset_revision
 	_game.presentation.combat_location_started(index)
 	_game.game_data.lock_combat_positions(index)
 	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
 	var combat: GameZone.e = GameZone.combat_zone_for(index, false)
 	_game.presentation.begin_movement_batch()
 	for card: CardData in _game.game_data.get_cards_in_zone(camp).duplicate():
-		if _game.is_gameplay_cancelled():
+		if _game.is_gameplay_cancelled() or _game.game_data != data or location.reset_revision != reset_revision \
+				or location.combat_generation != generation:
 			break
 		if card not in get_opponent_combat_formation(index):
 			continue
 		await _game.execute_move_card(card, combat, camp)
 	await _game.presentation.finish_movement_batch()
+	if not _game.is_gameplay_cancelled() and _game.game_data == data and location.reset_revision == reset_revision \
+			and location.combat_generation == generation:
+		await _resolver.declare_attackers(zone)
+	return not _game.is_gameplay_cancelled() and _game.game_data == data \
+		and location.reset_revision == reset_revision and location.combat_generation == generation
 
-func resolve_zone(zone: GameZone.e) -> void:
+func resolve_combat(zone: GameZone.e) -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
 	if cancellation.is_cancelled() or _game.is_gameplay_cancelled():
 		return
@@ -145,52 +149,66 @@ func resolve_zone(zone: GameZone.e) -> void:
 	_resolving_locations[index] = true
 	_combat_depth += 1
 	var result_revision: int = _game.game_data.fight_results_revision
-	var participants: Array[CardData] = []
-	for player_side: bool in [true, false]:
-		for card: CardData in _game.game_data.get_cards_in_zone(GameZone.combat_zone_for(index, player_side)):
-			if card.hasType(CardData.CardType.CREATURE):
-				participants.append(card)
+	var initial_reset_revision: int = location.reset_revision
+	var combat_generation: int = location.combat_generation
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
-	var previous_damage_location: int = _damage_location
-	var previous_player_damage: int = _player_location_damage
-	var previous_opponent_damage: int = _opponent_location_damage
-	_damage_location = index
-	_player_location_damage = 0
-	_opponent_location_damage = 0
 	var capture_deferral_state: Array[bool] = [false]
+	var post_combat_batch: Array[bool] = [false]
+	var decision_started: Array[bool] = [false]
+	var result_recorded: Array[bool] = [false]
+	var damage_totals: Array[int] = [0, 0]
+	var previous_ending: Dictionary = ending_context()
+	var previous_stack_pending: bool = _game.resolution.post_combat_stack_pending
 	var defer_capture_cleanup: Callable = func() -> void:
 		_game.resolution.defer_capture_cleanup(index)
 		capture_deferral_state[0] = true
-	var finish_combat_damage: Callable = _finish_combat_damage.bind(
-		location, index, capture_deferral_state, result_revision, cancellation)
-	await _resolver.resolve_zone(zone, defer_capture_cleanup, finish_combat_damage)
-	_damage_location = previous_damage_location
-	if _combat_depth > 1:
-		_player_location_damage = previous_player_damage
-		_opponent_location_damage = previous_opponent_damage
-	if capture_deferral_state[0]:
-		_game.resolution.release_capture_cleanup(index)
-	if cancellation.is_cancelled() or _game.is_gameplay_cancelled() or result_revision != _game.game_data.fight_results_revision:
-		_game.game_data.discard_fight_result(index, result_revision)
+	var begin_post_combat: Callable = _begin_post_combat_step.bind(
+		location, index, damage_totals, post_combat_batch, decision_started, result_recorded,
+		initial_reset_revision, combat_generation, result_revision, cancellation)
+	# Pre-strike events of a nested combat do not belong to its caller's
+	# already-ending combat.
+	restore_ending_context({})
+	await _resolver.resolve_combat(zone, defer_capture_cleanup, begin_post_combat)
+	if cancellation.is_cancelled() or _game.is_gameplay_cancelled() \
+			or result_revision != _game.game_data.fight_results_revision \
+			or initial_reset_revision != location.reset_revision \
+			or combat_generation != location.combat_generation:
+		if post_combat_batch[0]:
+			_game.trigger_queue.defer_immediate_depth -= 1
+			_game.event_batch_depth -= 1
+			_game.resolution.post_combat_stack_pending = previous_stack_pending
+		if decision_started[0] and result_revision == _game.game_data.fight_results_revision \
+				and location.combat_generation == combat_generation:
+			location.isCombatResolved.value = false
+		restore_ending_context(previous_ending)
+		if capture_deferral_state[0]:
+			_game.resolution.release_capture_cleanup(index)
+		if result_recorded[0] and location.combat_generation == combat_generation:
+			_game.game_data.discard_fight_result(index, result_revision)
 		_resolving_locations.erase(index)
 		_combat_depth -= 1
 		if cancellation.is_cancelled():
 			_game.outcomes.cancel_pending_captures()
 		else:
+			await _game.resolve_queue()
 			await _game.outcomes.flush_post_combat_captures()
 		_game.playerControlLock.removeLock(lock)
 		return
-	location.isCombatResolved.value = true
-	if _game.game_data.fight_result(index) == 1:
-		await _game.drawCard(1, true, "Combat")
-	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
-		var previous_participants: Array[CardData] = _ending_participants
-		var previous_zone: GameZone.e = _ending_zone
-		_ending_participants = participants
-		_ending_zone = player_zone
+	if post_combat_batch[0]:
+		await _game.emit_timing_event(&"CombatCompleted", {
+			"LocationIndex": index, "Winner": _game.game_data.fight_result(index),
+			"PlayerDamage": damage_totals[0], "OpponentDamage": damage_totals[1],
+		})
 		await _game.emit_game_event(TriggeredAbility.GameEventType.END_OF_COMBAT, zone)
-		_ending_participants = previous_participants
-		_ending_zone = previous_zone
+		_game.trigger_queue.defer_immediate_depth -= 1
+		_game.event_batch_depth -= 1
+	restore_ending_context(previous_ending)
+	if capture_deferral_state[0]:
+		_game.resolution.release_capture_cleanup(index)
+	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
+		await _game.resolve_queue()
+	if cancellation.is_cancelled() and post_combat_batch[0]:
+		_game.resolution.post_combat_stack_pending = previous_stack_pending
 	_combat_depth -= 1
 	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and result_revision == _game.game_data.fight_results_revision:
 		await _game.outcomes.request_post_combat_captures()
@@ -201,52 +219,54 @@ func resolve_zone(zone: GameZone.e) -> void:
 	_resolving_locations.erase(index)
 	_game.playerControlLock.removeLock(lock)
 
-func _finish_combat_damage(
+func _begin_post_combat_step(
+		combat_context: Dictionary,
 		location: CombatLocationData,
 		location_index: int,
-		capture_deferral_state: Array[bool],
+		damage_totals: Array[int],
+		post_combat_batch: Array[bool],
+		decision_started: Array[bool],
+		result_recorded: Array[bool],
+		initial_reset_revision: int,
+		combat_generation: int,
 		result_revision: int,
 		cancellation: InteractionCoordinator.CancellationScope
 ) -> bool:
-	_damage_location = -1
-	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and result_revision == _game.game_data.fight_results_revision:
-		_game.game_data.record_fight_result(location_index, _player_location_damage, _opponent_location_damage)
-		await _resolve_combat_lingerings(location, location_index, cancellation)
-	if capture_deferral_state[0]:
-		_game.resolution.release_capture_cleanup(location_index)
-		capture_deferral_state[0] = false
-	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
-		await _game.resolve_queue()
-	return not cancellation.is_cancelled() and not _game.is_gameplay_cancelled()
-
-func _resolve_combat_lingerings(location: CombatLocationData, location_index: int,
-		cancellation: InteractionCoordinator.CancellationScope) -> void:
-	var effects: Array[CardData] = location.lingering_effects.duplicate()
-	for source: CardData in effects:
-		if cancellation.is_cancelled() or _game.is_gameplay_cancelled():
-			return
-		if source.lingering_trigger != "OpponentWinsCombat":
-			continue
-		var origin: Variant = _game.presentation.capture_combat_lingering_origin(source, location_index)
-		if not location.remove_lingering(source):
-			continue
-		if _game.game_data.fight_result(location_index) == -1:
-			if not await _game.resolution.present_combat_lingering(source, cancellation, origin):
-				_game.presentation.finish_trigger_presentation(source, false)
-				cancellation.cancelled = true
-				return
-			var effect_resolved: bool = true
-			for instruction: Dictionary in source.spell_effects:
-				var result: OperationResult = await EffectFactory.execute_effect(instruction["effect_type"],
-					instruction["effect_parameters"].duplicate(true), source, _game)
-				if cancellation.is_cancelled() or _game.is_gameplay_cancelled() \
-						or result.status == OperationResult.Status.CANCELLED:
-					cancellation.cancelled = true
-					effect_resolved = false
-					break
-			_game.presentation.finish_trigger_presentation(source, effect_resolved)
-			if not effect_resolved:
-				return
+	if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() \
+			and result_revision == _game.game_data.fight_results_revision \
+			and initial_reset_revision == location.reset_revision \
+			and combat_generation == location.combat_generation \
+			and combat_context["reset_revision"] == initial_reset_revision \
+			and combat_context["combat_generation"] == combat_generation:
+		damage_totals[0] = location.damage_received(false)
+		damage_totals[1] = location.damage_received(true)
+		decision_started[0] = true
+		result_recorded[0] = not _game.game_data.has_fight_result(location_index)
+		_game.game_data.record_fight_result(location_index, damage_totals[0], damage_totals[1])
+		if cancellation.is_cancelled() or _game.is_gameplay_cancelled() \
+				or result_revision != _game.game_data.fight_results_revision \
+				or initial_reset_revision != location.reset_revision \
+				or combat_generation != location.combat_generation:
+			return false
+		location.isCombatResolved.value = true
+		if cancellation.is_cancelled() or _game.is_gameplay_cancelled() \
+				or result_revision != _game.game_data.fight_results_revision \
+				or initial_reset_revision != location.reset_revision \
+				or combat_generation != location.combat_generation:
+			return false
+		restore_ending_context(combat_context)
+		_game.resolution.post_combat_stack_pending = true
+		_game.event_batch_depth += 1
+		_game.trigger_queue.defer_immediate_depth += 1
+		post_combat_batch[0] = true
+		if _game.game_data.fight_result(location_index) == 1:
+			await _game.drawCard(1, true, "Combat")
+	return not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() \
+		and result_revision == _game.game_data.fight_results_revision \
+		and initial_reset_revision == location.reset_revision \
+		and combat_generation == location.combat_generation \
+		and combat_context["reset_revision"] == initial_reset_revision \
+		and combat_context["combat_generation"] == combat_generation
 
 ## Raw combat mechanics, without location completion or END_OF_COMBAT.
 func resolve_encounter(zone: GameZone.e) -> void:
@@ -254,7 +274,10 @@ func resolve_encounter(zone: GameZone.e) -> void:
 		return
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
 	_combat_depth += 1
-	await _resolver.resolve_zone(zone)
+	var previous_ending: Dictionary = ending_context()
+	restore_ending_context({})
+	await _resolver.resolve_combat(zone)
+	restore_ending_context(previous_ending)
 	_combat_depth -= 1
 	await _game.outcomes.flush_post_combat_captures()
 	_game.playerControlLock.removeLock(lock)

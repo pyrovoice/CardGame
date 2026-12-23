@@ -351,7 +351,7 @@ func maximum_affordable_x(card: CardData, budget: int, selected: Array[CardData]
 	if not card or card.x_cost_count <= 0:
 		return -1
 	var reduction: int = _general_cost_reduction(card) if general else _total_cost_reduction(card, selected, destination)
-	var available: int = budget - card.goldCost + reduction
+	var available: int = maxi(0, budget) - card.goldCost + reduction
 	if available < 0:
 		return -1
 	var maximum: int = available / card.x_cost_count
@@ -379,12 +379,15 @@ func recycle_candidates(card: CardData, destination: GameZone.e, general: bool =
 	var result: Array[CardData] = []
 	if not current_game or not card:
 		return result
+	if general and current_game.game_data.get_card_zone(card) == GameZone.e.UNKNOWN:
+		return current_game.game_data.get_cards_for_effect(GameZone.e.GRAVEYARD_OPPONENT, null, false)
 	var old_location: int = card.casting_location
 	var old_general: bool = card.played_by_general
 	card.casting_location = current_game.casting._cast_location(card, destination)
 	card.played_by_general = general
 	var graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if card.playerControlled else GameZone.e.GRAVEYARD_OPPONENT
-	for candidate: CardData in current_game.game_data.get_cards_for_effect(graveyard, card):
+	for candidate: CardData in current_game.game_data.get_cards_for_effect(
+			graveyard, card, null, [current_game.game_data.get_card_zone(card)]):
 		var origin: GameZone.e = current_game.game_data.get_card_zone(candidate)
 		if candidate not in result and origin in [graveyard, GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 			result.append(candidate)
@@ -750,7 +753,7 @@ func canMeetCastingConditions(card_data: CardData, destination_zone: GameZone.e 
 			if not _meets_in_play_count_condition(condition, card_data):
 				return false
 			continue
-		if condition.begins_with("LocationDanger>=") or condition.begins_with("LocationCount>="):
+		if condition.begins_with("LocationDanger>=") or condition.begins_with("LocationCount>=") or condition.begins_with("LocationCount<="):
 			if not _meets_location_casting_condition(condition, card_data, destination_zone):
 				return false
 			continue
@@ -787,14 +790,18 @@ func _meets_location_casting_condition(condition: String, card_data: CardData, d
 			push_warning("Invalid location casting condition: " + condition)
 			return false
 		return location.get_total_danger() >= int(threshold_text)
-	var count_parts: PackedStringArray = condition.trim_prefix("LocationCount>=").split(":", false, 1)
-	if count_parts.size() != 2 or not count_parts[0].is_valid_int() or count_parts[1].is_empty():
+	var at_most: bool = condition.begins_with("LocationCount<=")
+	var prefix: String = "LocationCount<=" if at_most else "LocationCount>="
+	var count_parts: PackedStringArray = condition.trim_prefix(prefix).split(":", at_most, 1)
+	if count_parts.size() != 2 or not count_parts[0].is_valid_int() or count_parts[1].is_empty() \
+			or (at_most and (int(count_parts[0]) < 0 or not CardFilter.is_valid(count_parts[1]))):
 		push_warning("Invalid location casting condition: " + condition)
 		return false
 	var cards: Array[CardData] = []
 	for zone: GameZone.e in GameZone.zones_at_location(location_index):
 		cards.append_array(current_game.game_data.get_cards_in_zone(zone))
-	return CardFilter.select(count_parts[1], cards, card_data).size() >= int(count_parts[0])
+	var count: int = CardFilter.select(count_parts[1], cards, card_data).size()
+	return count <= int(count_parts[0]) if at_most else count >= int(count_parts[0])
 
 func calculateReplaceCost(card_data: CardData, replacement_target_data: CardData) -> int:
 	"""Calculate the final cost when using Replace with the given target (Replace reduction only,

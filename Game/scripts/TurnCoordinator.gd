@@ -1,6 +1,8 @@
 extends RefCounted
 class_name TurnCoordinator
 
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
 var _game_ref: WeakRef
 var _game: MatchRuntime:
 	get:
@@ -23,10 +25,6 @@ func _run_turn(skip_first_turn: bool) -> void:
 		await trigger_phase("EndOfTurn")
 		if _game.is_gameplay_cancelled():
 			return
-		for location: CombatLocationData in _game.game_data.combatLocationDatas:
-			for source: CardData in location.lingering_effects.duplicate():
-				if source.lingering_trigger == "OpponentWinsCombat":
-					location.remove_lingering(source)
 		_game._refill_decks_at_end_of_turn()
 		await trigger_phase("BetweenTurns")
 		if _game.is_gameplay_cancelled():
@@ -34,6 +32,9 @@ func _run_turn(skip_first_turn: bool) -> void:
 		_game.game_data.start_new_turn()
 		_game.reset_all_card_turn_tracking()
 		_game.game_data.reset_combat_resolution_flags()
+		await _game.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
+		if _game.is_gameplay_cancelled():
+			return
 		await trigger_phase("BeginningOfTurn")
 		if _game.is_gameplay_cancelled():
 			return
@@ -45,6 +46,9 @@ func _run_turn(skip_first_turn: bool) -> void:
 		if _game.is_gameplay_cancelled():
 			return
 	_game.game_data.setOpponentGold()
+	if _game.is_gameplay_cancelled():
+		return
+	await _game.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
 	if _game.is_gameplay_cancelled():
 		return
 	await _game.opponent_ai.execute_main_phase()

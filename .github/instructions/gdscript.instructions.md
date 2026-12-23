@@ -21,3 +21,13 @@ applyTo: "**/*.gd"
 - **Queue and State Operations**:
   - Game actions should route through the proper queue resolution mechanisms (`ResolvableQueue.gd`, `AbilityManager.gd`).
   - Do not modify state directly across layers if a manager or queue event handles it.
+
+## Effect Execution Boundary
+- Concrete effects receive `EffectExecutionContext`, not raw source `CardData` or `MatchRuntime`.
+- Read permitted live or last-known source characteristics through `context.source_view()`; do not cache them across instructions.
+- Build events through `context.event()` or `context.source_event()` so source identity and internal metadata remain attached centrally.
+- Keep selected live targets and explicit affected locations separate from source characteristics. Do not recover source identity from internal metadata.
+- The controller test `test_lki_effect_implementations_require_execution_context` guards this boundary.
+- Use `event.patch(changes)` to modify the current operation, or `event.replaced_with(type, arguments)` followed by `resolve_instruction(game)` to substitute a fresh instruction through the complete effect lifecycle.
+- Derive fallback and continuation parameters through `ResolutionContext.derive_instruction`; declare shared execution metadata in its single binding schema rather than maintaining caller-specific inheritance lists. Supply operation targets, destinations and continuations explicitly.
+- Keep the bound instruction source distinct from an event's damage-attribution source. Use `event.child_event(type, arguments)` when a rule decomposes an operation and needs to preserve both.

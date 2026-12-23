@@ -3,32 +3,11 @@ class_name TriggeredAbility
 
 ## Triggered ability that automatically responds to game events
 ## Registers itself to game signals when enabled
-##
-## ORPHANED ABILITIES (Delayed Effects):
-## For effects like "Sacrifice at end of turn" that persist after the spell resolves:
-##
-## # In a spell effect:
-## var returned_card: CardData = # ... card that was returned to play
-##
-## # Create orphaned ability
-## var sacrifice_ability = TriggeredAbility.new(
-##     source_card_data,  # The spell that created this
-##     TriggeredAbility.GameEventType.END_OF_TURN,
-##     EffectType.Type.SACRIFICE
-## )
-## sacrifice_ability.effect_parameters = {"TargetCard": returned_card}
-## sacrifice_ability.one_shot = true  # Remove after firing once
-## sacrifice_ability.cleanup_at_end_of_turn = true  # Backup cleanup
-## game_context.register_orphaned_ability(sacrifice_ability)
-##
-## The ability will:
-## - Register to end_of_turn signal
-## - Trigger when signal fires
-## - Add to queue and resolve (even if spell is in graveyard)
-## - Auto-remove after triggering (one_shot = true)
+## Independent visible/invisible effects use LingeringEffectController and
+## LingeringEffect, which reuse this class's signal and condition infrastructure.
 
 enum GameEventType {
-	ATTACK_DECLARED,      # When this or another card attacks
+	ATTACK_DECLARED,      # First-click attacker declaration, before the combat response window
 	CARD_DIED,            # When this or another card dies
 	CARD_ENTERED_PLAY,    # When this or another card enters play
 	CARD_DRAWN,           # When a card is drawn
@@ -38,7 +17,7 @@ enum GameEventType {
 	SPELL_CAST,           # When a spell is cast
 	END_OF_TURN,          # At end of turn
 	BEGINNING_OF_TURN,    # At beginning of turn
-	END_OF_TURN_CLEANUP,  # After end of turn, for cleanup (temporary effects, orphaned abilities)
+	END_OF_TURN_CLEANUP,  # After end of turn, for temporary effects and lingering expiry.
 	STRIKE,               # Creature strikes
 	CARD_CHANNELED,       # When a card is channeled from hand
 	END_OF_COMBAT,        # After all combat in a zone is resolved
@@ -90,12 +69,6 @@ const EVENT_TO_SIGNAL = {
 var game_event_trigger: GameEventType
 var game_ref: WeakRef  # Reference to game node
 var trigger_conditions: Dictionary = {}  # Conditions that must be met (ValidCards, Self, etc.)
-
-# Orphaned ability flags (for abilities not attached to cards)
-var one_shot: bool = false  # If true, ability auto-removes after triggering once
-var cleanup_at_end_of_turn: bool = false  # If true, ability is removed at end of turn regardless
-var owns_lingering_display: bool = false
-var retained_source: CardData
 
 ## Split Execute$ instructions retain their individual queue entries. Only their
 ## presentation is shared, once per synchronous signal delivery.
@@ -153,6 +126,15 @@ func with_trigger_condition(condition_key: String, condition_value) -> Triggered
 	trigger_conditions[condition_key] = condition_value
 	return self
 
+func expected_source_zones() -> Array:
+	var zones: Variant = trigger_conditions.get(TriggerCondition.TRIGGER_ZONES, [])
+	if zones is Array and not zones.is_empty():
+		return zones.duplicate()
+	# An unrestricted programmatic trigger can listen in every known zone.
+	var all_zones: Array = GameZone.e.values()
+	all_zones.erase(GameZone.e.UNKNOWN)
+	return all_zones
+
 func register_to_game(host: Object):
 	var game: MatchRuntime = MatchContext.from_host(host)
 	"""Register this ability to listen to the appropriate game signal"""
@@ -204,6 +186,11 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 	var event_details: Dictionary = {}
 	if from_zone != null:
 		event_details["origin_zone"] = from_zone
+		event_details["OriginLocationIndex"] = GameZone.location_index_of(from_zone)
+	elif game_event_trigger == GameEventType.CARD_DIED and event_card_data:
+		var event_lki: LastKnownInformation = event_card_data.last_known_battlefield_information
+		event_details["OriginLocationIndex"] = event_lki.location_index if event_lki != null \
+			else event_card_data.last_battlefield_location
 	if to_zone != null:
 		event_details["destination_zone"] = to_zone
 	if event_card_data:
@@ -242,13 +229,22 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	
 	# Package the event context
 	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
+	event_context[CardAbility.SOURCE_ZONES] = expected_source_zones()
 	event_context["TriggerPresentationTicket"] = ticket
-	if game_event_trigger in [GameEventType.DAMAGE_DEALT, GameEventType.CARD_CHANGED_ZONES]:
-		# Preserve the ability controller at trigger time, not the event source or card owner.
-		event_context["eventOwner"] = Effect.GameEventScript.Owner.PLAYER if owner.playerControlled else Effect.GameEventScript.Owner.OPPONENT
-		event_context["eventOwnerRole"] = owner.lieutenant_role if not owner.playerControlled else ""
+	var combat_context: Dictionary = game.combat.ending_context()
+	if not combat_context.is_empty():
+		event_context["CombatEndingContext"] = combat_context
 	event_context["EventContext"]["event_type"] = game_event_trigger
 	event_context["EventContext"]["affected_card"] = event_card_data
+	var source_metadata: Dictionary = _source_event_metadata(owner, event_card_data, game)
+	for key: String in ["SourceLocationIndex", "SourceControllerIsPlayer", "SourceControllerRole"]:
+		event_context["EventContext"].erase(key)
+	event_context["EventContext"].merge(source_metadata, true)
+	# The ability controller is fixed when it triggers, including its own death.
+	if source_metadata.has("SourceControllerIsPlayer"):
+		var controller_is_player: bool = bool(source_metadata["SourceControllerIsPlayer"])
+		event_context["eventOwner"] = Effect.GameEventScript.Owner.PLAYER if controller_is_player else Effect.GameEventScript.Owner.OPPONENT
+		event_context["eventOwnerRole"] = "" if controller_is_player else source_metadata["SourceControllerRole"]
 	if event_card_data:
 		event_context["TriggeredCardData"] = event_card_data
 	
@@ -258,15 +254,22 @@ func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_deta
 	else:
 		game.trigger_queue.add_resolvable(owner, self, event_context)
 	mark_exhausted()
-	
-	# If this is a one-shot orphaned ability, unregister it after triggering
-	# (it will still resolve from the queue, but won't trigger again)
-	if one_shot and self in game.orphaned_abilities:
-		game.unregister_orphaned_ability(self)
-		print("  🔥 [ONE-SHOT] Ability auto-removed after triggering")
+
+func _source_event_metadata(source: CardData, _event_card_data: CardData,
+		game: MatchRuntime) -> Dictionary:
+	var source_view: SourceCardView = SourceCardView.resolve(source, game, expected_source_zones())
+	if not source_view:
+		return {}
+	return {
+		"SourceLocationIndex": source_view.location_index,
+		"SourceControllerIsPlayer": source_view.player_controlled,
+		"SourceControllerRole": source_view.lieutenant_role,
+	}
 
 func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, game: MatchRuntime, from_zone = null, to_zone = null) -> bool:
 	"""Check if the trigger conditions for this ability are met"""
+	var source_zones: Array = expected_source_zones()
+	var source_view: SourceCardView = SourceCardView.resolve(cardData, game, source_zones)
 	var skip_zone_check_for_own_death = (game_event_trigger == GameEventType.CARD_DIED and
 		event_card_data == cardData)
 	
@@ -282,10 +285,11 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 			active_in_zone = GameZone.e.HAND_PLAYER in trigger_zones
 		if not active_in_zone:
 			return false
-		# For END_OF_COMBAT, also require the owner is in the specific zone that ended combat
+		# Fighters have returned to camp before this event. Both sides at the
+		# completed location listen, never cards at another location.
 		if game_event_trigger == GameEventType.END_OF_COMBAT and from_zone != null \
 				and trigger_conditions.get(TriggerCondition.CONDITION, "") != "Self.Fought+ThisCombat":
-			if active_zone != from_zone:
+			if GameZone.location_index_of(active_zone) != GameZone.location_index_of(from_zone):
 				return false
 
 	if game_event_trigger == GameEventType.BEFORE_STRIKE:
@@ -298,13 +302,13 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	# Check Origin condition for zone changes (e.g., "Origin$ Hand")
 	var origin_filter = trigger_conditions.get(TriggerCondition.ORIGIN, "")
 	if origin_filter != "" and from_zone != null:
-		if not _matches_transition_zone(from_zone, origin_filter, cardData):
+		if not _matches_transition_zone(from_zone, origin_filter, source_view):
 			return false
 	
 	# Check Destination condition for zone changes (e.g., "Destination$ Combat")
 	var destination_filter = trigger_conditions.get(TriggerCondition.DESTINATION, "")
 	if destination_filter != "" and to_zone != null:
-		if not _matches_transition_zone(to_zone, destination_filter, cardData):
+		if not _matches_transition_zone(to_zone, destination_filter, source_view):
 			# Debug logging for Elusive destination check
 			var owner = get_owner()
 			if owner and owner.cardName == "Grave Whisperer":
@@ -315,10 +319,10 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	if origin_location == "Source":
 		var origin_index: int = GameZone.location_index_of(from_zone) if from_zone != null else -1
 		if game_event_trigger == GameEventType.CARD_DIED and event_card_data:
-			origin_index = event_card_data.last_battlefield_location
-		var source_index: int = GameZone.location_index_of(cardData.current_zone)
-		if source_index < 0 and game_event_trigger == GameEventType.CARD_DIED:
-			source_index = cardData.last_battlefield_location
+			var event_lki: LastKnownInformation = event_card_data.last_known_battlefield_information
+			origin_index = event_lki.location_index if event_lki != null \
+				else event_card_data.last_battlefield_location
+		var source_index: int = source_view.location_index if source_view else -1
 		if origin_index < 0 or origin_index != source_index:
 			return false
 			
@@ -334,31 +338,41 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 			if not event_card_data:
 				return false  # No card to validate against
 			
-			# Use unified filter from game (works in both headless and normal mode)
+			# Death is delivered after battlefield effects have been removed.
+			# Keep the actual card as the candidate for identity-based filters.
 			var single_card: Array[CardData] = [event_card_data]
-			if not game._matches_card_filter(valid_card_filter, single_card, cardData).has(event_card_data):
+			var event_view: SourceCardView
+			if game_event_trigger == GameEventType.CARD_DIED:
+				event_view = SourceCardView.from_snapshot(
+					event_card_data, event_card_data.last_known_battlefield_information)
+				if not event_view:
+					push_error("TriggeredAbility: death event has no battlefield exit snapshot")
+					return false
+			if not CardFilter.select(valid_card_filter, single_card, cardData, event_view).has(event_card_data):
 				return false
 	
 	# Check "Condition" field (e.g., "Self.Attacked+ThisTurn")
 	var condition_str = trigger_conditions.get(TriggerCondition.CONDITION, "")
 	if condition_str != "":
 		# Use AbilityManager to evaluate the condition
-		var condition_met = game.abilities.evaluateCondition(condition_str, cardData, game)
+		var condition_met: bool = game.abilities.evaluateCondition(
+			condition_str, cardData, game, null, source_zones)
 		if not condition_met:
 			return false
 	
 	return true
 
-func _matches_transition_zone(zone: GameZone.e, filters: String, source: CardData) -> bool:
+func _matches_transition_zone(zone: GameZone.e, filters: String,
+		source_view: SourceCardView) -> bool:
 	for filter: String in filters.split(","):
 		filter = filter.strip_edges()
 		if filter == "Created" and zone == GameZone.e.UNKNOWN:
 			return true
 		if filter == "Graveyard.Controller":
-			if zone == (GameZone.e.GRAVEYARD_PLAYER if source.playerControlled else GameZone.e.GRAVEYARD_OPPONENT):
+			if source_view and zone == (GameZone.e.GRAVEYARD_PLAYER if source_view.player_controlled else GameZone.e.GRAVEYARD_OPPONENT):
 				return true
 		elif filter == "Graveyard.Opponent":
-			if zone == (GameZone.e.GRAVEYARD_OPPONENT if source.playerControlled else GameZone.e.GRAVEYARD_PLAYER):
+			if source_view and zone == (GameZone.e.GRAVEYARD_OPPONENT if source_view.player_controlled else GameZone.e.GRAVEYARD_PLAYER):
 				return true
 		elif filter != "Created" and GameZone.matches_zone_filter(zone, filter):
 			return true

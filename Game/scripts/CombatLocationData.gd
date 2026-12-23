@@ -8,9 +8,19 @@ var player_life: SignalInt = SignalInt.new(STARTING_LIFE)
 var opponent_life: SignalInt = SignalInt.new(STARTING_LIFE)
 var base_danger: SignalInt = SignalInt.new(0)
 var accumulated_danger: SignalInt = SignalInt.new(0)
+var player_combat_damage_received: int = 0
+var player_effect_damage_received: int = 0
+var opponent_combat_damage_received: int = 0
+var opponent_effect_damage_received: int = 0
 var reset_revision: int = 0
 var isCombatResolved: SignalBool = SignalBool.new(false)
-var isCombatStarted: bool = false
+## Identifies each start independently of captures and turn resets.
+var combat_generation: int = 0
+var isCombatStarted: bool = false:
+	set(value):
+		if value and not isCombatStarted:
+			combat_generation += 1
+		isCombatStarted = value
 var lingering_effects: Array[CardData] = []
 signal lingering_effects_changed
 
@@ -40,6 +50,28 @@ func reset_life() -> void:
 	player_life.value = player_base_life
 	opponent_life.value = STARTING_LIFE
 
+func record_damage(amount: int, by_player: bool, combat_damage: bool) -> void:
+	if by_player:
+		if combat_damage:
+			opponent_combat_damage_received += amount
+		else:
+			opponent_effect_damage_received += amount
+	elif combat_damage:
+		player_combat_damage_received += amount
+	else:
+		player_effect_damage_received += amount
+
+func damage_received(player_side: bool) -> int:
+	if player_side:
+		return player_combat_damage_received + player_effect_damage_received
+	return opponent_combat_damage_received + opponent_effect_damage_received
+
+func reset_turn_damage() -> void:
+	player_combat_damage_received = 0
+	player_effect_damage_received = 0
+	opponent_combat_damage_received = 0
+	opponent_effect_damage_received = 0
+
 func get_total_danger() -> int:
 	return int(base_danger.value + accumulated_danger.value)
 
@@ -62,6 +94,10 @@ func serialize() -> Dictionary:
 		"opponent_life": opponent_life.value,
 		"base_danger": base_danger.value,
 		"accumulated_danger": accumulated_danger.value,
+		"player_combat_damage_received": player_combat_damage_received,
+		"player_effect_damage_received": player_effect_damage_received,
+		"opponent_combat_damage_received": opponent_combat_damage_received,
+		"opponent_effect_damage_received": opponent_effect_damage_received,
 		"lingering_effects": lingering_effects.map(func(card: CardData) -> int: return card.get_instance_id()),
 		"isCombatStarted": isCombatStarted,
 		"isCombatResolved": isCombatResolved.value,
@@ -74,7 +110,12 @@ func duplicate_state() -> CombatLocationData:
 	copy.opponent_life.value = opponent_life.value
 	copy.base_danger.value = base_danger.value
 	copy.accumulated_danger.value = accumulated_danger.value
+	copy.player_combat_damage_received = player_combat_damage_received
+	copy.player_effect_damage_received = player_effect_damage_received
+	copy.opponent_combat_damage_received = opponent_combat_damage_received
+	copy.opponent_effect_damage_received = opponent_effect_damage_received
 	copy.lingering_effects.assign(lingering_effects)
 	copy.isCombatStarted = isCombatStarted
+	copy.combat_generation = combat_generation
 	copy.isCombatResolved.value = isCombatResolved.value
 	return copy

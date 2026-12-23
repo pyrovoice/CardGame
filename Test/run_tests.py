@@ -18,6 +18,41 @@ PREFIX = "CARDGAME_TEST_RESULT:"
 TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
 EXPECTED_ERRORS = {
+    ("controller", "test_lki_choice_invalid_bounds_fail_without_effect"): Counter({
+        "ERROR: Effect: invalid ChoiceMode 'other'": 1,
+        "ERROR: Effect: ChoiceMin cannot be negative": 1,
+        "ERROR: Effect: inconsistent player choice bounds": 1,
+    }),
+    ("controller", "test_lki_lingering_gold_fizzles_without_known_controller"): Counter({
+        "ERROR: GameEvent: this operation requires an event owner": 1,
+    }),
+    ("controller", "test_lki_bound_source_rejects_mismatched_execution_context"): Counter({
+        "ERROR: MatchAbilities: effect source does not match its bound source": 1,
+        "ERROR: MatchAbilities: effect context does not match its bound source": 1,
+        "ERROR: InstructionSequence: effect source does not match its bound source": 1,
+    }),
+    ("controller", "test_lki_dsl_invalid_numeric_expressions_fail_without_effects"): Counter({
+        "ERROR: InstructionSequence: invalid numeric value 'Card.Source.Invalid' for NumCard": 1,
+        "ERROR: InstructionSequence: invalid numeric value 'Card.Source.Invalid' for PowerBonus": 1,
+        "ERROR: InstructionSequence: could not resolve Card.SourceTarget.Power for effect": 2,
+    }),
+    ("controller", "test_lki_lingering_dsl_invalid_options_reject_card"): Counter({
+        "ERROR: CardLoader: CreateDelayedEffect invalid Bind$ Amount:Soon:1 on Invalid phase": 1,
+        "ERROR: CardLoader: CreateDelayedEffect duplicate Timing on Duplicate option": 1,
+        "ERROR: CardLoader: CreateDelayedEffect unsupported field Bogus on Unknown option": 1,
+        "ERROR: CardLoader: CreateDelayedEffect duplicate binding for NumDamage on Duplicate binding": 1,
+        "ERROR: CardLoader: CreateDelayedEffect AmountFrom$ conflicts with Bind$ Amount on Alias conflict": 1,
+        "ERROR: CardLoader: CreateDelayedEffect invalid Bind$ Amount:Schedule:Literal<text> on Wrong binding type": 1,
+    }),
+    ("controller", "test_lki_lingering_dsl_missing_schedule_binding_is_atomic"): Counter({
+        "ERROR: LingeringEffect: could not bind Amount at SCHEDULE": 1,
+    }),
+    ("controller", "test_lki_lingering_dsl_missing_trigger_binding_can_retry"): Counter({
+        "ERROR: LingeringEffect: could not bind Amount at TRIGGER": 1,
+    }),
+    ("controller", "test_lki_lingering_dsl_missing_resolution_binding_fails_instruction"): Counter({
+        "ERROR: LingeringEffect: could not bind Amount": 1,
+    }),
     ("controller", "test_refresh_invalid_syntax_is_rejected"): Counter({
         "ERROR: CardLoader: malformed Refresh on Invalid Refresh Fixture": 1,
         "ERROR: CardLoader: missing Refresh mode on Invalid Refresh Fixture": 1,

@@ -1,5 +1,7 @@
 class_name CardAbility extends RefCounted
 
+const SOURCE_ZONES: String = "_SourceZones"
+
 var owner_card_data: WeakRef  # Reference to the CardData that owns this ability
 var effect_type: EffectType.Type  # What effect does this ability have
 var effect_parameters: Dictionary  # Parameters for the effect (token name, damage amount, etc.)
@@ -25,14 +27,25 @@ func is_available() -> bool:
 
 func mark_exhausted() -> void:
 	"""Mark this ability as exhausted when it triggers, activates, or replaces an effect."""
+	var was_exhausted: bool = exhausted
+	var was_used_up: bool = _used_up
 	if is_one_time:
 		_used_up = true
 	if exhausts_on_use:
 		exhausted = true
+	if exhausted != was_exhausted or _used_up != was_used_up:
+		var owner: CardData = get_owner()
+		if owner:
+			owner.dirty_data.emit()
 
 func refresh() -> void:
 	"""Clear the exhausted state. Does not revive a one-time ability that already resolved."""
+	if not exhausted:
+		return
 	exhausted = false
+	var owner: CardData = get_owner()
+	if owner:
+		owner.dirty_data.emit()
 
 ## Builder methods for configuring abilities
 
