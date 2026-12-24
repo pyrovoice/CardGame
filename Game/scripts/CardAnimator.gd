@@ -10,6 +10,9 @@ var current_state: AnimationState = AnimationState.IDLE
 var current_animation_priority: int = -1
 var _current_animation_name: String = ""
 var _layout_representation_target: Vector3 = Vector3.ZERO
+var _container_scale_animation: Playback
+var _container_original_scale: Vector3 = Vector3.ONE
+var _container_original_visible: bool = true
 
 var is_outside_hand_zone: bool = false
 var target_drag_location: Vector3 = Vector3.ZERO
@@ -79,12 +82,14 @@ func _start_animation(priority: Priority, animation_name: String) -> Playback:
 func _stop_animation(animation: Playback) -> void:
 	if animation.tween and animation.tween.is_valid():
 		animation.tween.kill()
+	_restore_container_scale(animation)
 	if _flip_tween and _flip_tween.is_valid():
 		_flip_tween.kill()
 		if is_instance_valid(card) and is_instance_valid(card.card_representation):
 			card.card_representation.rotation_degrees.z = 0
 
 func _complete_animation(animation: Playback) -> void:
+	_restore_container_scale(animation)
 	if current_animation == animation:
 		current_animation = null
 		current_tween = null
@@ -92,6 +97,14 @@ func _complete_animation(animation: Playback) -> void:
 		_current_animation_name = ""
 		current_state = AnimationState.IDLE
 	animation.finish(Playback.Status.COMPLETED)
+
+func _restore_container_scale(animation: Playback) -> void:
+	if _container_scale_animation != animation:
+		return
+	if is_instance_valid(card) and is_instance_valid(card.card_representation):
+		card.card_representation.scale = _container_original_scale
+		card.card_representation.visible = _container_original_visible
+	_container_scale_animation = null
 
 func cancel_animation() -> void:
 	var animation: Playback = current_animation
@@ -133,20 +146,73 @@ func _move_to_position(animation: Playback, target_pos: Vector3, duration: float
 	tween.tween_property(card.card_representation, "position", Vector3(0, 0, 0), duration)
 	return animation
 
-func move_to_position(target_pos: Vector3, duration: float = 0.2, delay: float = 0.0) -> Playback:
+const CONTAINER_STAGE_DURATION: float = 0.4
+const CONTAINER_LIFT: Vector3 = Vector3(0, 0.3, 0)
+# A singular Node3D basis cannot be used by clipping or physics. Hide the
+# visual at zero and keep its transform invertible even during a stagger.
+const CONTAINER_MIN_SCALE: float = 0.001
+
+static func set_container_visual_scale(fraction: float, visual: Node3D,
+		original_scale: Vector3, original_visible: bool) -> void:
+	if not is_instance_valid(visual):
+		return
+	visual.scale = original_scale * maxf(CONTAINER_MIN_SCALE, fraction)
+	visual.visible = original_visible and fraction > 0.0
+
+func _container_timeline(animation: Playback, target: Vector3, emerge: bool, enter: bool,
+		delay: float = 0.0, travel_callback: Callable = Callable()) -> void:
+	var tween: Tween = animation.tween
+	var representation: Node3D = card.card_representation
+	_container_scale_animation = animation
+	_container_original_scale = representation.scale
+	_container_original_visible = representation.visible
+	var original_scale: Vector3 = _container_original_scale
+	var original_visible: bool = _container_original_visible
+	var scale_visual: Callable = set_container_visual_scale.bind(representation, original_scale, original_visible)
+	var start: Vector3 = representation.global_position
+	if emerge:
+		set_container_visual_scale(0.0, representation, original_scale, original_visible)
+	if delay > 0.0:
+		tween.tween_interval(delay)
+	tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	if emerge:
+		tween.tween_property(representation, "global_position", start + CONTAINER_LIFT, CONTAINER_STAGE_DURATION)
+		tween.parallel().tween_method(scale_visual, 0.0, 1.0, CONTAINER_STAGE_DURATION)
+		tween.tween_interval(CONTAINER_STAGE_DURATION)
+	if travel_callback.is_valid():
+		tween.tween_callback(travel_callback)
+	var travel_target: Vector3 = target + CONTAINER_LIFT if enter else target
+	tween.tween_property(representation, "global_position", travel_target, CONTAINER_STAGE_DURATION)
+	if enter:
+		tween.tween_property(representation, "global_position", target, CONTAINER_STAGE_DURATION)
+		tween.parallel().tween_method(scale_visual, 1.0, 0.0, CONTAINER_STAGE_DURATION)
+
+func move_to_position(target_pos: Vector3, duration: float = 0.2, delay: float = 0.0,
+		emerge: bool = false, enter: bool = false) -> Playback:
 	var animation: Playback = _start_animation(Priority.GAMEPLAY, "move_to_position")
 	if animation.tween:
+		if emerge or enter:
+			card.setPositionWithoutMovingRepresentation(target_pos, false)
+			card.rotation_degrees = Vector3.ZERO
+			card.card_representation.rotation_degrees = Vector3.ZERO
+			_container_timeline(animation, card.to_global(Vector3.ZERO), emerge, enter, delay)
+			return animation
 		if delay > 0.0:
 			animation.tween.tween_interval(delay)
 		return _move_to_position(animation, target_pos, duration)
 	return animation
 
-func cast_position(target_position: Vector3, should_turn_over: bool = false) -> Playback:
+func cast_position(target_position: Vector3, should_turn_over: bool = false, emerge: bool = false) -> Playback:
 	var animation: Playback = _start_animation(Priority.GAMEPLAY, "cast_position")
 	if animation.tween:
 		make_big()
-		_move_to_position(animation, target_position, 0.6)
-		if should_turn_over:
+		if emerge:
+			card.setPositionWithoutMovingRepresentation(target_position, false)
+			var flip: Callable = _perform_flip_animation if should_turn_over else Callable()
+			_container_timeline(animation, card.to_global(Vector3.ZERO), true, false, 0.0, flip)
+		else:
+			_move_to_position(animation, target_position, 0.6)
+		if should_turn_over and not emerge:
 			_perform_flip_animation()
 	return animation
 
@@ -192,8 +258,14 @@ func slide_to_position(target_pos: Vector3, duration: float = 0.3) -> Playback:
 func go_to_rest(duration: float = 0.15) -> Playback:
 	return _return_to_slot(duration, Priority.REST, "go_to_rest")
 
-func settle_to_slot(duration: float = 0.15) -> Playback:
-	return _return_to_slot(duration, Priority.GAMEPLAY, "settle_to_slot")
+func settle_to_slot(duration: float = 0.15, emerge: bool = false) -> Playback:
+	if not emerge:
+		return _return_to_slot(duration, Priority.GAMEPLAY, "settle_to_slot")
+	var animation: Playback = _start_animation(Priority.GAMEPLAY, "settle_to_slot")
+	if animation.tween:
+		make_small()
+		_container_timeline(animation, card.to_global(Vector3.ZERO), true, false)
+	return animation
 
 func _return_to_slot(duration: float, priority: Priority, animation_name: String) -> Playback:
 	var animation: Playback = _start_animation(priority, animation_name)
@@ -259,26 +331,17 @@ func lift_and_scale() -> Playback:
 			make_big()
 	return animation
 
-func draw_card(from_position: Vector3, draw_position: Vector3, final_position: Vector3, delay: float = 0.0, flip_card: bool = false, extra_duration: float = 0.0) -> Playback:
+func draw_card(from_position: Vector3, _draw_position: Vector3, final_position: Vector3, delay: float = 0.0, flip_card: bool = false, _extra_duration: float = 0.0) -> Playback:
 	var animation: Playback = _start_animation(Priority.GAMEPLAY, "draw_card")
 	if not animation.tween:
 		return animation
-	var tween: Tween = animation.tween
 	card.card_representation.global_position = from_position
 	make_big()
-	if delay > 0:
-		tween.tween_interval(delay)
-	tween.set_ease(Tween.EASE_OUT)
-	tween.set_trans(Tween.TRANS_CUBIC)
-	if flip_card:
-		tween.tween_property(card.card_representation, "global_position", draw_position, 0.6 + extra_duration)
-		_perform_flip_animation()
-		tween.tween_interval(0.3)
-		tween.tween_callback(func(): make_small())
-		tween.tween_property(card.card_representation, "global_position", final_position, 0.15)
-	else:
-		tween.tween_callback(func(): make_small())
-		tween.tween_property(card.card_representation, "global_position", final_position, 0.3 + extra_duration)
+	var start_travel: Callable = func() -> void:
+		if flip_card:
+			_perform_flip_animation()
+		make_small()
+	_container_timeline(animation, final_position, true, false, delay, start_travel)
 	return animation
 
 func _perform_flip_animation():

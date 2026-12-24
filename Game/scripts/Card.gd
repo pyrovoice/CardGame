@@ -30,6 +30,7 @@ var pending_combat_damage: int = 0
 var hand_group_hidden: bool = false
 var hand_presentation_count: int = 0
 var overflow_clip_exempt: bool = false
+var _movement_face_up: bool = false
 var _hand_group_collision_layer: int = 0
 var _hand_group_ray_pickable: bool = true
 var _hand_group_was_visible: bool = true
@@ -180,6 +181,13 @@ func setData(_cardData: CardData) -> void:
 			updateDisplay()
 		, CONNECT_ONE_SHOT)
 
+func set_movement_face_up(value: bool) -> void:
+	if _movement_face_up == value:
+		return
+	_movement_face_up = value
+	if is_node_ready():
+		updateDisplay()
+
 func updateDisplay():
 	if not cardData:
 		print("  - ❌ ERROR: No cardData, returning early")
@@ -202,7 +210,7 @@ func updateDisplay():
 	# Show/hide face-up vs face-down state
 	card_cover.hide()
 	card_2d.hide()
-	if cardData.is_facedown:
+	if cardData.is_facedown and not _movement_face_up:
 		card_cover.show()
 	else:
 		card_2d.show()
@@ -226,7 +234,7 @@ func _render_texture_once() -> void:
 	sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _update_badges() -> void:
-	var face_up: bool = not cardData.is_facedown
+	var face_up: bool = not cardData.is_facedown or _movement_face_up
 	var in_hand: bool = GameZone.is_hand_zone(cardData.current_zone)
 	var in_play: bool = GameZone.is_in_play(cardData.current_zone)
 	_refresh_badge.visible = face_up and cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER \

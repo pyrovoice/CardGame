@@ -5,3 +5,4 @@
 # Python test runner
 __pycache__/
 *.pyc
+/Test/.test-logs/

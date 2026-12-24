@@ -12,6 +12,13 @@ import run_tests
 
 
 class CliRunnerTests(unittest.TestCase):
+    def setUp(self):
+        logs = tempfile.TemporaryDirectory(dir=run_tests.PROJECT / "Test")
+        self.addCleanup(logs.cleanup)
+        patcher = mock.patch.object(run_tests, "DEFAULT_LOG_ROOT", Path(logs.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_run_godot_parses_result(self):
         record = {"suite": "controller", "tests": ["test_example"]}
         output = "game output\n" + run_tests.PREFIX + json.dumps(record) + "\n"
@@ -121,6 +128,57 @@ class CliRunnerTests(unittest.TestCase):
         code, log = self.run_main(result, "test output")
         self.assertEqual(code, 0)
         self.assertEqual(log, "test output")
+
+    def test_default_output_is_concise_and_logs_are_kept_per_run(self):
+        discovery = {"suite": "controller", "tests": ["test_example"]}
+        result = {"suite": "controller", "result": {
+            "test": "test_example", "passed": True, "error": "", "duration_ms": 10
+        }}
+        outputs = []
+        for _ in range(2):
+            output = io.StringIO()
+            with mock.patch.object(run_tests, "run_godot", side_effect=[
+                (discovery, "discovery output", None), (result, "test output", None)
+            ]), contextlib.redirect_stdout(output):
+                self.assertEqual(run_tests.main([]), 0)
+            outputs.append(output.getvalue())
+
+        directories = list(run_tests.DEFAULT_LOG_ROOT.iterdir())
+        self.assertEqual(len(directories), 2)
+        for directory in directories:
+            self.assertEqual((directory / "controller-discovery.log").read_text(), "discovery output")
+            self.assertEqual((directory / "controller-test_example.log").read_text(), "test output")
+        for output in outputs:
+            self.assertIn("Logs:", output)
+            self.assertIn("1 assertion passes", output)
+            self.assertNotIn("ASSERTIONS PASS", output)
+            self.assertNotIn("test output", output)
+
+    def test_verbose_output_includes_passing_tests_and_godot_output(self):
+        discovery = {"suite": "controller", "tests": ["test_example"]}
+        result = {"suite": "controller", "result": {
+            "test": "test_example", "passed": True, "error": "", "duration_ms": 10
+        }}
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=[
+            (discovery, "", None), (result, "test output", None)
+        ]), contextlib.redirect_stdout(output):
+            self.assertEqual(run_tests.main(["--verbose"]), 0)
+        self.assertIn("ASSERTIONS PASS controller/test_example", output.getvalue())
+        self.assertIn("test output", output.getvalue())
+
+    def test_passing_assertion_with_engine_error_identifies_test(self):
+        discovery = {"suite": "controller", "tests": ["test_example"]}
+        result = {"suite": "controller", "result": {
+            "test": "test_example", "passed": True, "error": "", "duration_ms": 10
+        }}
+        output = io.StringIO()
+        with mock.patch.object(run_tests, "run_godot", side_effect=[
+            (discovery, "", None), (result, "ERROR: Missing node\n", None)
+        ]), contextlib.redirect_stdout(output):
+            self.assertEqual(run_tests.main([]), 1)
+        self.assertIn("ERROR controller/test_example: 1 unexpected Godot error", output.getvalue())
+        self.assertIn("ERROR: Missing node", output.getvalue())
 
     def test_assertion_failure_returns_nonzero(self):
         result = {"test": "test_example", "passed": False, "error": "failed", "duration_ms": 10}
@@ -239,7 +297,7 @@ class CliRunnerTests(unittest.TestCase):
                 code = run_tests.main(["--suite", "both", "--test", "test_view"])
         self.assertEqual(code, 1)
         self.assertIn("ERROR controller discovery: Timed out", output.getvalue())
-        self.assertIn("ASSERTIONS PASS view/test_view", output.getvalue())
+        self.assertIn("1 assertion passes", output.getvalue())
         self.assertNotIn("unknown test", output.getvalue())
 
     def test_discovery_failure_does_not_claim_test_is_unknown(self):
@@ -270,7 +328,7 @@ class CliRunnerTests(unittest.TestCase):
                 code = run_tests.main(["--suite", "both", "--test", "test_shared"])
         self.assertEqual(code, 1)
         self.assertIn("ASSERTIONS FAIL controller/test_shared", output.getvalue())
-        self.assertIn("ASSERTIONS PASS view/test_shared", output.getvalue())
+        self.assertIn("1 assertion passes", output.getvalue())
 
     def test_invalid_suite_is_rejected(self):
         with mock.patch.object(run_tests, "run_godot") as run:
@@ -324,7 +382,7 @@ class CliRunnerTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 code = run_tests.main(["--jobs", "2", "--batch-size", "1"])
         self.assertEqual(code, 1)
-        self.assertIn("ASSERTIONS PASS controller/test_one", output.getvalue())
+        self.assertNotIn("ASSERTIONS PASS controller/test_one", output.getvalue())
         self.assertIn("ASSERTIONS FAIL controller/test_two", output.getvalue())
         self.assertIn("1 assertion passes, 1 assertion failures", output.getvalue())
 
@@ -380,7 +438,6 @@ class CliRunnerTests(unittest.TestCase):
         self.assertIn("1 assertion passes, 1 assertion failures, 0 process/discovery errors",
                       captured.getvalue())
         self.assertIn("0 Godot error messages", captured.getvalue())
-        self.assertIn("Expected negative-test diagnostics: 6", captured.getvalue())
 
     def test_invalid_or_incomplete_batches_fail_every_requested_test(self):
         names = ["test_one", "test_two"]

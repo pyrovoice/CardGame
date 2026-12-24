@@ -652,8 +652,10 @@ func _parse_delayed_binding(text: String) -> Dictionary:
 	elif expression in ["Card.Source.Power", "Card.SourceTarget.Power", "Card.Remembered.Power",
 			"Card.Remembered.Toughness", "FightsWonThisTurn"]:
 		binding.merge({"kind": "Formula", "value": expression})
-	elif expression == "CombatDecision.OpponentLifeDamage":
-		binding.merge({"kind": "CombatDecision", "value": expression})
+	elif expression in ["CombatDecision.OpponentLifeDamage", "HalfUp<CombatDecision.OpponentLifeDamage>"]:
+		binding.merge({"kind": "CombatDecision", "value": "CombatDecision.OpponentLifeDamage"})
+		if expression.begins_with("HalfUp<"):
+			binding["operation"] = "HalfUp"
 	elif expression.begins_with("Event.") or expression.begins_with("Schedule."):
 		var path: String = expression.substr(expression.find(".") + 1)
 		for component: String in path.split("."):

@@ -1152,6 +1152,43 @@ func _saboteur_contract_damage(runtime: MatchRuntime, index: int, amount: int, b
 	}, null)
 	await runtime.event_resolver.resolve(event, runtime)
 
+func test_delayed_combat_damage_half_up_uses_total_snapshot() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Half damage fixture\nTypes:Creature\nPower:0\nToughness:3\n" +
+		"T:Mode$ AttackerDeclaration | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Damage\n" +
+		"SVar:Damage$ DealDamage | NumDmg$ 1 | Affected$ OpponentLife | Location$ Source | SubAbility$ Penalty\n" +
+		"SVar:Penalty$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | Effect$ LoseGold | Timing$ NextTurn | Recipient$ OpponentAtLocation | AmountFrom$ HalfUp<CombatDecision.OpponentLifeDamage>")
+	if not assert_test_not_null(template, "The rounded combat damage binding must parse"):
+		return false
+	for extra_damage: int in [0, 1, 2, 5]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var passed: bool = await _check_delayed_combat_damage_half_up(runtime, template, extra_damage)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func _check_delayed_combat_damage_half_up(runtime: MatchRuntime, template: CardData, extra_damage: int) -> bool:
+	runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_1, true)
+	if extra_damage > 0:
+		await _saboteur_contract_damage(runtime, 0, extra_damage, true)
+	await _saboteur_contract_damage(runtime, 1, 5, true)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var expected: int = (extra_damage + 2) >> 1
+	var pending: Array = _saboteur_pending_summary(runtime.data)
+	if not assert_test_true(pending.size() == 1 and pending[0][0] == expected,
+			"Half-up must be applied once to total damage at the winning location"):
+		return false
+	await _saboteur_contract_damage(runtime, 0, 2, true)
+	if not assert_test_equal(_saboteur_pending_summary(runtime.data), pending,
+			"Damage after the combat decision must not change the scheduled amount"):
+		return false
+	var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+	var budget: int = lieutenant.get_turn_budget(runtime.data.get_combat_location(0).get_total_danger())
+	await runtime.turns.start_turn(false)
+	return assert_test_equal([lieutenant.gold.value, _saboteur_pending_summary(runtime.data)],
+			[budget - expected, []], "The rounded penalty must be paid once on the opponent's next turn")
+
 func test_saboteur_contract_attacker_declaration_precedes_combat() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var passed: bool = await _check_saboteur_attacker_declaration(runtime)

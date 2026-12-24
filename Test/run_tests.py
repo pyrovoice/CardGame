@@ -15,6 +15,7 @@ import tempfile
 import time
 
 PROJECT = Path(__file__).resolve().parent.parent
+DEFAULT_LOG_ROOT = PROJECT / "Test" / ".test-logs"
 PREFIX = "CARDGAME_TEST_RESULT:"
 TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
@@ -233,8 +234,10 @@ def main(argv=None):
                         help="Tests per Godot process (default: 64 for controller, 16 for view, "
                              "8 for graphical; "
                              "1 for process-per-test isolation)")
-    parser.add_argument("--log-dir", type=Path, help="Save Godot output per test and discovery")
-    parser.add_argument("--verbose", action="store_true", help="Print complete Godot output")
+    parser.add_argument("--log-dir", type=Path,
+                        help="Directory for per-test logs (default: a new directory in Test/.test-logs)")
+    parser.add_argument("--verbose", action="store_true",
+                        help="Print passing tests and complete Godot output")
     args = parser.parse_args(argv)
     if args.jobs is None:
         args.jobs = min(4 if args.suite == "graphical" else 8, os.cpu_count() or 1)
@@ -244,11 +247,15 @@ def main(argv=None):
         parser.error("--jobs must be positive")
     if args.batch_size is not None and args.batch_size < 1:
         parser.error("--batch-size must be positive")
-    if args.log_dir:
+    if args.log_dir is None:
+        DEFAULT_LOG_ROOT.mkdir(parents=True, exist_ok=True)
+        args.log_dir = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"),
+                                             dir=DEFAULT_LOG_ROOT))
+    else:
         args.log_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Logs: {args.log_dir}", flush=True)
 
     error_counts = Counter()
-    expected_error_counts = Counter()
     infrastructure_failures = 0
     passed = 0
     failed = 0
@@ -262,7 +269,6 @@ def main(argv=None):
         record, output, problem = outcome
         actual = Counter(engine_errors(output))
         expected = EXPECTED_ERRORS.get((suite, name), Counter())
-        expected_error_counts.update(actual & expected)
         missing = expected - actual
         if missing:
             detail = ", ".join(f"{count}x {error}" for error, count in missing.items())
@@ -271,9 +277,8 @@ def main(argv=None):
         error_counts.update(errors)
         if args.verbose:
             print(f"\n--- {suite} / {name} Godot output ---\n{output}", flush=True)
-        if args.log_dir:
-            label = "discovery" if name == "--list" else name
-            (args.log_dir / f"{suite}-{label}.log").write_text(output, encoding="utf-8")
+        label = "discovery" if name == "--list" else name
+        (args.log_dir / f"{suite}-{label}.log").write_text(output, encoding="utf-8")
         return record, problem, len(errors)
 
     for suite in suites:
@@ -329,8 +334,12 @@ def main(argv=None):
                         print(f"ERROR {suite}/{test_name}: {problem}{error_suffix}", flush=True)
                     elif record["result"]["passed"]:
                         passed += 1
-                        print(f"ASSERTIONS PASS {suite}/{test_name} "
-                              f"({record['result']['duration_ms']}ms{error_suffix})", flush=True)
+                        if error_count:
+                            print(f"ERROR {suite}/{test_name}: "
+                                  f"{error_count} unexpected Godot error messages", flush=True)
+                        elif args.verbose:
+                            print(f"ASSERTIONS PASS {suite}/{test_name} "
+                                  f"({record['result']['duration_ms']}ms)", flush=True)
                     else:
                         failed += 1
                         print(f"ASSERTIONS FAIL {suite}/{test_name}: "
@@ -348,10 +357,6 @@ def main(argv=None):
         print("\nGodot errors (counts across discovery and test processes):")
         for error, count in error_counts.most_common():
             print(f"  {count}x {error}")
-        if not args.verbose and not args.log_dir:
-            print("Use --verbose or --log-dir PATH for complete output and backtraces.")
-    if expected_error_counts:
-        print(f"\nExpected negative-test diagnostics: {sum(expected_error_counts.values())}")
     print(f"\nResults: {passed} assertion passes, {failed} assertion failures, "
           f"{infrastructure_failures} process/discovery errors, "
           f"{tests_with_engine_errors} tests with Godot errors, "

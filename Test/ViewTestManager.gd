@@ -5473,7 +5473,7 @@ func _verify_graveyard_batch(capture: bool, cancel: bool = false) -> bool:
 		animators.append(animator)
 		animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
 			if animator._current_animation_name == "move_to_position":
-				# The suite normally accelerates animations. Advance these 0.7s moves
+				# The suite normally accelerates animations. Advance these 0.8s moves
 				# manually at real speed, so no wall-clock threshold is involved.
 				playback.tween.set_speed_scale(1.0)
 				playback.tween.pause()
@@ -5547,21 +5547,21 @@ func _verify_graveyard_batch(capture: bool, cancel: bool = false) -> bool:
 		for animator: CardAnimator in animators:
 			animator.cancel_animation()
 	else:
-		# Four 0.7s animations advance together, including one container endpoint.
+		# Four 0.8s animations advance together, including one container endpoint.
 		for card: CardData in cards:
-			playbacks[card].tween.custom_step(0.35)
+			playbacks[card].tween.custom_step(0.4)
 		for index: int in range(cards.size()):
 			if not assert_test_true(playbacks[cards[index]].status == CardAnimator.Playback.Status.RUNNING
 					and is_instance_valid(views[index]) and not views[index].is_queued_for_deletion(),
 					"Halfway through the shared timeline, all views must still be moving"):
 				return false
 		for index: int in range(cards.size() - 1):
-			playbacks[cards[index]].tween.custom_step(0.36)
+			playbacks[cards[index]].tween.custom_step(0.41)
 		if not assert_test_true(results.is_empty() and game.game_data.player_gold.value == gold_after_sacrifices
 				and is_instance_valid(views[-1]) and not views[-1].is_queued_for_deletion(),
 				"The last unfinished movement must hold the batch and its triggers"):
 			return false
-		playbacks[cards[-1]].tween.custom_step(0.36)
+		playbacks[cards[-1]].tween.custom_step(0.41)
 	for attempt: int in range(120):
 		if not results.is_empty():
 			break
@@ -5722,13 +5722,13 @@ func test_repeated_batched_move_to_graveyard_keeps_view_until_own_playback() -> 
 	game.runtime.event_batch_depth -= 1
 	var finished: Array[bool] = []
 	_finish_movement_batch_for_test(finished)
-	paused[1].tween.custom_step(0.35)
+	paused[1].tween.custom_step(0.4)
 	if not assert_test_true(finished.is_empty() and paused[1].status == CardAnimator.Playback.Status.RUNNING
 			and is_instance_valid(view) and not view.is_queued_for_deletion()
 			and game.game_view.get_card_view(card) == view,
 			"Destroy must wait for this card's second, still-running graveyard animation"):
 		return false
-	paused[1].tween.custom_step(0.36)
+	paused[1].tween.custom_step(0.41)
 	for attempt: int in range(60):
 		if not finished.is_empty():
 			break
@@ -7714,30 +7714,56 @@ func test_lieutenant_grouped_draw_icons_increment_on_each_arrival() -> bool:
 			return false
 		playbacks.back().tween.pause()
 		playbacks.back().tween.set_speed_scale(1.0)
-		if not assert_test_true(icons.back().global_position.is_equal_approx(source.cover.to_global(Vector3(0, 0.005, 0))) and icons.back().global_transform.basis.is_equal_approx(source.cover.global_transform.basis), "Each icon must start above its rotated source cover with the cover orientation"):
+		if not assert_test_true(icons.back().global_position.is_equal_approx(source.cover.to_global(Vector3(0, 0.005, 0)))
+				and not icons.back().visible, "Each icon must start invisible above its source cover"):
 			return false
 	var material: StandardMaterial3D = anchor.mesh.surface_get_material(0) as StandardMaterial3D
 	var first_mat: StandardMaterial3D = icons[0].material_override as StandardMaterial3D
 	var second_mat: StandardMaterial3D = icons[1].material_override as StandardMaterial3D
 	if not assert_test_true(icons[0].mesh == anchor.mesh and icons[1].mesh == anchor.mesh and first_mat != material and second_mat != material and first_mat != second_mat and first_mat.albedo_texture == material.albedo_texture and second_mat.albedo_texture == material.albedo_texture and first_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA, "Draw icons must share the counter mesh and texture but use independent transparent materials"):
 		return false
-	var start: Vector3 = icons[0].position
-	playbacks[0].tween.custom_step(0.4)
-	playbacks[1].tween.custom_step(0.4)
-	if not assert_test_true(label.text == str(before) and icons[0].position.is_equal_approx(start.lerp(anchor.position, 0.5)) and icons[1].position.is_equal_approx(start.lerp(anchor.position, 0.375)) and absf(first_mat.albedo_color.a - 0.5) < 0.001 and absf(second_mat.albedo_color.a - 0.625) < 0.001, "Icons must move and fade over 0.8 seconds with a 0.1 second stagger"):
+	var start: Vector3 = icons[0].global_position
+	playbacks[0].tween.custom_step(0.2)
+	playbacks[1].tween.custom_step(0.2)
+	if not assert_test_true(label.text == str(before) and icons[0].global_position.y > start.y
+			and icons[0].global_transform.basis.orthonormalized().is_equal_approx(source.cover.global_transform.basis.orthonormalized())
+			and icons[0].scale.length() > 0.0,
+			"An emerging icon must rise with its source cover orientation"):
 		return false
-	playbacks[0].tween.custom_step(0.39)
-	playbacks[1].tween.custom_step(0.39)
-	if not assert_test_true(label.text == str(before) and playbacks[0].status == CardAnimator.Playback.Status.RUNNING and icons[0].position.is_equal_approx(start.lerp(anchor.position, 0.9875)) and absf(first_mat.albedo_color.a - 0.0125) < 0.001, "The first icon must still be moving and fading just before 0.8 seconds"):
+	playbacks[0].tween.custom_step(0.21)
+	playbacks[1].tween.custom_step(0.21)
+	if not assert_test_true(icons[0].global_position.is_equal_approx(start + CardAnimator.CONTAINER_LIFT)
+			and icons[1].global_position.y < start.y + CardAnimator.CONTAINER_LIFT.y
+			and label.text == str(before),
+			"The first icon must pause while the staggered icon is still emerging"):
+		return false
+	playbacks[0].tween.custom_step(0.49)
+	playbacks[1].tween.custom_step(0.49)
+	if not assert_test_true(icons[0].global_position.distance_to(start + CardAnimator.CONTAINER_LIFT) > 0.01
+			and icons[1].global_position.distance_to(start + CardAnimator.CONTAINER_LIFT) < 0.01
+			and label.text == str(before),
+			"The first icon must travel while the second is paused"):
+		return false
+	playbacks[0].tween.custom_step(0.69)
+	playbacks[1].tween.custom_step(0.69)
+	if not assert_test_true(label.text == str(before) and playbacks[0].status == CardAnimator.Playback.Status.RUNNING
+			and first_mat.albedo_color.a < 0.1 and second_mat.albedo_color.a > 0.0,
+			"Both icons must remain pending as they enter the destination"):
 		return false
 	playbacks[0].tween.custom_step(0.02)
-	if not assert_test_true(label.text == str(before + 1) and view._pending_lieutenant_draws.size() == 1 and results.size() == 1 and icons[0].transform.is_equal_approx(anchor.transform) and absf(first_mat.albedo_color.a) < 0.001, "The first icon must reach the hand transform and fade out, incrementing independently of the second"):
+	if not assert_test_true(label.text == str(before + 1) and view._pending_lieutenant_draws.size() == 1
+			and results.size() == 1 and icons[0].global_position.is_equal_approx(anchor.global_position)
+			and not icons[0].visible and absf(first_mat.albedo_color.a) < 0.001,
+			"The first icon must shrink into the hand and increment independently of the second"):
 		return false
 	playbacks[1].tween.custom_step(0.1)
-	if not assert_test_true(label.text == str(before + 1) and playbacks[1].status == CardAnimator.Playback.Status.RUNNING and icons[1].position.is_equal_approx(start.lerp(anchor.position, 0.9875)) and absf(second_mat.albedo_color.a - 0.0125) < 0.001, "The staggered icon must still be pending just before its own arrival"):
+	if not assert_test_true(label.text == str(before + 1) and playbacks[1].status == CardAnimator.Playback.Status.RUNNING
+			and second_mat.albedo_color.a < 0.1, "The staggered icon must still be pending just before its own arrival"):
 		return false
 	playbacks[1].tween.custom_step(0.02)
-	if not assert_test_true(icons[1].transform.is_equal_approx(anchor.transform) and absf(second_mat.albedo_color.a) < 0.001, "The staggered icon must also reach the hand transform and fade out"):
+	if not assert_test_true(icons[1].global_position.is_equal_approx(anchor.global_position)
+			and not icons[1].visible and absf(second_mat.albedo_color.a) < 0.001,
+			"The staggered icon must also shrink into the hand"):
 		return false
 	await game.get_tree().process_frame
 	if not assert_test_true(label.text == str(before + 2) and results.size() == 1 and results[0]["cards"].size() == 2 and view._pending_lieutenant_draws.is_empty(), "Both arrivals must count the real cards without changing the already returned result"):
@@ -7783,12 +7809,16 @@ func test_lieutenant_draw_removal_redraw_revision_and_reset() -> bool:
 	new_playback.tween.pause()
 	new_playback.tween.set_speed_scale(1.0)
 	var source: Deck = view.get_zone_container(deck) as Deck
-	var anchor: MeshInstance3D = view.combat_zones[1].get_lieutenant_hand_count()
-	if not assert_test_true(new_done == [true] and not view.has_blocking_presentation() and new_icon.global_position.is_equal_approx(source.cover.to_global(Vector3(0, 0.005, 0))) and new_icon.global_transform.basis.is_equal_approx(source.cover.global_transform.basis), "The redrawn icon must be nonblocking and start at its own source cover"):
+	if not assert_test_true(new_done == [true] and not view.has_blocking_presentation()
+			and new_icon.global_position.is_equal_approx(source.cover.to_global(Vector3(0, 0.005, 0)))
+			and not new_icon.visible, "The redrawn icon must start invisible at its own source cover"):
 		return false
-	var start: Vector3 = new_icon.position
-	new_playback.tween.custom_step(0.4)
-	if not assert_test_true(new_icon.position.is_equal_approx(start.lerp(anchor.position, 0.5)) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "The redrawn icon must travel toward the control hand without counting early"):
+	var start: Vector3 = new_icon.global_position
+	new_playback.tween.custom_step(0.2)
+	if not assert_test_true(new_icon.global_position.y > start.y
+			and new_icon.scale.length() > 0.0
+			and view.combat_zones[1].lieutenant_hand_count_label.text == str(before),
+			"The redrawn icon must rise without counting early"):
 		return false
 	game.game_data.reset_game()
 	await game.get_tree().process_frame
@@ -7847,7 +7877,7 @@ func test_lieutenant_replaced_draw_creates_no_ghost_icon() -> bool:
 	game.runtime.replacements.unregister_replacement_effect(replacement)
 	if not assert_test_true(results.size() == 1 and results[0]["cards"].size() == 1 and results[0]["cards"][0] == first and pending_count == 1 and pending_card == first and second.current_zone == deck and is_instance_valid(icon) and playback != null and not game.game_view.has_blocking_presentation() and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before), "A prevented draw must return without blocking and produce neither a card nor an extra icon"):
 		return false
-	playback.tween.custom_step(0.81)
+	playback.tween.custom_step(1.61)
 	await game.get_tree().process_frame
 	return assert_test_true(game.game_view._pending_lieutenant_draws.is_empty() and not is_instance_valid(icon) and game.game_view.combat_zones[0].lieutenant_hand_count_label.text == str(before + 1), "The surviving icon must arrive without leaving a ghost pending count")
 
@@ -8949,8 +8979,9 @@ func test_shutdown_cancels_unblocked_strike() -> bool:
 func test_container_endpoints_extend_actual_move_durations() -> bool:
 	var cases: Array[Dictionary] = [
 		{"origin": GameZone.e.LOCATION_1_PLAYER_CAMP, "destination": GameZone.e.HAND_PLAYER, "duration": 0.5},
-		{"origin": GameZone.e.LOCATION_1_PLAYER_CAMP, "destination": GameZone.e.GRAVEYARD_PLAYER, "duration": 0.7},
-		{"origin": GameZone.e.GRAVEYARD_PLAYER, "destination": GameZone.e.GRAVEYARD_OPPONENT, "duration": 0.9},
+		{"origin": GameZone.e.LOCATION_1_PLAYER_CAMP, "destination": GameZone.e.GRAVEYARD_PLAYER, "duration": 0.8},
+		{"origin": GameZone.e.GRAVEYARD_PLAYER, "destination": GameZone.e.HAND_PLAYER, "duration": 1.2},
+		{"origin": GameZone.e.GRAVEYARD_PLAYER, "destination": GameZone.e.GRAVEYARD_OPPONENT, "duration": 1.6},
 	]
 	for scenario: Dictionary in cases:
 		var origin: GameZone.e = scenario.origin
@@ -8976,7 +9007,7 @@ func test_container_endpoints_extend_actual_move_durations() -> bool:
 			return false
 		paused[0].tween.custom_step(float(scenario.duration) - 0.01)
 		if not assert_test_true(done.is_empty() and paused[0].status == CardAnimator.Playback.Status.RUNNING,
-				"Movement must remain pending until its base duration plus 0.2 per container"):
+				"Movement must remain pending until its endpoint stages finish"):
 			return false
 		paused[0].tween.custom_step(0.02)
 		for _attempt: int in range(120):
@@ -8988,6 +9019,158 @@ func test_container_endpoints_extend_actual_move_durations() -> bool:
 				"Movement must complete at the expected endpoint-adjusted duration"):
 			return false
 	return true
+
+func test_container_transfer_grows_pauses_travels_and_shrinks() -> bool:
+	var data: CardData = _graveyard_view_creature("Container transfer fixture", GameZone.e.GRAVEYARD_PLAYER, true)
+	data.is_facedown = true
+	var card: Card = game.game_view._get_or_create_card_for_zone_move(data, GameZone.e.GRAVEYARD_PLAYER)
+	var start: Vector3 = card.card_representation.global_position
+	var destination: Vector3 = game.game_view.get_target_node_for_zone(GameZone.e.GRAVEYARD_OPPONENT).global_position
+	var animator: CardAnimator = card.getAnimator()
+	var paused: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		paused.append(playback), CONNECT_ONE_SHOT)
+	var done: Array[bool] = []
+	_move_card_for_batch_test(data, GameZone.e.GRAVEYARD_OPPONENT, done)
+	if not assert_test_true(paused.size() == 1 and not card.card_representation.visible
+			and card.card_2d.visible and not card.card_cover.visible and data.is_facedown,
+			"A card leaving a public graveyard must show its face without changing its stored state"):
+		return false
+	var playback: CardAnimator.Playback = paused[0]
+	playback.tween.custom_step(0.2)
+	if not assert_test_true(card.card_representation.scale.x > 0.0 and card.card_representation.scale.x < 1.0
+			and card.card_representation.global_position.y > start.y and done.is_empty(),
+			"The card must grow and rise during the emergence stage"):
+		return false
+	playback.tween.custom_step(0.21)
+	var raised: Vector3 = card.card_representation.global_position
+	if not assert_test_true(card.card_representation.scale.is_equal_approx(Vector3.ONE)
+			and raised.is_equal_approx(start + CardAnimator.CONTAINER_LIFT),
+			"The full-sized card must pause above its origin"):
+		return false
+	playback.tween.custom_step(0.38)
+	if not assert_test_true(card.card_representation.global_position.is_equal_approx(raised) and done.is_empty(),
+			"The card must remain stationary for the full pause"):
+		return false
+	playback.tween.custom_step(0.21)
+	if not assert_test_true(not card.card_representation.global_position.is_equal_approx(raised) and done.is_empty(),
+			"Travel must start only after the pause"):
+		return false
+	playback.tween.custom_step(0.21)
+	if not assert_test_true(card.card_representation.global_position.distance_to(destination + CardAnimator.CONTAINER_LIFT) < 0.02,
+			"Travel must finish above the destination before entry"):
+		return false
+	playback.tween.custom_step(0.2)
+	if not assert_test_true(card.card_representation.scale.x > 0.0 and card.card_representation.scale.x < 1.0
+			and card.card_representation.global_position.y < destination.y + CardAnimator.CONTAINER_LIFT.y
+			and done.is_empty(), "Entry must shrink and lower the card before completing"):
+		return false
+	playback.tween.custom_step(0.21)
+	for _attempt: int in range(120):
+		if not done.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(done == [true] and playback.status == CardAnimator.Playback.Status.COMPLETED
+			and not is_instance_valid(game.game_view.get_card_view(data)),
+			"The move must finish and release its temporary card view")
+
+func test_independent_container_transfers_do_not_wait_for_each_other() -> bool:
+	var cards: Array[CardData] = []
+	var playbacks: Array[CardAnimator.Playback] = []
+	for index: int in range(2):
+		var data: CardData = _graveyard_view_creature(
+				"Independent transfer %d" % index, GameZone.e.GRAVEYARD_PLAYER, true)
+		cards.append(data)
+		var view: Card = game.game_view._get_or_create_card_for_zone_move(data, GameZone.e.GRAVEYARD_PLAYER)
+		view.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause()
+			playbacks.append(playback), CONNECT_ONE_SHOT)
+	var first_done: Array[bool] = []
+	var second_done: Array[bool] = []
+	_move_card_for_batch_test(cards[0], GameZone.e.GRAVEYARD_OPPONENT, first_done)
+	_move_card_for_batch_test(cards[1], GameZone.e.GRAVEYARD_OPPONENT, second_done)
+	if not assert_test_true(playbacks.size() == 2 and first_done.is_empty() and second_done.is_empty(),
+			"Both unrelated transfers must start without waiting for one another"):
+		return false
+	playbacks[1].tween.custom_step(1.61)
+	for _attempt: int in range(120):
+		if not second_done.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(second_done == [true] and first_done.is_empty()
+			and playbacks[0].status == CardAnimator.Playback.Status.RUNNING,
+			"The second transfer must finish while the first remains paused"):
+		return false
+	playbacks[0].tween.custom_step(1.61)
+	for _attempt: int in range(120):
+		if not first_done.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_equal(first_done, [true], "The first transfer must still finish independently")
+
+func test_graveyard_cleanup_does_not_remove_later_hand_move() -> bool:
+	var data: CardData = createTestCard("Repeated container movement")
+	await _wait_for_formation_preview()
+	var card: Card = game.game_view.get_card_view(data)
+	var animator: CardAnimator = card.getAnimator()
+	var playbacks: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		playbacks.append(playback))
+	var first_done: Array[bool] = []
+	var second_done: Array[bool] = []
+	_move_card_for_batch_test(data, GameZone.e.GRAVEYARD_PLAYER, first_done)
+	_move_card_for_batch_test(data, GameZone.e.HAND_PLAYER, second_done)
+	if not assert_test_true(playbacks.size() == 1 and first_done.is_empty() and second_done.is_empty()
+			and data.current_zone == GameZone.e.HAND_PLAYER,
+			"The later committed move must wait for the same card's first animation"):
+		return false
+	playbacks[0].tween.custom_step(0.81)
+	for _attempt: int in range(120):
+		if playbacks.size() == 2:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(playbacks.size() == 2 and second_done.is_empty(),
+			"The return to hand must start after the graveyard entry completes"):
+		return false
+	playbacks[1].tween.custom_step(1.21)
+	for _attempt: int in range(120):
+		if not first_done.is_empty() and not second_done.is_empty():
+			break
+		await game.get_tree().process_frame
+	await game.get_tree().process_frame
+	return assert_test_true(first_done == [true] and second_done == [true] and is_instance_valid(card)
+			and game.game_view.get_card_view(data) == card and card.get_parent() == game.game_view.player_hand,
+			"The earlier graveyard cleanup must not remove the later hand view")
+
+func test_cancelled_container_exit_settles_at_committed_hand() -> bool:
+	var data: CardData = _graveyard_view_creature("Cancelled container exit", GameZone.e.GRAVEYARD_PLAYER, true)
+	var card: Card = game.game_view._get_or_create_card_for_zone_move(data, GameZone.e.GRAVEYARD_PLAYER)
+	var animator: CardAnimator = card.getAnimator()
+	var playbacks: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		playbacks.append(playback), CONNECT_ONE_SHOT)
+	var done: Array[bool] = []
+	_move_card_for_batch_test(data, GameZone.e.HAND_PLAYER, done)
+	if not assert_test_equal(playbacks.size(), 1, "The container exit must begin before cancellation"):
+		return false
+	playbacks[0].tween.custom_step(0.2)
+	animator.cancel_animation()
+	for _attempt: int in range(120):
+		if not done.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(done == [true] and data.current_zone == GameZone.e.HAND_PLAYER
+			and is_instance_valid(card) and game.game_view.get_card_view(data) == card
+			and card.get_parent() == game.game_view.player_hand and card.card_representation.visible
+			and card.card_representation.position.is_zero_approx(),
+			"Cancellation must leave the committed card visible in its hand slot")
 
 class _HandTransferReplacementObserver extends ReplacementEffect:
 	var targets_seen: Array[CardData] = []
@@ -9105,13 +9288,13 @@ func _verify_hand_transfer_visual_batch(cancel: bool) -> bool:
 	if not assert_test_true(not views[ordered_cards[2]].card_representation.global_position.is_equal_approx(starts[2])
 			and playbacks.all(func(playback: CardAnimator.Playback) -> bool:
 				return playback.status == CardAnimator.Playback.Status.RUNNING),
-			"At 0.25s all three 0.9s flights must overlap"):
+			"At 0.25s all three 1.6s transfers must overlap"):
 		return false
 	for playback: CardAnimator.Playback in playbacks:
-		playback.tween.custom_step(0.64)
+		playback.tween.custom_step(1.34)
 	if not assert_test_true(done.is_empty() and playbacks.all(func(playback: CardAnimator.Playback) -> bool:
 			return playback.status == CardAnimator.Playback.Status.RUNNING),
-			"All flights must still be running just before the first 0.9s arrival"):
+			"All transfers must still be running just before the first 1.6s arrival"):
 		return false
 	for playback: CardAnimator.Playback in playbacks:
 		playback.tween.custom_step(0.02)

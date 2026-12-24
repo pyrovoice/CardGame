@@ -326,7 +326,13 @@ static func read_binding(binding: Dictionary, source: CardData, game: MatchRunti
 		"Constant":
 			return binding.get("value")
 		"Context":
-			return context_value(context, str(binding.get("value", "")))
+			var value: Variant = context_value(context, str(binding.get("value", "")))
+			if binding.get("operation", "") == "HalfUp":
+				if not value is int or value < 0:
+					return null
+				var amount: int = value
+				return (amount >> 1) + (amount & 1)
+			return value
 		"Formula":
 			var expression: String = str(binding.get("value", ""))
 			if expression in ["Card.Source.Power", "Card.SourceTarget.Power"]:
@@ -496,6 +502,10 @@ func has_valid_bindings() -> bool:
 			var phase: int = binding["phase"]
 			if phase < BindingPhase.SCHEDULE or phase > BindingPhase.RESOLUTION \
 					or binding.get("kind", "") not in ["Constant", "Context", "Formula"]:
+				return false
+			if binding.has("operation") and (binding["operation"] != "HalfUp" \
+					or binding["kind"] != "Context" or binding["parameter"] not in [
+						"Amount", "NumCard", "NumCards", "Num", "NumDamage", "PowerBonus", "ToughnessBonus"]):
 				return false
 			if binding["kind"] == "Constant":
 				if binding.get("value") == null:

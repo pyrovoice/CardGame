@@ -286,7 +286,10 @@ func _enter_graveyard(card: CardData, destination: GameZone.e, origin: GameZone.
 		_remove_continuous_abilities(card, false)
 	synchronize_zone_abilities(card, destination)
 	await _publish_zone_change(card, origin, destination, revision, combat_return)
-	_game.presentation.destroy_card(card)
+	# Publishing can resolve effects that move this card again. Its newer view
+	# belongs to that transition, not to this graveyard cleanup.
+	if card.zone_revision == revision and card.current_zone == destination:
+		_game.presentation.destroy_card(card)
 
 func _enter_combat(card: CardData, destination: GameZone.e, index: int, origin: GameZone.e, revision: int, combat_return: bool) -> void:
 	var entering_play: bool = not GameZone.is_in_play(origin)
