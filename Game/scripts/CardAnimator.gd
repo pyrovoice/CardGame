@@ -241,7 +241,7 @@ func lift_and_scale() -> Playback:
 		var screen_target: Vector2 = camera.unproject_position(world_target) - Vector2(0, 100)
 		var depth: float = -camera.to_local(world_target).z
 		world_target = camera.project_position(screen_target, depth)
-		if GameZone.is_hand_zone(card.cardData.current_zone):
+		if card.get_layout_container() is CardHand:
 			var bounds := Rect2(camera.unproject_position(world_target), Vector2.ZERO)
 			for x: float in [-CARD_MESH_SIZE_BIG.x / 2.0 - 0.08, CARD_MESH_SIZE_BIG.x / 2.0]:
 				for z: float in [-CARD_MESH_SIZE_BIG.y / 2.0 - 0.12, CARD_MESH_SIZE_BIG.y / 2.0]:

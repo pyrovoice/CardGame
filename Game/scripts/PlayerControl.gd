@@ -433,16 +433,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			# HighlightManager will be notified by CardAnimator signals
 		
 		# Only handle hover effects when NOT dragging
-		elif isMousePointerInHandZone():
+		elif event.position.y > HAND_ZONE_CUTTOFF:
 			var hover_range = 70
 			var _lift_amount = 1
 			var closest_dist = hover_range + 1  # start bigger than range
 			var cards = activeHand.get_children() if activeHand else []
-			var mouse_pos = get_viewport().get_mouse_position()
+			var mouse_pos: Vector2 = event.position
 			var closest_card: Card
 			if activeHand and activeHand.overflow_window:
-				var picked: Card = getCardUnderMouse()
-				if picked and picked.get_parent() == activeHand and game_view.can_start_player_card_movement(picked):
+				var picked: Card = getObjectAtScreenPosition(mouse_pos, Card) as Card
+				if picked and picked.get_parent() == activeHand and game_view.can_hover_player_card(picked):
 					closest_card = picked
 			else:
 				for card: Card in cards:
@@ -450,7 +450,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						continue
 					var card_screen_pos = camera.unproject_position(card.global_transform.origin)
 					var dist = mouse_pos.distance_to(card_screen_pos)
-					if dist < hover_range && dist < closest_dist and game_view.can_start_player_card_movement(card):
+					if dist < hover_range && dist < closest_dist and game_view.can_hover_player_card(card):
 						closest_dist = dist
 						closest_card = card
 			

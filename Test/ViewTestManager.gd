@@ -7604,6 +7604,58 @@ func test_hand_hover_uses_lower_screen_position() -> bool:
 			return false
 	return true
 
+func test_extra_hand_hover_uses_hand_screen_position() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Extra hand hover fixture\nTypes:Legendary Creature\nPower:1\nToughness:1")
+	var data: CardData = game.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	await game._toggleExtraDeckView()
+	await _wait_for_formation_preview()
+	var card: Card = game.game_view.get_card_view(data)
+	if not assert_test_not_null(card, "The extra-deck slot must have a visible hand card"):
+		return false
+	if not assert_test_true(game.game_view.can_start_player_card_movement(card),
+			"A ready extra-hand card must be available for hover"):
+		return false
+	var camera: Camera3D = card.get_viewport().get_camera_3d()
+	var hand_top: float = camera.unproject_position(card.to_global(
+		Vector3(0, 0, -CardAnimator.CARD_MESH_SIZE_SMALL.y / 2.0))).y
+	game.game_view.set_player_card_hover(card, true)
+	await card.getAnimator().current_animation.wait()
+	var bottom: float = -INF
+	for x: float in [-CardAnimator.CARD_MESH_SIZE_BIG.x / 2.0 - 0.08, CardAnimator.CARD_MESH_SIZE_BIG.x / 2.0]:
+		for z: float in [-CardAnimator.CARD_MESH_SIZE_BIG.y / 2.0 - 0.12, CardAnimator.CARD_MESH_SIZE_BIG.y / 2.0]:
+			var corner: Vector2 = camera.unproject_position(card.card_representation.to_global(Vector3(x, 0, z)))
+			bottom = maxf(bottom, corner.y)
+	if not assert_test_true(absf(bottom - (hand_top - 12.0 + 150.0)) < 1.0,
+			"Extra-hand hover must use the same screen position as a player-hand card"):
+		return false
+	game.game_view.set_player_card_hover(card, false)
+	await card.getAnimator().current_animation.wait()
+	if not assert_test_true(card.card_representation.position.is_zero_approx(),
+			"An extra-hand card must return to its slot on hover exit"):
+		return false
+	data.refresh_remaining = 1
+	if not assert_test_true(game.game_view.can_hover_player_card(card)
+			and not game.game_view.can_start_player_card_movement(card),
+			"A refreshing slot must remain hoverable without becoming draggable"):
+		return false
+	var control: PlayerControl = game.player_control
+	var motion := InputEventMouseMotion.new()
+	motion.position = camera.unproject_position(card.global_position)
+	control._unhandled_input(motion)
+	if not assert_test_equal(control.cardInHandUnderMouse, card,
+			"Mouse movement must select a refreshing extra-hand card for hover"):
+		return false
+	var hover: CardAnimator.Playback = card.getAnimator().current_animation
+	if not assert_test_true(hover != null and hover.status == CardAnimator.Playback.Status.RUNNING,
+			"A refreshing extra-hand card must lift on hover"):
+		return false
+	await hover.wait()
+	game.game_view.set_player_card_hover(card, false)
+	await card.getAnimator().current_animation.wait()
+	return assert_test_true(card.card_representation.position.is_zero_approx(),
+			"A refreshing extra-hand card must return to its slot on hover exit")
+
 func test_lieutenant_hand_counts_follow_model_and_return() -> bool:
 	var view: GameView = game.game_view
 	var hands: Array[GameZone.e] = [GameZone.e.HAND_AGGRO, GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO]

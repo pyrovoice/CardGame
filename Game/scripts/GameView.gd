@@ -1324,9 +1324,11 @@ func is_card_available_for_player_interaction(card: Card) -> bool:
 	var animator: CardAnimator = card.getAnimator()
 	return is_instance_valid(animator) and animator.is_available_for_interaction()
 
+func can_hover_player_card(card: Card) -> bool:
+	return is_card_available_for_player_interaction(card) and not _pending_commands.has(card.cardData)
+
 func can_start_player_card_movement(card: Card) -> bool:
-	return is_card_available_for_player_interaction(card) and not _pending_commands.has(card.cardData) \
-		and (get_parent() as Game).can_player_prepare_command(card.cardData)
+	return can_hover_player_card(card) and (get_parent() as Game).can_player_prepare_command(card.cardData)
 
 func try_start_player_card_drag(card: Card) -> bool:
 	if not can_start_player_card_movement(card):
@@ -1370,7 +1372,7 @@ func set_player_card_hover(card: Card, hovered: bool) -> void:
 	if _pending_commands.has(card.cardData):
 		return
 	if hovered:
-		if can_start_player_card_movement(card):
+		if can_hover_player_card(card):
 			card.getAnimator().lift_and_scale()
 	else:
 		card.getAnimator().go_to_rest()
