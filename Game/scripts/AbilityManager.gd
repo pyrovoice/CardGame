@@ -16,37 +16,6 @@ func executeAbilityEffect(source_card_data: CardData, ability, host: Object, eve
 	var game_context: MatchRuntime = MatchContext.from_host(host)
 	return await game_context.abilities.executeAbilityEffect(source_card_data, ability, game_context, event_context)
 
-func onEffectTrigger(effect_context: Dictionary, host: Object) -> Dictionary:
-	var game_context: MatchRuntime = MatchContext.from_host(host)
-	return game_context.abilities.onEffectTrigger(effect_context, game_context)
-
-func shouldReplacementEffectApply(replacement_ability: ReplacementAbility, effect_context: Dictionary, replacement_source_data: CardData, host: Object) -> bool:
-	var game_context: MatchRuntime = MatchContext.from_host(host)
-	return game_context.abilities.shouldReplacementEffectApply(replacement_ability, effect_context, replacement_source_data, game_context)
-
-func _standardize_replacement_event_type(event_type: String) -> String:
-	return _abilities._standardize_replacement_event_type(event_type)
-
-func _isZoneConditionMet(zone_condition: String, actual_zone: GameZone.e) -> bool:
-	return _abilities._isZoneConditionMet(zone_condition, actual_zone)
-
-func isValidTokenCondition(condition: String, effect_context: Dictionary) -> bool:
-	return _abilities.isValidTokenCondition(condition, effect_context)
-
-func applyReplacementEffect(replacement_ability: ReplacementAbility, effect_context: Dictionary, _replacement_source_data: CardData) -> Dictionary:
-	return _abilities.applyReplacementEffect(replacement_ability, effect_context, _replacement_source_data)
-
-func executeSpellEffects(card_data: CardData, host: Object):
-	var game_context: MatchRuntime = MatchContext.from_host(host)
-	return await game_context.abilities.executeSpellEffects(card_data, game_context)
-
-func executeSpellEffect(card_data: CardData, effect: Dictionary, host: Object):
-	var game_context: MatchRuntime = MatchContext.from_host(host)
-	return await game_context.abilities.executeSpellEffect(card_data, effect, game_context)
-
-func isValidCardCondition(condition: String, triggerSource_data: CardData, abilityOwner_data: CardData) -> bool:
-	return _abilities.isValidCardCondition(condition, triggerSource_data, abilityOwner_data)
-
 func evaluateCondition(condition: String, triggeringCard_data: CardData, game: MatchRuntime,
 		compare_card_data: CardData, source_zones: Array) -> bool:
 	return _abilities.evaluateCondition(condition, triggeringCard_data, game, compare_card_data, source_zones)

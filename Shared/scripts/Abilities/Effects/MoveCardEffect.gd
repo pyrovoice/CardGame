@@ -93,13 +93,7 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 		selection_origins[card] = [context.target_zone(card), card.zone_revision]
 	
 	# Filter and select cards using base class method
-	var selected_cards: Array[CardData] = await context.filter_and_select(
-		self,
-		origin_cards,
-		parameters,
-		GameZone.e.keys()[origin_zone],
-		"Move Card"
-	)
+	var selected_cards: Array[CardData] = await context.filter_and_select(self, origin_cards, parameters)
 	
 	if selected_cards.is_empty():
 		print("⚠️ No cards selected from origin zone")
@@ -169,14 +163,7 @@ func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> boo
 		print("  No ValidCard filter, result: ", result)
 		return result
 
-	var criteria = GameUtility.parseCriteria(valid_card)
-	for card in origin_cards:
-		if GameUtility.matchesCardDataCriteria(card, criteria):
-			print("  ✅ Found matching card - returning true")
-			return true
-
-	print("  ❌ No matching cards found - returning false")
-	return false
+	return not context.filter_cards(valid_card, origin_cards).is_empty()
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Origin") and parameters.has("Destination")

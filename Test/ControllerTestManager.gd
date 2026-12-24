@@ -6,6 +6,9 @@ const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent
 # No @onready - UI references will be set by TestGameRunner
 
 func requires_game(test_method: String) -> bool:
+	if test_method.begins_with("test_dsl_contract_") or test_method.begins_with("test_filter_contract_") \
+			or test_method.begins_with("test_payment_"):
+		return false
 	if test_method.begins_with("test_lki_"):
 		return false
 	if test_method.begins_with("test_saboteur_contract_") \
@@ -28,7 +31,7 @@ func requires_game(test_method: String) -> bool:
 		"test_card_text_small_parsing_and_copy",
 		"test_card_loader_effect_parameter_dispatch",
 		"test_crumbling_skeleton_real_card_parsing",
-		"test_for_those_who_come_after_real_card_loads_and_parses",
+		"test_for_those_who_come_after_fixture_parses",
 		"test_crumbling_skeleton_only_own_actual_damage",
 		"test_crumbling_skeleton_repeated_damage",
 		"test_trigger_exhausts_on_use_dsl",
@@ -67,6 +70,12 @@ func requires_game(test_method: String) -> bool:
 		"test_shared_cast_random_slots_and_admin_without_scene",
 		"test_shared_cast_rejects_unapproved_parents_without_scene",
 		"test_generic_x_cost_calculation_player_selection_and_cancellation_without_scene",
+		"test_action_requirements_choose_x_before_dependent_targets",
+		"test_action_requirements_share_cast_and_activation_target_rules",
+		"test_action_requirements_activation_binds_source_and_recipient",
+		"test_action_requirements_ai_x_respects_target_feasibility",
+		"test_action_requirements_automated_optional_partial_pool",
+		"test_action_requirements_automated_source_choice_remains_feasible",
 		"test_generic_x_opponent_uses_maximum_shared_general_budget_without_scene",
 		"test_generic_x_free_cast_resets_stale_x_to_zero_without_scene",
 		"test_generic_x_lieutenant_casts_zero_x_with_no_budget_without_scene",
@@ -134,6 +143,8 @@ func requires_game(test_method: String) -> bool:
 		"test_match_runtime_sacrifice_wildcard_and_token_costs",
 		"test_match_runtime_sacrifice_token_restrictions",
 		"test_replace_cast_exiles_only_replace_target",
+		"test_payment_unified_sacrifice_selection_without_scene",
+		"test_lieutenant_replace_and_sacrifice_payment_without_scene",
 		"test_match_runtime_shutdown_cleans_after_interactions_stop",
 		"test_match_runtime_player_actions_without_scene",
 		"test_match_runtime_player_action_revalidation_without_scene",
@@ -809,19 +820,14 @@ func test_card_text_small_parsing_and_copy() -> bool:
 	return assert_test_true(terminal.text_box_small.is_empty() and terminal.text_box.contains("CardTextSmall:Still full text"),
 			"All lines after CardText must remain full text")
 
-func test_for_those_who_come_after_real_card_loads_and_parses() -> bool:
-	var file: FileAccess = FileAccess.open(
-		"res://Cards/Cards/Punglynd/For those who come after.txt", FileAccess.READ)
-	if not assert_test_not_null(file, "The real For those who come after card file must be readable"):
-		return false
-	var card: CardData = CardLoaderAL.parse_card_data(file.get_as_text())
-	file.close()
-	if not assert_test_not_null(card, "The real card definition must parse"):
+func test_for_those_who_come_after_fixture_parses() -> bool:
+	var card: CardData = _for_those_who_come_after_template()
+	if not assert_test_not_null(card, "The test-owned spell definition must parse"):
 		return false
 	if not assert_test_equal([card.cardName, card.goldCost, card.hasType(CardData.CardType.SPELL),
 			card.spell_effects.size()],
 			["For those who come after", 1, true, 2],
-			"The real spell must load with its printed cost and both delayed effects"):
+			"The spell fixture must load with its printed cost and both delayed effects"):
 		return false
 	var death_effect: Dictionary = card.spell_effects[0]
 	var death_parameters: Dictionary = death_effect.get("effect_parameters", {})
@@ -837,10 +843,10 @@ func test_for_those_who_come_after_real_card_loads_and_parses() -> bool:
 		], [
 			EffectType.Type.CREATE_DELAYED_EFFECT,
 			TriggeredAbility.GameEventType.CARD_DIED,
-			"Creature", "Source",
-			"Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location.",
+			"Creature+YouCtrl", "Source",
+			"Until the end of turn, whenever a creature you control at this location dies, create a Punglynd Child at this location.",
 			EffectType.Type.CREATE_TOKEN, "Punglynd Child",
-		], "The real repeatable death effect must retain its event, location, reminder, and token payload"):
+		], "The repeatable death effect must retain its event, controller filter, location, reminder, and token payload"):
 		return false
 	var growth_effect: Dictionary = card.spell_effects[1]
 	var growth_parameters: Dictionary = growth_effect.get("effect_parameters", {})
@@ -860,7 +866,7 @@ func test_for_those_who_come_after_real_card_loads_and_parses() -> bool:
 			EffectType.Type.ADD_TYPE,
 			"SourceCtrl+Token+Name<Punglynd Child>+!Grown-up",
 			"Random", "FightsWonThisTurn", "Source", "Grown-up",
-		], "The real one-shot effect must use the caster's fight wins and only eligible tokens at its location")
+		], "The one-shot effect must use the caster's fight wins and only eligible tokens at its location")
 
 func _skeleton_template() -> CardData:
 	return get_test_card_template("Crumbling Skeleton")
@@ -2841,8 +2847,8 @@ func test_for_those_who_come_after_death_triggers_stack_and_expire_without_scene
 		runtime.shutdown()
 		return false
 	var children: Array[CardData] = _punglynd_children_at(runtime, 0)
-	if not assert_test_equal(children.size(), 4,
-			"Two spell copies must each create a Child after either side's death, but ignore another location"):
+	if not assert_test_equal(children.size(), 2,
+			"Two spell copies must each create a Child only for their controller's local creature death"):
 		runtime.shutdown()
 		return false
 	for child: CardData in children:
@@ -2860,10 +2866,48 @@ func test_for_those_who_come_after_death_triggers_stack_and_expire_without_scene
 	if not await _kill_for_those_who_come_after(runtime, after_expiry):
 		runtime.shutdown()
 		return false
-	var passed: bool = assert_test_equal(_punglynd_children_at(runtime, 0).size(), 4,
+	var passed: bool = assert_test_equal(_punglynd_children_at(runtime, 0).size(), 2,
 		"Deaths after end-of-turn cleanup must not create additional tokens")
 	runtime.shutdown()
 	return passed
+
+func test_lki_delayed_death_filter_uses_registered_controller() -> bool:
+	for player_side: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var spell: CardData = runtime.createCardData(_for_those_who_come_after_template(),
+			GameZone.e.HAND_PLAYER if player_side else GameZone.e.HAND_AGGRO, player_side)
+		spell.playerOwned = not player_side
+		var cast: OperationResult = await runtime.casting.pay_and_play(spell,
+			MatchSelections.CardPlaySelections.new(), false, GameZone.camp_zone_for(0, player_side))
+		if not assert_test_true(cast.success, "Either controller must be able to create the delayed effect"):
+			runtime.shutdown()
+			return false
+		for scenario: String in ["friendly", "enemy", "elsewhere", "relic"]:
+			var victim_template := CardData.new()
+			victim_template.cardName = "Delayed death " + scenario
+			victim_template.addType(CardData.CardType.RELIC if scenario == "relic" else CardData.CardType.CREATURE)
+			victim_template._power = 1
+			victim_template._toughness = 1
+			var controlled_by_player: bool = not player_side if scenario == "enemy" else player_side
+			var location: int = 1 if scenario == "elsewhere" else 0
+			var victim: CardData = runtime.createCardData(victim_template,
+				GameZone.camp_zone_for(location, controlled_by_player), controlled_by_player)
+			victim.playerOwned = not controlled_by_player
+			if not assert_test_true(await _kill_for_those_who_come_after(runtime, victim),
+					"The synthetic victim must leave the battlefield"):
+				runtime.shutdown()
+				return false
+			var children: Array[CardData] = _punglynd_children_at(runtime, 0)
+			if not assert_test_equal(children.size(), 1,
+					"Only a local creature controlled by the effect's controller may trigger: " + scenario):
+				runtime.shutdown()
+				return false
+			if not assert_test_true(children[0].playerControlled == player_side and children[0].playerOwned == player_side,
+					"Token creation follows the delayed controller, not either card's owner"):
+				runtime.shutdown()
+				return false
+		runtime.shutdown()
+	return true
 
 func test_for_those_who_come_after_end_turn_grows_only_eligible_children_without_scene() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -2966,7 +3010,7 @@ func test_for_those_who_come_after_delayed_effects_survive_capture_without_scene
 		runtime.shutdown()
 		return false
 	var post_capture_victim: CardData = _runtime_creature(runtime, "Post-capture death",
-		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
 	if not await _kill_for_those_who_come_after(runtime, post_capture_victim):
 		runtime.shutdown()
 		return false
@@ -6500,7 +6544,12 @@ func test_recycle_x_cost_zero_free_and_ai_failure() -> bool:
 	runtime.data.start_new_turn()
 	var passed: bool = assert_test_equal(
 		runtime.opponent_ai._get_castable_cards([blocked], GameZone.e.COMBAT_OPPONENT_1).size(),
-		1, "The failure exclusion expires at the next turn")
+		0, "A new turn cannot make an unpaid sacrifice affordable")
+	var relic: CardData = _runtime_creature(runtime, "Available sacrifice", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	relic.addType(CardData.CardType.RELIC)
+	passed = assert_test_equal(
+		runtime.opponent_ai._get_castable_cards([blocked], GameZone.e.COMBAT_OPPONENT_1).size(),
+		1, "The card becomes castable when every additional cost can be paid") and passed
 	runtime.shutdown()
 	return passed
 
@@ -6694,13 +6743,13 @@ func test_ritualist_minimum_general_and_failed_cast_retry() -> bool:
 		runtime.shutdown()
 		if not ok:
 			return false
-	# Force a post-legality failure by adding a separate, unpayable sacrifice.
-	# This exercises the retry guard without changing the real card definition.
+	# Inject failure after affordability; unpaid costs are rejected before casting.
 	for general: bool in [false, true]:
 		var port := _XCostPresentation.new()
 		var runtime := MatchRuntime.new(port)
 		var template: CardData = _ritualist_template()
-		template.additionalCosts.append({"cost_type": "SacrificePermanent", "valid_card": "Relic", "count": 1})
+		var failed_cast := _FailedCastCoordinator.new(runtime)
+		runtime.casting = failed_cast
 		_set_lieutenant_budgets(runtime, [1, 0, 0])
 		for index: int in range(5):
 			_runtime_creature(runtime, "Retry payment %d" % index, GameZone.e.GRAVEYARD_OPPONENT, false)
@@ -6717,10 +6766,17 @@ func test_ritualist_minimum_general_and_failed_cast_retry() -> bool:
 			await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
 		var excluded: bool = runtime.opponent_ai._recycle_general_failures.has(template.cardName) if general \
 			else runtime.opponent_ai._recycle_failures.has(caster)
-		var ok: bool = assert_test_equal([excluded, port.cast_preparations, lieutenant.gold.value,
+		var ok: bool = assert_test_equal([excluded, failed_cast.attempts, port.cast_preparations, lieutenant.gold.value,
 				runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).size(),
 				runtime.data.get_cards_in_zone(GameZone.e.EXILE_OPPONENT).size()],
-				[true, 0, 1, 5, 0], "A failed MinX payment is excluded without staging or spending")
+				[true, 1, 0, 1, 5, 0], "A failed MinX cast is excluded without staging or spending")
+		runtime.data.start_new_turn()
+		if general:
+			await runtime.opponent_ai._execute_general_responses()
+		else:
+			await runtime.opponent_ai._execute_lieutenant_main_phase(lieutenant)
+		ok = assert_test_equal(failed_cast.attempts, 2,
+			"A post-affordability failure may be retried on the next turn") and ok
 		runtime.shutdown()
 		if not ok:
 			return false
@@ -6920,10 +6976,281 @@ func test_late_hero_fixture_fight_wins_and_x_without_scene() -> bool:
 	runtime.shutdown()
 	return passed
 
+func test_dsl_contract_catalog_executable_definitions() -> bool:
+	return _check_catalog_directory("res://Cards")
+
+func _check_catalog_directory(path: String) -> bool:
+	var directory: DirAccess = DirAccess.open(path)
+	if not assert_test_not_null(directory, "Catalog directory must be readable: " + path):
+		return false
+	for file_name: String in directory.get_files():
+		if not file_name.ends_with(".txt"):
+			continue
+		var file: FileAccess = FileAccess.open(path.path_join(file_name), FileAccess.READ)
+		if not assert_test_not_null(file, "Catalog definition must be readable: " + file_name):
+			return false
+		var definition: String = file.get_as_text()
+		file.close()
+		if not assert_test_not_null(CardLoaderAL.parse_card_data(definition),
+				"Catalog executable DSL must be supported: " + path.path_join(file_name)):
+			return false
+	for folder: String in directory.get_directories():
+		if not _check_catalog_directory(path.path_join(folder)):
+			return false
+	return true
+
+func test_dsl_contract_rejects_unknown_instructions_and_cycles() -> bool:
+	for definition: String in [
+			"Types:Spell\nE:$ Draw | Bogus$ 1",
+			"T:Mode$ Unknown | Execute$ Draw",
+			"T:Mode$ CardEnters | Execute$ Missing",
+			"T:Mode$ CardEnters | Execute$ Loop\nSVar:Loop$ Draw | SubAbility$ Loop",
+			"Types:Spell\nE:$ Draw | Mandatory$ sometimes",
+			"Types:Spell\nE:$ Discard",
+			"A:AB$ AddGold | Cost$ Pay.not_a_number",
+			"A:AB$ AddGold | Cost$ Sac<bad:Creature>",
+			"Types:Spell\nE:$ Draw | ChoiceMin$ -1",
+			"Types:Spell\nE:$ Draw | ChoiceMin$ 2 | ChoiceMax$ 1",
+			"Types:Spell\nE:$ CreateToken",
+			"T:Mode$ CardEnters | Execute$ MissingParameters\nSVar:MissingParameters$ CreateToken",
+			"A:AB$ CreateToken",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ CreateToken",
+			"Types:Spell\nE:$ Destroy | ValidCard$ Creature",
+			"Types:Spell\nE:$ Cast | Target$ Opponent",
+			"Types:Spell\nE:$ Cast | Target$ All",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ AddGold | SubAbility$ Missing",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ Cast | Target$ Opponent",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ Pump | Target$ Self | Pow$ rubbish",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ AddGold | SubAbility$ Gain | IfPaid$ Missing\n" +
+				"SVar:Gain$ AddGold",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ AddGold | SubAbility$ Gain | IfPaid$ Gain\n" +
+				"SVar:Gain$ AddGold",
+			"Types:Spell\nE:$ AddGold | SubAbility$ Try\n" +
+				"SVar:Try$ Destroy | Target$ All | ValidCards$ Missing | AlternativeResolve$ Bad\n" +
+				"SVar:Bad$ CreateToken",
+			"T:Mode$ CardEnters | Execute$ Draw | Condition$ Self.Unknown+Now"]:
+		if not assert_test_null(CardLoaderAL.parse_card_data("Name:Strict fixture\n" + definition),
+				"Invalid executable DSL must not produce a partially functional card"):
+			return false
+	for fields: String in ["NumCards$42", "NumCards$ 42"]:
+		var valid: CardData = CardLoaderAL.parse_card_data("Name:Spacing fixture\nTypes:Spell\nE:$ Draw | " + fields)
+		if not assert_test_true(valid != null and valid.spell_effects[0]["effect_parameters"]["NumCards"] == "42",
+				"Parameter spacing must never discard part of a number"):
+			return false
+	var activation: CardData = CardLoaderAL.parse_card_data(
+		"Name:Shared parameters fixture\nTypes:Creature\n" +
+		"A:AB$ Pump | Target$ Self | Pow$ 2 | SubAbility$ Gain\nSVar:Gain$ AddGold | Amount$ 1")
+	if not assert_test_true(activation != null \
+			and activation.activated_abilities[0].effect_parameters.get("PowerBonus") == 2 \
+			and activation.activated_abilities[0].effect_parameters.get("subAbility_effect_type") == "AddGold",
+			"Activated effects must share parameter aliases and continuation embedding"):
+		return false
+	for effect: String in [
+			"CreateToken | Bind$ TokenScript:Schedule:Literal<Goblin>",
+			"Pump | Target$ Self | Pow$ 2 | Bind$ Duration:Schedule:Literal<EndOfCombat>"]:
+		if not assert_test_not_null(CardLoaderAL.parse_card_data(
+				"Name:Bound parameter fixture\nTypes:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn" +
+				" | Effect$ " + effect),
+				"Supported delayed bindings must load, including binding-supplied required parameters"):
+			return false
+	return true
+
+func test_dsl_contract_target_aliases_prepare_spells_and_svars() -> bool:
+	for alias: String in ["ValidTgts", "ValidTargets"]:
+		for scenario: String in ["spell", "trigger"]:
+			var effect: String = "Pump | " + alias + "$ Creature | Pow$ 2 | Duration$ EndOfTurn"
+			var definition: String = "Types:Spell\nE:$ " + effect if scenario == "spell" else \
+				"Types:Relic\nT:Mode$ CardEnters | ValidCard$ Card.Self | Execute$ Boost\nSVar:Boost$ " + effect
+			var template: CardData = CardLoaderAL.parse_card_data("Name:Target alias fixture\nManaCost:1\n" + definition)
+			if not assert_test_not_null(template, "Both target aliases must load in spells and SVars"):
+				return false
+			var port := _RuntimePresentation.new()
+			var runtime := MatchRuntime.new(port)
+			var victim: CardData = _runtime_creature(runtime, "Alias recipient", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+			var relic: CardData = runtime.createCardData(CardLoaderAL.parse_card_data(
+				"Name:Alias negative control\nTypes:Relic"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+			var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+			runtime.data.player_gold.value = 1
+			if scenario == "spell":
+				var invalid := MatchSelections.CardPlaySelections.new()
+				invalid.spell_targets = [relic]
+				var rejected: bool = not await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP, invalid)
+				if not assert_test_equal([rejected, runtime.data.player_gold.value, source.current_zone],
+						[true, 1, GameZone.e.HAND_PLAYER], "Invalid alias targets must reject before payment"):
+					runtime.shutdown()
+					return false
+			port.selected_cards = [victim]
+			var played: bool = await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+			var actual: Array = [played, victim.power, relic.power, runtime.data.player_gold.value]
+			var passed: bool = assert_test_equal(actual, [true, 3, 0, 0],
+				"Aliases must select and affect only eligible targets: %s/%s; got %s" % [alias, scenario, actual])
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func test_dsl_contract_validates_casting_conditions_before_loading() -> bool:
+	for field: String in ["CC:", "CC:$ ", "CC$:"]:
+		for condition: String in [
+				"InPlayCount<=not-a-number:Creature",
+				"LocationCount>=1:Card.Unknown"]:
+			var definition: String = "Name:Invalid casting condition fixture\nTypes:Creature\n" \
+				+ "CC:$ Creature\n" + field + condition
+			if not assert_test_null(CardLoaderAL.parse_card_data(definition),
+					"An invalid casting condition must reject the entire card: " + field + condition):
+				return false
+	for condition: String in [
+			"Creature+YouCtrl", "InPlayCount<=0:Name<Condition fixture>", "LocationDanger>=5",
+			"LocationCount>=1:Creature+OppCtrl", "LocationCount<=0:Name<Condition fixture>"]:
+		var card: CardData = CardLoaderAL.parse_card_data(
+			"Name:Valid casting condition fixture\nTypes:Creature\nCC:$ Creature\nCC$:" + condition)
+		if not assert_test_not_null(card, "Supported casting conditions must still load: " + condition):
+			return false
+		if not assert_test_not_null(ActionRequirements.for_cast(card),
+				"Accepted casting conditions must remain valid during action preparation: " + condition):
+			return false
+	return true
+
+func test_dsl_contract_validates_effect_zones_before_loading() -> bool:
+	for fields: String in [
+			"Origin$ %s | Destination$ Hand.Player",
+			"Origin$ Deck.Player | Destination$ %s",
+			"Origin$ Deck.Player | Destination$ Hand.Player | AlternativeOrigin$ %s",
+			"Origin$ Deck.Player | Destination$ Hand.Player | AlternativeDestination$ %s"]:
+		for zone: String in ["Bogus", "Graveyard.Any", "Graveyard.Player.Opponent", "Graveyard."]:
+			if not assert_test_null(CardLoaderAL.parse_card_data(
+					"Name:Invalid effect zone fixture\nTypes:Spell\nE:$ MoveCard | " + fields % zone),
+					"Unsupported effect zones must reject the entire card: " + fields % zone):
+				return false
+	for definition: String in [
+			"Types:Relic\nA:AB$ MoveCard | Origin$ Bogus | Destination$ Hand.Player",
+			"T:Mode$ CardEnters | Execute$ Move\nSVar:Move$ MoveCard | Origin$ Deck.Player | Destination$ Bogus",
+			"Types:Spell\nE:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ MoveCard" +
+				" | Origin$ Bogus | Destination$ Hand.Player",
+			"Types:Spell\nE:$ CreateToken | TokenScript$ Zone fixture | Destination$ Bogus"]:
+		if not assert_test_null(CardLoaderAL.parse_card_data(
+				"Name:Invalid effect zone fixture\n" + definition),
+				"Zone validation must cover abilities, SVars, delayed effects and token creation"):
+			return false
+	for definition: String in [
+			"Types:Spell\nE:$ MoveCard | Origin$ Graveyard.Player | Destination$ Battlefield.Player",
+			"Types:Spell\nE:$ MoveCard | Origin$ Deck.Opponent | Destination$ Hand.Controller",
+			"Types:Spell\nE:$ MoveCard | Origin$ Exile | Destination$ ExtraDeck",
+			"Types:Spell\nE:$ MoveCard | Origin$ Graveyard.Controller | Destination$ Graveyard.Opponent" +
+				" | AlternativeOrigin$ Deck | AlternativeDestination$ Hand",
+			"Types:Spell\nE:$ CreateToken | TokenScript$ Zone fixture | Destination$ Graveyard",
+			"T:Mode$ ChangedZone | Origin$ Created,Graveyard.Opponent | Destination$ Graveyard.Controller | Execute$ AddGold",
+			"T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | Execute$ AddGold"]:
+		if not assert_test_not_null(CardLoaderAL.parse_card_data(
+				"Name:Valid effect zone fixture\n" + definition),
+				"Supported effect zones and the distinct trigger-zone grammar must still load"):
+			return false
+	return true
+
+func test_dsl_contract_nested_fallback_resolves_self_and_continuation() -> bool:
+	for delayed: bool in [false, true]:
+		var effect: String = "CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ AddGold" if delayed else "AddGold"
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Nested fallback fixture\nTypes:Spell\nE:$ " + effect + " | Amount$ 1 | SubAbility$ Try\n" +
+			"SVar:Try$ Destroy | Target$ All | ValidCard$ Missing | AlternativeResolve$ Fallback\n" +
+			"SVar:Fallback$ Destroy | Target$ Self | SubAbility$ End\nSVar:End$ AddGold | Amount$ 2")
+		if not assert_test_not_null(template, "Nested fallbacks must load as complete instruction graphs"):
+			return false
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var source: CardData = _runtime_creature(runtime, "Nested source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		var before: int = runtime.data.player_gold.value
+		var instruction: Dictionary = template.spell_effects[0]
+		var result: OperationResult = await EffectFactory.execute_effect(
+			instruction["effect_type"], instruction["effect_parameters"], source, runtime)
+		if delayed:
+			await runtime.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
+		var passed: bool = assert_test_equal([result.success, source.current_zone, runtime.data.player_gold.value],
+			[true, GameZone.e.GRAVEYARD_PLAYER, before + 3],
+			"Direct and delayed nested fallbacks must resolve Self and their own continuations; delayed=" + str(delayed))
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_filter_contract_all_targets_honor_singular_filter() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Filtered destruction\nTypes:Spell\nE:$ Destroy | Target$ All | ValidCard$ Creature")
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var relic: CardData = runtime.createCardData(CardLoaderAL.parse_card_data(
+		"Name:Filter control\nTypes:Relic"), GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var victim: CardData = _runtime_creature(runtime, "Filtered victim", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var instruction: Dictionary = template.spell_effects[0]
+	var result: OperationResult = await EffectFactory.execute_effect(
+		instruction["effect_type"], instruction["effect_parameters"], relic, runtime)
+	var passed: bool = assert_test_equal([result.success, relic.current_zone, victim.current_zone],
+		[true, GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.GRAVEYARD_OPPONENT],
+		"Target All must honor ValidCard without destroying other permanent types")
+	runtime.shutdown()
+	return passed
+
+func test_filter_contract_off_board_selection_requires_all_predicates() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var expected: CardData
+	for scenario: String in ["no_replace", "missing_subtype", "token", "eligible"]:
+		var card: CardData = _runtime_creature(runtime, scenario, GameZone.e.DECK_PLAYER, true)
+		card.addSubtype("Tribe")
+		if scenario != "missing_subtype":
+			card.addSubtype("Warrior")
+		if scenario != "no_replace":
+			card.additionalCosts = [{"cost_type": "Replace", "valid_card": "Creature"}]
+		card.isToken = scenario == "token"
+		if scenario == "eligible":
+			expected = card
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Strict tutor\nTypes:Spell\nE:$ MoveCard | Origin$ Deck.Player | Destination$ Hand.Player" +
+		" | ValidCard$ Tribe+Warrior+HasReplace+!Token | Choice$ Random | NumCard$ 1")
+	var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var played: bool = await runtime.tryPlayCard(spell, GameZone.e.LOCATION_1_PLAYER_CAMP, null, false)
+	var passed: bool = assert_test_equal([played, runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER)],
+		[true, [expected]], "Off-board effects must enforce subtype AND, Replace, and negation together")
+	runtime.shutdown()
+	return passed
+
+func test_filter_contract_bulk_selection_preserves_order_and_source() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var source: CardData = _runtime_creature(runtime, "Excluded source", GameZone.e.GRAVEYARD_PLAYER, true)
+	var creature: CardData = _runtime_creature(runtime, "First pool candidate", GameZone.e.GRAVEYARD_PLAYER, true)
+	var relic: CardData = runtime.createCardData(CardLoaderAL.parse_card_data(
+		"Name:Second pool candidate\nTypes:Relic"), GameZone.e.GRAVEYARD_PLAYER, true)
+	port.selected_cards = [creature]
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.MOVE_CARD, {
+		"Origin": "Graveyard.Player", "Destination": "Hand.Player",
+		"ValidCard": "Relic/Creature+Other", "Choice": "Player", "NumCard": 1,
+		CardAbility.SOURCE_ZONES: [GameZone.e.GRAVEYARD_PLAYER],
+	}, source, runtime)
+	var passed: bool = assert_test_true(result.success and port.request_seen != null \
+		and port.request_seen.pool == [creature, relic] and creature.current_zone == GameZone.e.HAND_PLAYER \
+		and source.current_zone == GameZone.e.GRAVEYARD_PLAYER and relic.current_zone == GameZone.e.GRAVEYARD_PLAYER,
+		"Bulk filtering must preserve pool order across OR branches and bind source identity")
+	runtime.shutdown()
+	return passed
+
+func test_filter_contract_targets_preserve_identity_and_or_branches() -> bool:
+	var source := CardData.new()
+	source.addType(CardData.CardType.CREATURE)
+	source.addSubtype("Tribe")
+	var ally := CardData.new()
+	ally.addType(CardData.CardType.CREATURE)
+	ally.addSubtype("Tribe")
+	var spell := CardData.new()
+	spell.addType(CardData.CardType.SPELL)
+	var filter: String = "Creature+Tribe+Other/Spell"
+	return assert_test_equal([
+		TargetResolver.is_valid_card_data_for_condition(source, filter, source),
+		TargetResolver.is_valid_card_data_for_condition(ally, filter, source),
+		TargetResolver.is_valid_card_data_for_condition(spell, filter, source)],
+		[false, true, true], "Target resolution must apply identity exclusions and OR like other filter consumers")
+
 func test_card_loader_effect_parameter_dispatch() -> bool:
 	var parameters: Dictionary = CardLoaderAL._parse_effect_parameters_from_parts([
 		"Draw", "NumDmg$ Card.Remembered.Power", "NumCard$ 3", "Pow$ -2",
-		"SourceValidTargets$Creature", "ChoiceMode$Random", "Optional$TrUe",
+		"SourceValidTargets$Creature", "AlternativeValidTgts$ Creature", "ChoiceMode$Random", "Optional$TrUe",
 		"Mandatory$ False", "RefreshReward$True", "TrackExile$ False",
 		"AlternativeResolve$ Fallback", "IfNotFound$ Retry", "FollowUp$ Follow",
 		"IfPaid$ Paid", "AlternativeCustom$ alpha$beta", "AlternativeEmpty$",
@@ -6931,10 +7258,10 @@ func test_card_loader_effect_parameter_dispatch() -> bool:
 	])
 	if not assert_test_equal(parameters, {
 			"NumDamage": "Card.Remembered.Power", "NumCard": 3, "PowerBonus": -2,
-			"SourceValidTargets": "Creature", "ChoiceMode": "Random", "Optional": true,
+			"SourceValidTargets": "Creature", "AlternativeValidTargets": "Creature", "ChoiceMode": "Random", "Optional": true,
 			"Mandatory": false, "RefreshReward": true, "TrackExile": false,
 			"alternativeResolve": "Retry", "followUp": "Follow", "ifPaid": "Paid",
-			"AlternativeCustom": "alpha$beta", "Amount": "2", "TargetCondition": "Self.Power>=3",
+			"AlternativeCustom": "alpha$beta", "Amount": "42", "TargetCondition": "Self.Power>=3",
 		}, "Dispatch preserves field values, aliases, boolean parsing, and alternative prefixes"):
 		return false
 	for field: String in ["IfYouDo", "WhenYouDo", "IfYouDont"]:
@@ -7372,6 +7699,265 @@ func test_generic_x_cost_calculation_player_selection_and_cancellation_without_s
 	runtime.shutdown()
 	return true
 
+class _XTargetPresentation extends _XCostPresentation:
+	var target_counts: Array = []
+	var published_x_at_target: Array[int] = []
+
+	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+		target_counts.append([request.effective_min(), request.effective_max()])
+		published_x_at_target.append(request.source_card.x_value)
+		return await super.select_cards(session, request)
+
+func test_action_requirements_choose_x_before_dependent_targets() -> bool:
+	for scenario: String in ["paid", "cancel_x", "decline_target", "preselected"]:
+		var port := _XTargetPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		runtime.data.player_gold.value = 5
+		var victims: Array[CardData] = []
+		for index: int in range(3):
+			var victim: CardData = _runtime_creature(runtime, "X target " + str(index),
+				GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+			victim.addSubtype("XSubject")
+			victims.append(victim)
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:X target fixture\nManaCost:X\nMaxX:2\nTypes:Spell\nPower:X\nToughness:1\n" +
+			"E:$ DealDamage | ValidTgts$ Creature+XSubject | NumCard$ Card.Source.Power | NumDmg$ 1")
+		var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+		spell.x_value = 4
+		port.selected_x = -1 if scenario == "cancel_x" else 2
+		port.selected_cards = null if scenario == "decline_target" else victims.slice(0, 2)
+		var supplied: MatchSelections.CardPlaySelections
+		if scenario == "preselected":
+			supplied = MatchSelections.CardPlaySelections.new()
+			supplied.x_value = 1
+			supplied.spell_targets.assign([victims[0]])
+		var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.LOCATION_1_PLAYER_CAMP, supplied)
+		var succeeded: bool = scenario in ["paid", "preselected"]
+		var paid_x: int = 1 if scenario == "preselected" else 2
+		var passed: bool = assert_test_equal([result.success, spell.x_value, runtime.data.player_gold.value,
+				victims.map(func(card: CardData) -> int: return card.damage).count(1), runtime.interactions.is_busy()],
+			[succeeded, paid_x if succeeded else 4, 5 - paid_x if succeeded else 5,
+				paid_x if succeeded else 0, false],
+			"Chosen X must drive target counts without publishing or paying on decline: " + scenario)
+		if scenario in ["paid", "decline_target"]:
+			passed = assert_test_equal([port.calls.find("x") < port.calls.find("selection"),
+					port.target_counts, port.published_x_at_target],
+				[true, [[2, 2]], [4]], "X must be chosen first and remain local while choosing its dependent targets") and passed
+		else:
+			passed = assert_test_true(port.target_counts.is_empty(),
+				"Cancelled X and supplied selections must not open target prompts") and passed
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_action_requirements_share_cast_and_activation_target_rules() -> bool:
+	for activated: bool in [false, true]:
+		for scenario: String in ["valid", "empty", "duplicate", "foreign", "stale", "forged_count"]:
+			var port := _TargetRangePresentation.new()
+			var runtime := MatchRuntime.new(port)
+			var source: CardData = _runtime_creature(runtime, "Requirement source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+			var candidates: Array[CardData] = []
+			for index: int in range(3):
+				var candidate: CardData = _runtime_creature(runtime, "Requirement target " + str(index),
+					GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+				candidate.addSubtype("ActionSubject")
+				candidates.append(candidate)
+			var parameters: Dictionary = {"ValidTargets": "Creature+ActionSubject+YouCtrl", "NumCard": 2,
+				"Optional": scenario == "empty", "PowerBonus": 2, "Duration": "Permanent",
+				"alternativeResolve_effect_type": "AddGold", "alternativeResolve_parameters": {"Amount": 1}}
+			port.targets_to_choose.assign([] if scenario == "empty" else
+				([candidates[0], candidates[0]] if scenario == "duplicate" else
+				([candidates[0], source] if scenario == "foreign" else candidates.slice(0, 2))))
+			if scenario == "stale":
+				port.on_target_answer = func() -> void: candidates[0].playerControlled = false
+			var supplied: MatchSelections.CardPlaySelections
+			if scenario == "forged_count":
+				supplied = MatchSelections.CardPlaySelections.new()
+				supplied.ability_targets.assign([candidates[0]])
+				supplied.ability_targets_chosen = true
+				supplied.ability_target_parameters = [{"NumCard": 1}]
+				supplied.spell_targets.assign([candidates[0]])
+				supplied.spell_target_parameters = [{"NumCard": 1}]
+			var succeeded: bool
+			if activated:
+				var ability := ActivatedAbility.new(source, EffectType.Type.PUMP)
+				ability.effect_parameters = parameters
+				ability.activation_costs = [{"type": "PayMana", "amount": 1}]
+				ability.exhausts_on_use = true
+				source.activated_abilities.append(ability)
+				succeeded = await runtime.abilities.activateAbility(source, ability, runtime, supplied)
+			else:
+				var template := CardData.new()
+				template.cardName = "Shared requirements spell"
+				template.goldCost = 1
+				template.addType(CardData.CardType.SPELL)
+				template.spell_effects = [{"effect_type": EffectType.Type.PUMP, "effect_parameters": parameters}]
+				var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+				succeeded = await runtime.tryPlayCard(spell, GameZone.e.LOCATION_1_PLAYER_CAMP, supplied)
+			var passed: bool = assert_test_equal([succeeded, runtime.data.player_gold.value,
+					candidates.map(func(card: CardData) -> int: return card.power), runtime.interactions.is_busy()],
+				[scenario in ["valid", "empty"], 2 if scenario == "valid" else 3,
+					[7, 7, 5] if scenario == "valid" else [5, 5, 5], false],
+				"Spells and activations must share optional/count/membership and pre-payment revalidation rules: " +
+					str(activated) + "/" + scenario)
+			port.on_target_answer = Callable()
+			runtime.shutdown()
+			if not passed:
+				return false
+	return true
+
+func test_action_requirements_activation_binds_source_and_recipient() -> bool:
+	var port := _TargetRangePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var owner: CardData = _runtime_creature(runtime, "Activation owner", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var source: CardData = _runtime_creature(runtime, "Ability damage source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	source.addSubtype("AbilitySource")
+	var other_source: CardData = _runtime_creature(runtime, "Other ability source", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 1)
+	other_source.addSubtype("AbilitySource")
+	var victims: Array[CardData] = []
+	for index: int in range(3):
+		var victim: CardData = _runtime_creature(runtime, "Ability victim " + str(index), GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+		victim.addSubtype("AbilityVictim")
+		victims.append(victim)
+	var ability := ActivatedAbility.new(owner, EffectType.Type.DEAL_DAMAGE)
+	ability.effect_parameters = {"SourceValidTargets": "Creature+AbilitySource+YouCtrl",
+		"ValidTargets": "Creature+AbilityVictim+OppCtrl", "NumCard": "Card.SourceTarget.Power", "NumDamage": 1}
+	ability.activation_costs = [{"type": "PayMana", "amount": 1}]
+	owner.activated_abilities.append(ability)
+	port.queued_target_answers = [[source], victims.slice(0, 2)]
+	var activated: bool = await runtime.abilities.activateAbility(owner, ability, runtime)
+	var passed: bool = assert_test_equal([activated, runtime.data.player_gold.value,
+			victims.map(func(card: CardData) -> int: return card.damage), port.target_requests.size()],
+		[true, 2, [1, 1, 0], 2], "Activation must select source before its dependent recipients, using shared requirements")
+	var damage_records: Array[Dictionary] = []
+	for record: Dictionary in port.records:
+		if record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+			damage_records.append(record)
+	passed = assert_test_true(damage_records.size() == 2 and damage_records.all(
+		func(record: Dictionary) -> bool: return record.get("source") == source),
+		"Activated damage must retain its selected damage source, not the ability owner") and passed
+	runtime.shutdown()
+	return passed
+
+func test_action_requirements_ai_x_respects_target_feasibility() -> bool:
+	for scenario: String in ["target_cap", "isolated_value", "no_legal_value", "supplied_targets"]:
+		var port := _TargetRangePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var lieutenant: LieutenantData = runtime.data.lieutenant_datas[0]
+		lieutenant.gold.setValue(5)
+		var victims: Array[CardData] = []
+		for index: int in range(3):
+			var victim: CardData = _runtime_creature(runtime, "AI X victim " + str(index),
+				GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+			victim.addSubtype("AiXVictim")
+			victims.append(victim)
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:AI target X fixture\nManaCost:X\nTypes:Spell\nPower:X\nToughness:1\n" +
+			("MinX:4\n" if scenario == "no_legal_value" else "") +
+			"E:$ DealDamage | ValidTgts$ Creature+AiXVictim | NumDmg$ 1 | " +
+			("NumCard$ 2 | ChoiceMin$ Card.Source.Power | ChoiceMax$ Card.Source.Power"
+				if scenario == "isolated_value" else "NumCard$ Card.Source.Power"))
+		var spell: CardData = runtime.createCardData(template, lieutenant.hand_zone, false)
+		spell.lieutenant_role = lieutenant.role
+		port.targets_to_choose.assign(victims.slice(0, 2))
+		var supplied: MatchSelections.CardPlaySelections
+		if scenario == "supplied_targets":
+			supplied = MatchSelections.CardPlaySelections.new()
+			supplied.spell_target_groups = [victims.slice(0, 2)]
+		var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.LOCATION_1_OPPONENT_CAMP, supplied)
+		var chosen: int = {"target_cap": 3, "isolated_value": 2, "no_legal_value": 0, "supplied_targets": 2}[scenario]
+		var passed: bool = assert_test_equal([result.success, spell.x_value, lieutenant.gold.getValue(),
+				victims.map(func(card: CardData) -> int: return card.damage).count(1), port.calls.count("x")],
+			[scenario != "no_legal_value", chosen, 5 - chosen, chosen, 0],
+			"AI must find the largest affordable feasible X without assuming monotonic target constraints: " + scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+class _AutomatedRequirementPresentation extends _RuntimePresentation:
+	var automated: bool = true
+
+	func automates_ability_choices() -> bool:
+		return automated
+
+func test_action_requirements_automated_optional_partial_pool() -> bool:
+	for scenario: String in ["first", "random", "prompt_cancel", "prompt_empty"]:
+		var activated: bool = scenario != "random"
+		var port := _AutomatedRequirementPresentation.new()
+		port.automated = scenario == "first"
+		port.selected_cards = null if scenario == "prompt_cancel" else []
+		var runtime := MatchRuntime.new(port)
+		var source: CardData = _runtime_creature(runtime, "Optional action source", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		var target: CardData = _runtime_creature(runtime, "Only optional target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		target.addSubtype("PartialOptionalSubject")
+		var parameters: Dictionary = {"ValidTargets": "Creature+PartialOptionalSubject", "NumCard": 2,
+			"Optional": true, "PowerBonus": 2, "Duration": "Permanent",
+			"alternativeResolve_effect_type": "AddGold", "alternativeResolve_parameters": {"Amount": 1}}
+		var succeeded: bool
+		if activated:
+			var ability := ActivatedAbility.new(source, EffectType.Type.PUMP)
+			ability.effect_parameters = parameters
+			ability.activation_costs = [{"type": "PayMana", "amount": 1}]
+			source.activated_abilities.append(ability)
+			succeeded = await runtime.abilities.activateAbility(source, ability, runtime)
+		else:
+			var template := CardData.new()
+			template.cardName = "Optional random spell"
+			template.addType(CardData.CardType.SPELL)
+			template.spell_effects = [{"effect_type": EffectType.Type.PUMP, "effect_parameters": parameters}]
+			var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+			var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.LOCATION_1_PLAYER_CAMP,
+				null, CardCastCoordinator.Mode.ADMIN)
+			succeeded = result.success
+		var passed: bool = assert_test_equal([succeeded, target.power, runtime.data.player_gold.value, port.calls.count("selection")],
+			[scenario != "prompt_cancel", 5, 3 if activated else 4, 1 if scenario.begins_with("prompt_") else 0],
+			"Only automated policies may skip impossible optional sets; manual prompts must retain cancellation: " + scenario)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_action_requirements_automated_source_choice_remains_feasible() -> bool:
+	for activated: bool in [true, false]:
+		var port := _AutomatedRequirementPresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var owner: CardData = _runtime_creature(runtime, "Feasible action owner", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		var impossible: CardData = _runtime_creature(runtime, "Impossible first source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+		var feasible: CardData = _runtime_creature(runtime, "Feasible second source", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 1)
+		for card: CardData in [impossible, feasible]:
+			card.addSubtype("FeasibleSource")
+		var victim: CardData = _runtime_creature(runtime, "Single recipient", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+		victim.addSubtype("FeasibleVictim")
+		var parameters: Dictionary = {"SourceValidTargets": "Creature+FeasibleSource+YouCtrl",
+			"ValidTargets": "Creature+FeasibleVictim+OppCtrl", "NumCard": "Card.SourceTarget.Power", "NumDamage": 1}
+		var succeeded: bool
+		if activated:
+			var ability := ActivatedAbility.new(owner, EffectType.Type.DEAL_DAMAGE)
+			ability.effect_parameters = parameters
+			owner.activated_abilities.append(ability)
+			succeeded = await runtime.abilities.activateAbility(owner, ability, runtime)
+		else:
+			var template := CardData.new()
+			template.cardName = "Feasible source spell"
+			template.addType(CardData.CardType.SPELL)
+			template.spell_effects = [{"effect_type": EffectType.Type.DEAL_DAMAGE, "effect_parameters": parameters}]
+			var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+			var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.LOCATION_1_PLAYER_CAMP,
+				null, CardCastCoordinator.Mode.ADMIN)
+			succeeded = result.success
+		var damage_sources: Array = []
+		for record: Dictionary in port.records:
+			if record.get("event_type") == EffectType.Type.DEAL_DAMAGE:
+				damage_sources.append(record.get("source"))
+		var passed: bool = assert_test_equal([succeeded, victim.damage, damage_sources, port.calls.count("selection")],
+			[true, 1, [feasible], 0], "FIRST and RANDOM must retain a source choice whose dependent recipients can be selected")
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
 func test_generic_x_free_cast_resets_stale_x_to_zero_without_scene() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Free X stale fixture\nManaCost:1X\nMaxX:2\nTypes:Creature\nPower:1\nToughness:1")
@@ -7508,6 +8094,235 @@ func test_match_runtime_sacrifice_wildcard_and_token_costs() -> bool:
 
 func test_match_runtime_sacrifice_token_restrictions() -> bool:
 	return await _verify_runtime_sacrifice_filters(["Creature+Token", "Creature+NonToken", "Creature+!Token"])
+
+func test_payment_unified_sacrifice_selection_without_scene() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Sacrifice activation fixture\nTypes:Relic\n" +
+		"A:AB$ AddGold | Cost$ Sac<1:Creature> | Amount$ 2")
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var victim: CardData = _runtime_creature(runtime, "Payment creature", GameZone.e.COMBAT_PLAYER_1, true)
+	var ability: ActivatedAbility = source.activated_abilities[0]
+	var double_cost: Array[Dictionary] = [
+		{"type": "Sacrifice", "target": "Creature", "count": 1},
+		{"type": "Sacrifice", "target": "Creature", "count": 1},
+	]
+	var invalid := MatchSelections.CardPlaySelections.new()
+	invalid.sacrifice_targets.assign([victim, victim])
+	var before: int = runtime.data.player_gold.value
+	var no_double: bool = not runtime.payment.canPayCosts(double_cost, source) \
+		and not runtime.payment.payCosts(double_cost, source, invalid).get("success", false)
+	var second: CardData = _runtime_creature(runtime, "Second payment creature", GameZone.e.COMBAT_PLAYER_1, true)
+	port.selected_cards = [victim]
+	var alternative_selection: Dictionary = await runtime.payment.select_sacrifices(
+		[[double_cost[0]], double_cost], source)
+	var flexible: bool = alternative_selection.get("success", false) \
+		and alternative_selection.get("selected") == [victim] and second.current_zone == GameZone.e.COMBAT_PLAYER_1 \
+		and port.request_seen != null and port.request_seen.effective_min() == 1 \
+		and port.request_seen.effective_max() == 2
+	var activated: bool = await runtime.abilities.activateAbility(source, ability, runtime)
+	var aliases: Array[Dictionary] = CardLoaderAL.parse_activation_costs("SacHere<1:Creature> Sac<Self>")
+	var passed: bool = assert_test_true(no_double, "One permanent cannot satisfy two sacrifice costs")
+	passed = assert_test_true(flexible, "Different sacrifice counts must remain selectable across payment alternatives") and passed
+	passed = assert_test_true(activated, "An ordinary activation selects a sacrifice without preselection") and passed
+	passed = assert_test_equal([victim.current_zone, runtime.data.player_gold.value],
+		[GameZone.e.GRAVEYARD_PLAYER, before + 2], "The selected payment and ability resolve") and passed
+	passed = assert_test_equal([aliases[0]["type"], aliases[0]["location"], aliases[0]["controller"], aliases[1]["type"]],
+		["Sacrifice", "Source", "Any", "Sacrifice"], "Source syntax normalizes to one sacrifice cost") and passed
+	runtime.shutdown()
+	return passed
+
+func test_payment_large_discount_preserves_affordable_casts() -> bool:
+	for uses_x: bool in [false, true]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		runtime.data.player_gold.value = 2
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Large discount fixture\nManaCost:" + ("1XXXX" if uses_x else "1") +
+			"\nTypes:Creature\nPower:1\nToughness:1\nAC:$ Replace | ValidCard$ Creature")
+		template.additionalCosts[0]["add_reduction"] = 9223372036854775807
+		template.additionalCosts[0]["valid_card_alt"] = "Creature"
+		var caster: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+		var replaced: CardData = _runtime_creature(runtime, "Large discount payment",
+			GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1, 0)
+		var selections := MatchSelections.CardPlaySelections.new()
+		selections.replace_target = replaced
+		selections.x_value = (1 << 61) if uses_x else 0
+		var result: OperationResult = await runtime.casting.pay_and_play(
+			caster, selections, true, GameZone.e.LOCATION_1_PLAYER_CAMP)
+		var passed: bool = assert_test_equal([result.success, caster.current_zone, caster.x_value,
+				replaced.current_zone, runtime.data.player_gold.value],
+			[true, GameZone.e.LOCATION_1_PLAYER_CAMP, selections.x_value,
+				GameZone.e.EXILE_PLAYER, 0 if uses_x else 2],
+			"A large discount must preserve exact affordability without overflowing the budget or X product")
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_payment_compatibility_entry_rejects_overflowing_x() -> bool:
+	for resource: String in ["gold", "recycle"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		runtime.data.player_gold.value = 5
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Overflow payment fixture\nManaCost:XXXX\nTypes:Creature\nPower:1\nToughness:1\n" +
+			("AC:$ Recycle | Amount$ 4X" if resource == "recycle" else ""))
+		var caster: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+		if resource == "recycle":
+			for index: int in range(4):
+				_runtime_creature(runtime, "Overflow recycle %d" % index, GameZone.e.GRAVEYARD_PLAYER, true)
+		var selections := MatchSelections.CardPlaySelections.new()
+		selections.x_value = 1 << 62
+		var result: OperationResult = await runtime.casting.pay_and_play(
+			caster, selections, true, GameZone.e.LOCATION_1_PLAYER_CAMP)
+		var passed: bool = assert_test_equal([result.status, caster.current_zone, caster.x_value,
+				runtime.data.player_gold.value, runtime.interactions.is_busy()],
+			[OperationResult.Status.FAILED, GameZone.e.HAND_PLAYER, 0, 5, false],
+			"Compatibility casting must reject overflowing %s costs before payment or publishing X" % resource)
+		selections.x_value = 1
+		var legal: OperationResult = await runtime.casting.pay_and_play(
+			caster, selections, true, GameZone.e.LOCATION_1_PLAYER_CAMP)
+		passed = assert_test_equal([legal.success, caster.current_zone, caster.x_value,
+				runtime.data.player_gold.value, runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size()],
+			[true, GameZone.e.LOCATION_1_PLAYER_CAMP, 1, 1, 4 if resource == "recycle" else 0],
+			"A legal X must still pay its exact gold and Recycle costs through the compatibility entry") and passed
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_payment_x_rechecks_resources_after_prompt() -> bool:
+	for resource: String in ["gold", "recycle"]:
+		var port := _XCostPresentation.new()
+		port.suspended = true
+		var runtime := MatchRuntime.new(port)
+		runtime.data.player_gold.value = 2
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Live X payment fixture\nManaCost:X\nTypes:Creature\nPower:1\nToughness:1\n" +
+			("AC:$ Recycle | Amount$ X" if resource == "recycle" else ""))
+		var caster: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+		var recyclable: CardData
+		if resource == "recycle":
+			recyclable = _runtime_creature(runtime, "Departing payment", GameZone.e.GRAVEYARD_PLAYER, true)
+			_runtime_creature(runtime, "Remaining payment", GameZone.e.GRAVEYARD_PLAYER, true)
+		var results: Array[bool] = []
+		_runtime_cast_and_record(runtime, caster, results)
+		if not assert_test_true(port.visible and port.maximum_seen == 2 and results.is_empty(),
+				"X selection must remain pending with the original affordable maximum"):
+			runtime.shutdown()
+			return false
+		if resource == "gold":
+			runtime.data.player_gold.value = 1
+		else:
+			await runtime.execute_move_card(recyclable, GameZone.e.HAND_PLAYER)
+		var events_before_answer: int = port.records.size()
+		port.response.emit(2)
+		var passed: bool = assert_test_equal([results, caster.current_zone, caster.x_value,
+				runtime.data.player_gold.value, port.records.size() - events_before_answer,
+				runtime.interactions.is_busy(), port.visible],
+			[[false], GameZone.e.HAND_PLAYER, 0, 1 if resource == "gold" else 2, 0, false, false],
+			"Stale %s affordability must reject before publishing X or starting payment" % resource)
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_payment_cast_choices_precede_targets_and_free_casts_skip_costs() -> bool:
+	for paid: bool in [true, false]:
+		var port := _TargetRangePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Cast selection fixture\nManaCost:2\nTypes:Spell\n" +
+			"AC:$ Replace | ValidCard$ Creature+Cost.1\n" +
+			"E:$ DealDamage | ValidTgts$ Creature | NumDmg$ 1")
+		template.additionalCosts.append({"cost_type": "SacrificePermanent", "count": 1, "valid_card": "Creature"})
+		var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+		var replace: CardData = _runtime_creature(runtime, "Replace choice", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 5, 1)
+		var fodder: CardData = _runtime_creature(runtime, "Sacrifice choice", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		var victim: CardData = _runtime_creature(runtime, "Spell target", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+		port.payment_cards.assign([fodder])
+		port.queued_target_answers = [[replace], [victim]] if paid else [[victim]]
+		var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.LOCATION_1_PLAYER_CAMP,
+			null, CardCastCoordinator.Mode.PAID if paid else CardCastCoordinator.Mode.FREE)
+		var expected_contexts: Array[String] = []
+		expected_contexts.assign([
+			"replace_for_Cast selection fixture", "sacrifice_for_Cast selection fixture",
+			"spell_target_Cast selection fixture"] if paid else ["spell_target_Cast selection fixture"])
+		var passed: bool = assert_test_equal([result.success, port.selection_contexts,
+				replace.current_zone, fodder.current_zone, victim.damage, runtime.data.player_gold.value],
+			[true, expected_contexts,
+				GameZone.e.EXILE_PLAYER if paid else GameZone.e.LOCATION_1_PLAYER_CAMP,
+				GameZone.e.GRAVEYARD_PLAYER if paid else GameZone.e.LOCATION_1_PLAYER_CAMP,
+				1, 2 if paid else 3],
+			"Casts must collect payment before targets; free casts still select targets without paying costs")
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_payment_ambiguous_activation_costs_are_chosen_and_revalidated() -> bool:
+	for scenario: String in ["gold", "self", "cancel", "stale", "preselected"]:
+		var port := _PaymentChoicePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Payment choice fixture\nTypes:Relic\nA:AB$ AddGold | Cost$ Pay.1 | Cost$ Sac<Self>" +
+			" | Amount$ 2 | AlternativeAmount$ 4")
+		var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+		var ability: ActivatedAbility = source.activated_abilities[0]
+		ability.exhausts_on_use = true
+		runtime.data.player_gold.value = 3
+		port.selected_index = 0 if scenario == "self" else (-1 if scenario == "cancel" else 1)
+		if scenario == "stale":
+			port.on_payment = func() -> void: runtime.data.player_gold.value = 0
+		var selections: MatchSelections.CardPlaySelections
+		if scenario == "preselected":
+			selections = MatchSelections.CardPlaySelections.new()
+			selections.activation_cost_option = 0
+		var activated: bool = await runtime.abilities.activateAbility(source, ability, runtime, selections)
+		var expected_zone: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if scenario == "self" \
+			else GameZone.e.LOCATION_1_PLAYER_CAMP
+		var expected_gold: int = {"gold": 4, "self": 7, "cancel": 3, "stale": 0, "preselected": 4}[scenario]
+		var succeeded: bool = scenario in ["gold", "self", "preselected"]
+		var passed: bool = assert_test_equal([activated, source.current_zone,
+				runtime.data.player_gold.value, ability.exhausted, port.calls.count("payment")],
+			[succeeded, expected_zone, expected_gold, succeeded, 0 if scenario == "preselected" else 1],
+			"Payment choice must remain explicit and cannot silently switch after a decline or stale cost: " + scenario)
+		port.on_payment = Callable()
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_lieutenant_replace_and_sacrifice_payment_without_scene() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Lieutenant replacement fixture\nManaCost:3\nTypes:Creature\nPower:2\nToughness:2\n" +
+		"AC:$ Replace | ValidCard$ Card.YouCtrl+Cost.2+Creature")
+	template.additionalCosts.append({"cost_type": "SacrificePermanent", "count": 1, "valid_card": "Creature"})
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_AGGRO, false)
+	card.lieutenant_role = "aggro"
+	var replace: CardData = _runtime_creature(runtime, "Replace payment", GameZone.e.COMBAT_OPPONENT_1, false, 2, 2)
+	_set_lieutenant_budgets(runtime, [1, 0, 0])
+	var destination: GameZone.e = GameZone.e.COMBAT_OPPONENT_1
+	var impossible: bool = runtime.opponent_ai._get_castable_cards([card], destination).is_empty()
+	var fodder: CardData = _runtime_creature(runtime, "Separate sacrifice", GameZone.e.COMBAT_OPPONENT_1, false, 2, 0)
+	var possible: bool = card in runtime.opponent_ai._get_castable_cards([card], destination)
+	var invalid := MatchSelections.CardPlaySelections.new()
+	invalid.replace_target = replace
+	invalid.sacrifice_targets.assign([replace])
+	var rejected: bool = not await runtime.tryPlayCard(card, destination, invalid)
+	var untouched: bool = card.current_zone == GameZone.e.HAND_AGGRO and replace.current_zone == destination \
+		and runtime.data.lieutenant_datas[0].gold.value == 1
+	await runtime.opponent_ai._execute_lieutenant_main_phase(runtime.data.lieutenant_datas[0])
+	var passed: bool = assert_test_true(impossible and possible,
+		"Replace and mandatory sacrifice must have distinct available cards")
+	passed = assert_test_true(rejected and untouched, "Overlapping preselection must fail before spending") and passed
+	passed = assert_test_equal([card.current_zone, replace.current_zone, fodder.current_zone,
+		runtime.data.lieutenant_datas[0].gold.value],
+		[GameZone.e.LOCATION_1_OPPONENT_CAMP, GameZone.e.EXILE_OPPONENT, GameZone.e.GRAVEYARD_OPPONENT, 0],
+		"The Lieutenant must actually pay the affordable Replace and sacrifice costs") and passed
+	runtime.shutdown()
+	return passed
 
 func test_replace_cast_exiles_only_replace_target() -> bool:
 	for scenario: String in ["player_owner", "opponent_owner", "redirected"]:
@@ -7739,8 +8554,11 @@ class _TargetRangePresentation extends _RuntimePresentation:
 	var target_requests: Array[SelectionRequest] = []
 	var target_powers_at_prompt: Array = []
 	var change_power_on_answer: CardData
+	var selection_contexts: Array[String] = []
+	var on_target_answer: Callable
 
 	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
+		selection_contexts.append(request.context)
 		if request.context.begins_with("sacrifice_for_"):
 			selected_cards = payment_cards
 		else:
@@ -7750,6 +8568,8 @@ class _TargetRangePresentation extends _RuntimePresentation:
 		var answer: Variant = await super.select_cards(session, request)
 		if not request.context.begins_with("sacrifice_for_") and change_power_on_answer:
 			change_power_on_answer.power = 1
+		if not request.context.begins_with("sacrifice_for_") and on_target_answer.is_valid():
+			on_target_answer.call()
 		return answer
 
 class _CheckpointTargetPresentation extends _TargetRangePresentation:
@@ -8032,7 +8852,7 @@ func _check_target_range_activated(runtime: MatchRuntime, port: _TargetRangePres
 	ability.exhausts_on_use = true
 	var selections := MatchSelections.CardPlaySelections.new()
 	if not spec["removed"].is_empty():
-		ability.activation_costs = [{"type": "SacrificeAtLocation", "count": spec["removed"].size(),
+		ability.activation_costs = [{"type": "Sacrifice", "location": "Source", "controller": "Any", "count": spec["removed"].size(),
 			"target": "Creature+RangeSubject"}]
 		for index: int in spec["removed"]:
 			selections.sacrifice_targets.append(subjects[index])
@@ -8114,9 +8934,11 @@ func _check_invalid_queued_choice(runtime: MatchRuntime, fields: String) -> bool
 		"Name:Invalid choice fixture\nTypes:Creature\nPower:1\nToughness:20\n" +
 		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Mark\n" +
 		"SVar:Mark$ AddType | ValidCards$ Creature+Subject | Choice$ Player | NumCard$ 2" +
-		fields + " | Types$ Marked | AlternativeResolve$ Fallback\nSVar:Fallback$ AddGold | Amount$ 2")
+		" | Types$ Marked | AlternativeResolve$ Fallback\nSVar:Fallback$ AddGold | Amount$ 2")
 	if not assert_test_true(template != null and template.triggered_abilities.size() == 1, "Invalid bounds fixture must parse"):
 		return false
+	template.triggered_abilities[0].effect_parameters.merge(
+		CardLoaderAL._parse_effect_parameters_from_parts(Array(fields.trim_prefix(" | ").split(" | "))), true)
 	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var subject: CardData = _runtime_creature(runtime, "Invalid choice subject", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	subject.addSubtype("Subject")
@@ -8742,8 +9564,12 @@ func _check_lki_dsl_invalid_numeric(runtime: MatchRuntime) -> bool:
 			["AddType | ValidCards$ Creature | Choice$ Random | NumCard$ Card.SourceTarget.Power | Types$ Marked", "NumCard missing source target"],
 			["Pump | Target$ Self | Pow$ Card.SourceTarget.Power", "PowerBonus missing source target"]]:
 		var template: CardData = CardLoaderAL.parse_card_data("Name:Invalid numeric spell\nTypes:Spell\nE:$ " + spec[0])
+		if "Card.Source.Invalid" in spec[0]:
+			if not assert_test_null(template, "Unsupported formulas must reject the entire definition"):
+				return false
+			continue
 		if not assert_test_true(template != null and template.spell_effects.size() == 1,
-				"Invalid numeric expression must remain an instruction until validation"):
+				"Supported formulas with unavailable targets must be checked at resolution"):
 			return false
 		var instruction: Dictionary = template.spell_effects[0]
 		var ability: Dictionary = {"effect_type": EffectType.type_to_string(instruction["effect_type"]),
@@ -9261,11 +10087,12 @@ func test_lki_lingering_dsl_invalid_options_reject_card() -> bool:
 		["Duplicate binding", "Bind$ NumDmg:Trigger:1 | Bind$ NumDamage:Resolution:2"],
 		["Alias conflict", "AmountFrom$ 1 | Bind$ Amount:Trigger:2"],
 		["Wrong binding type", "Bind$ Amount:Schedule:Literal<text>"],
+		["Invalid bound duration", "Bind$ Duration:Schedule:Literal<Forever>"],
 	]
 	var rejected: Array[bool] = []
 	for item: Array in cases:
 		rejected.append(_lingering_dsl_spell(prefix + item[1], item[0]) == null)
-	return assert_test_equal(rejected, [true, true, true, true, true, true],
+	return assert_test_equal(rejected, [true, true, true, true, true, true, true],
 		"Invalid delayed syntax must reject each card at load time")
 
 func test_lki_lingering_dsl_missing_schedule_binding_is_atomic() -> bool:
@@ -9434,6 +10261,62 @@ func test_lki_compound_cast_selects_two_targets_and_attributes_live_damage() -> 
 	var passed: bool = await _check_lki_compound_cast(runtime, port, "prompted")
 	runtime.shutdown()
 	return passed
+
+func test_lki_compound_target_roles_share_selection_and_dependent_counts() -> bool:
+	for scenario: String in ["prompted", "prompted_other_source", "random", "decline_source", "decline_recipient"]:
+		var port := _TargetRangePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var source: CardData = _runtime_creature(runtime, "Role source", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+		var other_source: CardData = _runtime_creature(runtime, "Other role source", GameZone.e.LOCATION_2_PLAYER_CAMP, true, 1)
+		for candidate: CardData in [source, other_source]:
+			candidate.addSubtype("RoleSource")
+		var recipients: Array[CardData] = []
+		for index: int in range(3):
+			var recipient: CardData = _runtime_creature(runtime, "Role recipient " + str(index),
+				GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+			recipient.addSubtype("RoleRecipient")
+			recipients.append(recipient)
+		var template: CardData = CardLoaderAL.parse_card_data(
+			"Name:Named target roles\nManaCost:1\nTypes:Spell\n" +
+			"E:$ DealDamage | SourceValidTargets$ Creature+RoleSource+YouCtrl" +
+			" | ValidTgts$ Creature+RoleRecipient+OppCtrl | NumCard$ Card.SourceTarget.Power | NumDmg$ 1")
+		var spell: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+		var chosen_source: CardData = other_source if scenario == "prompted_other_source" else source
+		port.queued_target_answers = [
+			null if scenario == "decline_source" else [chosen_source],
+			null if scenario == "decline_recipient" else recipients.slice(0, chosen_source.power)]
+		var result: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN, null,
+			CardCastCoordinator.Mode.PAID, null, null, scenario == "random")
+		var succeeded: bool = scenario in ["prompted", "prompted_other_source", "random"]
+		var records: Array = result.events.filter(func(record: Dictionary) -> bool:
+			return record.get("event_type") == EffectType.Type.DEAL_DAMAGE)
+		if scenario == "random" and not records.is_empty():
+			chosen_source = records[0].get("source")
+		var expected_count: int = chosen_source.power if succeeded and chosen_source else 0
+		var passed: bool = assert_test_equal([result.status, runtime.data.player_gold.value,
+				recipients.map(func(card: CardData) -> int: return card.damage).count(1), records.size()],
+			[OperationResult.Status.COMPLETED if succeeded else OperationResult.Status.DECLINED,
+				2 if succeeded else 3, expected_count, expected_count],
+			"Both roles must share selection/cancellation rules, with recipient count bound after source selection: " + scenario)
+		if succeeded:
+			passed = assert_test_true(records.all(func(record: Dictionary) -> bool:
+				return record.get("source") == chosen_source and chosen_source in [source, other_source] \
+					and record.get("affected_cards", [])[0] in recipients),
+				"Source and recipient bindings must not be interchanged: " + scenario) and passed
+		if scenario in ["prompted", "prompted_other_source"]:
+			passed = assert_test_equal(
+				port.target_requests.map(func(request: SelectionRequest) -> Array:
+					return [request.context, request.effective_min(), request.effective_max()]),
+				[["spell_source_target_Named target roles", 1, 1],
+					["spell_target_Named target roles", expected_count, expected_count]],
+				"Ordered target requests must preserve distinct roles and source-dependent recipient counts") and passed
+		if scenario == "random":
+			passed = assert_test_true(port.target_requests.is_empty(),
+				"Random targeting must apply to both roles without opening prompts") and passed
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
 
 func test_lki_compound_opponent_cast_uses_caster_relative_filters_and_source() -> bool:
 	var port := _LkiSpellPresentation.new()
@@ -9696,7 +10579,7 @@ func test_explicit_targets_revalidate_at_resolution() -> bool:
 	var ability := ActivatedAbility.new(source, EffectType.Type.PUMP)
 	ability.effect_parameters = {"PowerBonus": 2, "ToughnessBonus": 2, "Duration": "EndOfTurn"}
 	ability.targeting_requirements = {"ValidTargets": "Creature"}
-	ability.activation_costs = [{"type": "SacrificeAtLocation", "count": 1, "target": "Creature+YouCtrl"}]
+	ability.activation_costs = [{"type": "Sacrifice", "location": "Source", "controller": "Any", "count": 1, "target": "Creature+YouCtrl"}]
 	ability.exhausts_on_use = true
 	var activation_selections := MatchSelections.CardPlaySelections.new()
 	activation_selections.ability_targets = [ability_target]
@@ -10718,6 +11601,13 @@ class _RuntimePresentation extends MatchPresentation:
 			return await response
 		return selected_index
 
+	func choose_payment(session: InteractionCoordinator.Session, _options: Array[String]) -> int:
+		calls.append("payment")
+		_show(session)
+		if suspended:
+			return await response
+		return selected_index
+
 	func select_cards(session: InteractionCoordinator.Session, request: SelectionRequest) -> Variant:
 		calls.append("selection")
 		request_seen = request
@@ -10732,6 +11622,25 @@ class _RuntimePresentation extends MatchPresentation:
 	func flush_resolved_events() -> void:
 		calls.append("flush")
 
+class _PaymentChoicePresentation extends _RuntimePresentation:
+	var on_payment: Callable
+
+	func choose_payment(session: InteractionCoordinator.Session, options: Array[String]) -> int:
+		var answer: int = await super.choose_payment(session, options)
+		if on_payment.is_valid():
+			on_payment.call()
+		return answer
+
+class _FailedCastCoordinator extends CardCastCoordinator:
+	var attempts: int = 0
+
+	func cast(_card: CardData, _destination: GameZone.e = GameZone.e.UNKNOWN,
+			_selections: MatchSelections.CardPlaySelections = null, _mode: Mode = Mode.PAID,
+			_context: ResolutionContext = null, _parent: InteractionCoordinator.Session = null,
+			_random_targets: bool = false) -> OperationResult:
+		attempts += 1
+		return OperationResult.new(OperationResult.Status.FAILED)
+
 class _XCostPresentation extends _RuntimePresentation:
 	var selected_x: int = 0
 	var maximum_seen: int = -1
@@ -10745,6 +11654,8 @@ class _XCostPresentation extends _RuntimePresentation:
 		calls.append("x")
 		maximum_seen = maximum
 		_show(session)
+		if suspended:
+			return await response
 		return selected_x
 
 class _CastPreparationPresentation extends _RuntimePresentation:
@@ -12405,9 +13316,6 @@ func test_resolution_coordinator_preserves_deferral_stack_and_countdown_order() 
 func test_cast_coordinator_preserves_preselections_payment_and_destination() -> bool:
 	var card: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var selections := MatchSelections.CardPlaySelections.new()
-	var collected: MatchSelections.CardPlaySelections = await game._collectAllPlayerSelections(card, selections)
-	if not assert_test_equal(collected, selections, "Casting facade must preserve the caller's explicit selections"):
-		return false
 	setPlayerGold(99)
 	var gold_before: float = game.game_data.player_gold.getValue()
 	var cost: int = game.runtime.payment.calculateActualCost(card, [], GameZone.e.LOCATION_2_PLAYER_CAMP)
@@ -14071,16 +14979,11 @@ func test_toughness_parser_filters_and_formulas() -> bool:
 	await game.runtime.emit_game_event(TriggeredAbility.GameEventType.CARD_ENTERED_PLAY, card)
 	if not assert_test_equal([card.power, card.toughness], [3, 12], "Triggered effects must parse both bonuses"):
 		return false
-	for shared_helper: bool in [false, true]:
-		var valid_criteria: Dictionary = GameHelper.parseCriteria("Creature+Toughness.12+MinToughness.11+MaxToughness.13") if shared_helper else GameUtility.parseCriteria("Creature+Toughness.12+MinToughness.11+MaxToughness.13")
-		var invalid_criteria: Dictionary = GameHelper.parseCriteria("MaxToughness.10") if shared_helper else GameUtility.parseCriteria("MaxToughness.10")
-		var matches_valid: bool = GameUtility.matchesCardDataCriteria(card, valid_criteria)
-		var matches_invalid: bool = GameUtility.matchesCardDataCriteria(card, invalid_criteria)
-		if not assert_test_true(matches_valid, "Selection criteria must use effective toughness"):
-			return false
-		if not assert_test_false(matches_invalid, "Toughness filter must reject insufficient maximums"):
-			return false
 	var pool: Array[CardData] = [card]
+	if not assert_test_equal(CardFilter.select("Creature+Toughness.12+MinToughness.11+MaxToughness.13", pool), pool, "Selection criteria must use effective toughness"):
+		return false
+	if not assert_test_true(CardFilter.select("MaxToughness.10", pool).is_empty(), "Toughness filter must reject insufficient maximums"):
+		return false
 	if not assert_test_equal(CardFilter.select("Creature+Toughness>10", pool), pool, "Payment filters must support toughness thresholds"):
 		return false
 	if not assert_test_true(game.runtime.abilities.evaluateCondition("Self.Toughness>Self.Power", card,
@@ -19621,13 +20524,10 @@ func test_spell_optional_target_slots_do_not_shift_later_targets() -> bool:
 				game.selection_manager.current_selection.try_select_card(target)
 			game.selection_manager.call_deferred("validate_selection")
 		game.selection_manager.selection_started.connect(select)
-		var selections: MatchSelections.CardPlaySelections = await game._collectAllPlayerSelections(spell)
-		game.selection_manager.selection_started.disconnect(select)
-		if not assert_test_equal(selections.spell_targets, [null, target], "Empty pools and confirmed-empty selections must retain the skipped optional slot"):
-			return false
 		setPlayerGold(10)
-		var result: OperationResult = await game.tryPayAndSelectsForCardPlay(spell, selections)
-		if not assert_test_true(result.success, "A skipped optional effect must not prevent casting"):
+		var played: bool = await game.tryPlayCard(spell)
+		game.selection_manager.selection_started.disconnect(select)
+		if not assert_test_true(played, "A skipped optional effect must not prevent casting"):
 			return false
 		if not assert_test_equal(target.getDamage(), 5, "Paid play must preserve slots rather than heal the mandatory damage target"):
 			return false
@@ -20802,7 +21702,7 @@ func test_sac_here_rejects_duplicate_payment_cards() -> bool:
 	var first: CardData = createCardDataForTest("First SacHere Victim", 2, GameZone.e.COMBAT_PLAYER_1)
 	createCardDataForTest("Second SacHere Victim", 2, GameZone.e.COMBAT_PLAYER_1)
 	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
-	ability.activation_costs = [{"type": "SacrificeAtLocation", "count": 2, "target": "Creature"}]
+	ability.activation_costs = [{"type": "Sacrifice", "location": "Source", "controller": "Any", "count": 2, "target": "Creature"}]
 	ability.effect_parameters = {"Amount": 1}
 	var selections := MatchSelections.CardPlaySelections.new()
 	selections.sacrifice_targets.assign([first, first])

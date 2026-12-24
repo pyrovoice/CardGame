@@ -3,6 +3,24 @@ class_name ViewTestManager
 
 # No @onready - UI references will be set by TestGameRunner
 
+class SceneTransitionProbe extends RefCounted:
+	var next_error: Error = ERR_CANT_OPEN
+	var destinations: Array[String] = []
+	var observed_runs: Array[AdventureRunState] = []
+
+	func change_scene(destination: String) -> Error:
+		destinations.append(destination)
+		observed_runs.append(AdventureRunAL.state)
+		return next_error
+
+class LingeringOriginProbe extends GameScenePresentation:
+	var origins: Array = []
+
+	func capture_combat_lingering_origin(source: CardData, location_index: int) -> Variant:
+		var origin: Variant = super.capture_combat_lingering_origin(source, location_index)
+		origins.append(origin)
+		return origin
+
 class FormationSelectionProbe extends CombatController:
 	var excluded: CardData
 	var requests: int = 0
@@ -38,6 +56,40 @@ func _casting_presentation_probe() -> CastingPresentationProbe:
 	probe.trigger_policy = (game.runtime.presentation as GameScenePresentation).trigger_policy
 	game.runtime.presentation = probe
 	return probe
+
+func _run_payment_choice(completed: Array) -> void:
+	completed.append(await game.runtime.choose_payment(
+		["Pay 1 gold", "Sacrifice this card", "Pay 2 gold", "Sacrifice 2 creatures"], null))
+
+func test_payment_choice_buttons_cancel_and_shutdown_release_modal() -> bool:
+	for scenario: String in ["choose", "cancel", "shutdown"]:
+		var completed: Array = []
+		_run_payment_choice(completed)
+		await game.get_tree().process_frame
+		var picker: CardChoicePicker = game.game_view.card_choice_picker
+		if not assert_test_true(picker.visible and completed.is_empty()
+				and game.interactions.is_busy(), "Payment choice must remain visible and own input until settled"):
+			return false
+		var first: Button = picker._text_options.get_child(0) as Button
+		var second: Button = picker._text_options.get_child(1) as Button
+		if not assert_test_true(first.text == "Pay 1 gold" and second.text == "Sacrifice this card"
+				and picker._text_options.get_child_count() == 4
+				and game.game_view.main_action_button.text == "Cancel",
+				"The existing picker must support text options beyond its three-card layout and offer cancellation"):
+			return false
+		match scenario:
+			"choose":
+				second.pressed.emit()
+			"cancel":
+				game.game_view.main_action_button.pressed.emit()
+			"shutdown":
+				game.runtime.shutdown()
+		await game.get_tree().process_frame
+		var expected: Array = [1] if scenario == "choose" else ([-1] if scenario == "cancel" else [null])
+		if not assert_test_true(completed == expected and not game.interactions.is_busy()
+				and not picker.visible, "Settling or cancelling payment must release its picker and waiter"):
+			return false
+	return true
 
 func _trigger_presentation_fixture(name: String, description: String, split: bool) -> CardData:
 	var execute: String = "A & B" if split else "C"
@@ -380,8 +432,9 @@ func test_own_death_trigger_starts_at_graveyard_anchor() -> bool:
 	return await _wait_for_trigger_release()
 
 func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
-	var port: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	var port := LingeringOriginProbe.new(game)
 	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
+	game.runtime.presentation = port
 	var source: CardData = game.runtime.createCardData(CardLoaderAL.parse_card_data(
 		"Name:Expiring lingering\nTypes:Spell\n" +
 		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ Gain gold. | Effect$ AddGold | Amount$ 1"),
@@ -400,7 +453,12 @@ func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
 	var source_view: Card = game.game_view.combat_zones[0].get_lingering_view(lingering)
 	if not assert_test_not_null(source_view, "The lingering must have a visible source card"):
 		return false
-	var source_position: Vector3 = source_view.card_representation.global_position
+	var origins: Array[Vector3] = []
+	game.trigger_queue.resolvable_added.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry.source_card_data == lingering and entry.presentation_identity:
+			var display: Card = game.prompts._trigger_cards.get(entry.presentation_identity) as Card
+			if display:
+				origins.append(display.global_position))
 	var before: int = game.game_data.player_gold.value
 	var fighter: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
 	fighter.power = 1
@@ -409,7 +467,8 @@ func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
 	_run_post_combat_presentation(completed)
 	var display: Card = await _wait_for_trigger_display()
 	if not assert_test_true(lingering not in location.lingering_effects and display != null
-			and display.global_position.is_equal_approx(source_position)
+			and port.origins.size() == 1 and port.origins[0] is Vector3
+			and origins.size() == 1 and origins[0].is_equal_approx(port.origins[0])
 			and display.getAnimator().current_animation != null and completed.is_empty()
 			and game.game_data.player_gold.value == before,
 			"The removed lingering must animate from its visible origin while combat and its effect are suspended"):
@@ -1956,7 +2015,7 @@ func test_for_those_who_come_after_scene_shows_only_repeat_effect_reminder() -> 
 	if not assert_test_equal([location.lingering_effects.size(), zone._lingering_cards.size()],
 			[1, 1], "Only the repeated death effect should create a visible Lingering card"):
 		return false
-	var reminder: String = "Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location."
+	var reminder: String = "Until the end of turn, whenever a creature you control at this location dies, create a Punglynd Child at this location."
 	var displayed: Card = zone._lingering_cards[0]
 	var camp: GridContainer3D = zone.ally_camp if displayed.cardData.playerControlled else zone.opponent_camp
 	var positions: Dictionary[Card, Vector3] = camp.get_card_positions()
@@ -2033,6 +2092,30 @@ func test_capture_keeps_default_lingering_visible_but_removes_wrath() -> bool:
 		return false
 	return true
 
+func test_graveyard_card_counts_follow_zone_contents() -> bool:
+	var data: GameData = game.game_data
+	var player: Graveyard = game.game_view.get_graveyard(true)
+	var opponent: Graveyard = game.game_view.get_graveyard(false)
+	var player_count: int = data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size()
+	var opponent_count: int = data.get_cards_in_zone(GameZone.e.GRAVEYARD_OPPONENT).size()
+	if not assert_test_equal([player.card_count.text, opponent.card_count.text],
+			[str(player_count), str(opponent_count)], "Both graveyard labels must start with their current counts"):
+		return false
+	var card: CardData = _graveyard_view_creature("Graveyard count fixture", GameZone.e.GRAVEYARD_PLAYER, true)
+	if not assert_test_equal([player.card_count.text, opponent.card_count.text],
+			[str(player_count + 1), str(opponent_count)], "Creating a card updates only its graveyard's count"):
+		return false
+	if not assert_test_true(await game.runtime.execute_move_card(card, GameZone.e.GRAVEYARD_OPPONENT),
+			"The synthetic card must transfer to the other graveyard"):
+		return false
+	if not assert_test_equal([player.card_count.text, opponent.card_count.text],
+			[str(player_count), str(opponent_count + 1)], "A transfer updates both graveyard labels"):
+		return false
+	if not assert_test_true(data.remove_card_from_zone(card), "The synthetic card must leave its graveyard"):
+		return false
+	return assert_test_equal([player.card_count.text, opponent.card_count.text],
+		[str(player_count), str(opponent_count)], "Removing a card restores the original graveyard counts")
+
 func test_graveyard_tracked_exiles_stay_out_of_graveyard_views() -> bool:
 	var runtime: MatchRuntime = game.runtime
 	var graveyard_template: CardData = get_test_card_template("Graveyard")
@@ -2056,7 +2139,9 @@ func test_graveyard_tracked_exiles_stay_out_of_graveyard_views() -> bool:
 			player_tracked.current_zone, opponent_tracked.current_zone,
 			runtime.data.resolve_display_value(player_source, {"Query": "TrackedExileCount"}),
 			runtime.data.resolve_display_value(opponent_source, {"Query": "TrackedExileCount"}),
-		], [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT, "1", "1"],
+			game.game_view.get_graveyard(true).card_count.text,
+			game.game_view.get_graveyard(false).card_count.text,
+		], [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT, "1", "1", "1", "1"],
 			"Each Graveyard must move its creation into controller exile and display one tracked exile"):
 		return false
 	if not assert_test_true(player_tracked in runtime.data.get_cards_in_zone(GameZone.e.EXILE_PLAYER)
@@ -2529,6 +2614,169 @@ func test_meta_tree_screen_hides_locked_nodes_and_selects_trees() -> bool:
 						"View test may remove only its own isolated fixture"):
 					cleanup_passed = false
 	return passed and cleanup_passed
+
+func _transition_run_snapshot(run: AdventureRunState) -> Array:
+	if run == null:
+		return []
+	return [run.phase, run.soulfire, run.exploration_points, run.boss_meter,
+		run.bosses_won, run.active_slot, run.offer.duplicate()]
+
+func _verify_combat_transition_recovery(run: AdventureRunState, won: bool, expected: Array) -> bool:
+	var previous_state: AdventureRunState = AdventureRunAL.state
+	AdventureRunAL.state = run
+	game.game_data.player_life.value = 2 if won else 0
+	var probe: SceneTransitionProbe = SceneTransitionProbe.new()
+	game.scene_transition = probe.change_scene
+	var changes: Array[int] = [0]
+	if run:
+		run.changed.connect(func() -> void: changes[0] += 1)
+	var destination: String = "res://adventure/adventure_ui.tscn" if run else "res://MainMenu/scenes/MainMenu.tscn"
+	game._finish_combat(won)
+	game._finish_combat(won)
+	var committed: Array = _transition_run_snapshot(run)
+	await test_runner.get_tree().process_frame
+	await test_runner.get_tree().process_frame
+	var passed: bool = assert_test_equal(probe.destinations, [destination],
+			"Finishing combat twice must schedule only one navigation attempt")
+	passed = assert_test_true(game.combat_finished and game.outcomes.finished,
+			"Failed navigation must leave combat finished, not playable again") and passed
+	if run:
+		passed = assert_test_equal(committed.slice(0, 5), expected,
+				"The combat result must commit its expected resources and phase before navigation") and passed
+	passed = assert_test_true(is_instance_valid(game._combat_transition_overlay)
+			and game._combat_transition_overlay.visible
+			and game._combat_transition_error.text.contains("Could not open")
+			and not game._combat_transition_retry.disabled,
+			"A failed transition must show a visible error and an enabled retry") and passed
+	if is_instance_valid(game._combat_transition_retry):
+		game._combat_transition_retry.pressed.emit()
+		passed = assert_test_equal(probe.destinations, [destination, destination],
+				"A second failed attempt must retry the same destination") and passed
+		passed = assert_test_false(game._combat_transition_retry.disabled,
+				"Another failure must leave retry available") and passed
+		probe.next_error = OK
+		game._combat_transition_retry.pressed.emit()
+		game._combat_transition_retry.pressed.emit()
+		passed = assert_test_equal(probe.destinations, [destination, destination, destination],
+				"A successful retry must stop further navigation attempts") and passed
+		passed = assert_test_true(not game._combat_transition_overlay.visible
+				and game._combat_transition_retry.disabled,
+				"A successful retry must dismiss recovery and disable repeat activation") and passed
+	# Even compatibility callers must not re-record a conflicting result.
+	passed = assert_test_equal(game._record_combat_result(not won), destination,
+			"The committed result must retain its destination") and passed
+	game._finish_combat(not won)
+	passed = assert_test_equal(_transition_run_snapshot(run), committed,
+			"Repeated failures and successful retry must preserve Soulfire, rewards, boss progress and offer") and passed
+	passed = assert_test_equal(changes[0], 1 if run else 0,
+			"Navigation retries must never report another combat result") and passed
+	game.scene_transition = Callable()
+	AdventureRunAL.state = previous_state
+	return passed
+
+func test_combat_transition_retry_preserves_normal_victory_rewards() -> bool:
+	var run: AdventureRunState = AdventureRunState.new()
+	if not assert_test_true(run.begin_fight(run.offer.find(AdventureRunState.EventKind.FIGHT)),
+			"The normal fight fixture must consume an offered encounter"):
+		return false
+	return await _verify_combat_transition_recovery(run, true,
+		[AdventureRunState.Phase.EXPLORING, 2, 1, 1, 0])
+
+func test_combat_transition_retry_preserves_boss_victory_rewards() -> bool:
+	var run: AdventureRunState = AdventureRunState.new(true)
+	run.active_fight = AdventureRunState.FightKind.MID_BOSS
+	run.boss_meter = 10
+	return await _verify_combat_transition_recovery(run, true,
+		[AdventureRunState.Phase.EXPLORING, 2, 5, 5, 1])
+
+func test_combat_transition_retry_preserves_final_boss_victory() -> bool:
+	var run: AdventureRunState = AdventureRunState.new(true)
+	run.active_fight = AdventureRunState.FightKind.ULTIMATE_BOSS
+	run.bosses_won = 5
+	run.boss_meter = 10
+	return await _verify_combat_transition_recovery(run, true,
+		[AdventureRunState.Phase.WON, 2, 5, 5, 6])
+
+func test_combat_transition_retry_preserves_defeat() -> bool:
+	return await _verify_combat_transition_recovery(AdventureRunState.new(true), false,
+		[AdventureRunState.Phase.LOST, 0, 0, 0, 0])
+
+func test_standalone_combat_transition_retry_returns_to_menu() -> bool:
+	return await _verify_combat_transition_recovery(null, true, [])
+
+func test_adventure_menu_transition_failure_keeps_run_until_retry_succeeds() -> bool:
+	var previous_state: AdventureRunState = AdventureRunAL.state
+	var passed: bool = true
+	for phase: AdventureRunState.Phase in [AdventureRunState.Phase.WON, AdventureRunState.Phase.LOST]:
+		var run: AdventureRunState = AdventureRunState.new()
+		run.phase = phase
+		run.exploration_points = 7
+		AdventureRunAL.state = run
+		var committed: Array = _transition_run_snapshot(run)
+		var packed: PackedScene = load("res://adventure/adventure_ui.tscn")
+		var screen: Control = packed.instantiate()
+		var probe: SceneTransitionProbe = SceneTransitionProbe.new()
+		screen.set("scene_transition", probe.change_scene)
+		test_runner.add_child(screen)
+		var menu: Button = screen.get_node("Layout/Menu")
+		var message: Label = screen.get_node("Layout/Message")
+		menu.pressed.emit()
+		passed = assert_test_true(AdventureRunAL.state == run
+				and _transition_run_snapshot(run) == committed,
+				"Failed menu exit must retain the completed run and all resources") and passed
+		passed = assert_test_true(menu.visible and not menu.disabled
+				and menu.text.contains("Retry") and message.text.contains("Could not open"),
+				"The existing menu exit must present its error and allow retry") and passed
+		probe.next_error = OK
+		menu.pressed.emit()
+		menu.pressed.emit()
+		passed = assert_test_null(AdventureRunAL.state,
+				"Successful menu retry must clear the completed run") and passed
+		passed = assert_test_equal(probe.destinations,
+				["res://MainMenu/scenes/MainMenu.tscn", "res://MainMenu/scenes/MainMenu.tscn"],
+				"Menu retry must navigate once more, ignoring activation after success") and passed
+		passed = assert_test_equal(probe.observed_runs, [run, run],
+				"Run ownership must remain intact until the transition accepts the exit") and passed
+		screen.queue_free()
+		await test_runner.get_tree().process_frame
+	AdventureRunAL.state = previous_state
+	return passed
+
+func test_adventure_failed_combat_entry_retries_without_active_run_menu_exit() -> bool:
+	var previous_state: AdventureRunState = AdventureRunAL.state
+	var run: AdventureRunState = AdventureRunState.new()
+	AdventureRunAL.state = run
+	var packed: PackedScene = load("res://adventure/adventure_ui.tscn")
+	var screen: Control = packed.instantiate()
+	var probe: SceneTransitionProbe = SceneTransitionProbe.new()
+	screen.set("scene_transition", probe.change_scene)
+	test_runner.add_child(screen)
+	var committed: Array = _transition_run_snapshot(run)
+	var menu: Button = screen.get_node("Layout/Menu")
+	# The handler must also reject direct invocation, not merely hide the button.
+	screen.call("_return_to_menu")
+	var passed: bool = assert_test_true(not menu.visible and probe.destinations.is_empty()
+			and AdventureRunAL.state == run,
+			"Exploration must not expose or accept an active-run abandon action")
+	var slot: int = run.offer.find(AdventureRunState.EventKind.FIGHT)
+	screen.call("_enter_event", slot)
+	passed = assert_test_equal(_transition_run_snapshot(run), committed,
+			"Failed combat entry must restore exploration without consuming the event or resources") and passed
+	var message: Label = screen.get_node("Layout/Message")
+	passed = assert_test_true(message.text.contains("Could not open combat") and not menu.visible,
+			"Failed entry must explain recovery without adding an active-run menu exit") and passed
+	probe.next_error = OK
+	screen.call("_enter_event", slot)
+	passed = assert_test_true(run.phase == AdventureRunState.Phase.IN_COMBAT
+			and run.active_slot == slot and AdventureRunAL.state == run,
+			"Retrying the fight must hand the same run to combat") and passed
+	passed = assert_test_equal(probe.destinations,
+			["res://Game/scenes/game_controller.tscn", "res://Game/scenes/game_controller.tscn"],
+			"The fight choice must allow one successful retry after entry fails") and passed
+	screen.queue_free()
+	await test_runner.get_tree().process_frame
+	AdventureRunAL.state = previous_state
+	return passed
 
 func test_progression_combat_bars_and_soulfire_labels() -> bool:
 	var previous_state: AdventureRunState = AdventureRunAL.state
@@ -8243,7 +8491,7 @@ func test_independent_power_toughness_display_and_bonuses() -> bool:
 	var standalone: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
 	game.add_child(standalone)
 	standalone.set_card(data)
-	if not assert_test_true(GameHelper.matchesAllCriteria(card, GameHelper.parseCriteria("Toughness.5+MinToughness.4+MaxToughness.6"), game.runtime), "View filtering must support toughness criteria"):
+	if not assert_test_equal(CardFilter.select("Toughness.5+MinToughness.4+MaxToughness.6", [card.cardData]), [card.cardData], "Filtering the displayed card must support toughness criteria"):
 		return false
 	if not assert_test_equal([card.power_value.text, card.life_value.text, standalone.power_label.text, standalone.toughness_label.text], ["2", "5", "2", "5"], "Displays must use power and toughness independently"):
 		return false

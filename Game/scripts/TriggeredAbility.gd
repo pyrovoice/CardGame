@@ -375,7 +375,8 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 				if not event_view:
 					push_error("TriggeredAbility: death event has no battlefield exit snapshot")
 					return false
-			if not CardFilter.select(valid_card_filter, single_card, cardData, event_view).has(event_card_data):
+			if not CardFilter.select(valid_card_filter, single_card, cardData, event_view,
+					_trigger_filter_evaluation()).has(event_card_data):
 				return false
 	
 	# Check "Condition" field (e.g., "Self.Attacked+ThisTurn")
@@ -388,6 +389,9 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 			return false
 	
 	return true
+
+func _trigger_filter_evaluation() -> Dictionary:
+	return {}
 
 func _matches_transition_zone(zone: GameZone.e, filters: String,
 		source_view: SourceCardView) -> bool:

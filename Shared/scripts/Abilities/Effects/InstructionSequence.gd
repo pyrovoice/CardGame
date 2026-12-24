@@ -29,6 +29,9 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 		return OperationResult.new(OperationResult.Status.FAILED)
 	if not explicit_targets_invalid and not _resolve_power_formulas(parameters, source, game):
 		return OperationResult.new(OperationResult.Status.FAILED)
+	if not explicit_targets_invalid and not parameters.has("Targets") \
+			and parameters.get("Target", "") in TargetResolver.TARGETS:
+		parameters["Targets"] = TargetResolver.resolve_targets(parameters, source, game)
 	# Direct spell/continuation execution does not pass through MatchAbilities.
 	var choice: String = str(parameters.get("Choice", "")).to_lower()
 	if not explicit_targets_invalid and not parameters.has("_SelectValidCardTargets") \
@@ -53,6 +56,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			return OperationResult.new(OperationResult.Status.FAILED)
 		if Effect._player_choice_limits(parameters, count_value, 0).is_empty():
 			return OperationResult.new(OperationResult.Status.FAILED)
+	var execution_context := EffectExecutionContext.new(parameters, source, game)
 	var empty_chosen_pool: bool = false
 	var target_selection_declined: bool = false
 	if not explicit_targets_invalid and parameters.get("_SelectValidCardTargets", false):
@@ -67,10 +71,10 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			return OperationResult.new(OperationResult.Status.FAILED)
 		effect._event_creation_failed = false
 		effect._event_creation_declined = false
-		var optional_selection: bool = parameters.get("Optional", false) or not parameters.get("Mandatory", true)
-		var selected: Array[CardData] = await effect.select_cards_from_list(
-			pool, count_value, choice, str(parameters.get("ValidCards", "card")), "instruction_choice",
-			source, game, optional_selection, context.cancellation, parameters)
+		var request: SelectionRequest = effect.make_selection_request(pool, parameters)
+		if request == null:
+			return OperationResult.new(OperationResult.Status.FAILED)
+		var selected: Array[CardData] = await effect.select_cards(request, choice, execution_context)
 		if context.is_cancelled():
 			return OperationResult.new(OperationResult.Status.CANCELLED)
 		if effect._event_creation_failed:
@@ -96,7 +100,6 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	effect._parse_parameters(parameters, source, game, not explicit_targets_invalid)
 	context.event_owner = effect.event_owner
 	context.owner_role = parameters.get("eventOwnerRole", "")
-	var execution_context: EffectExecutionContext = EffectExecutionContext.new(parameters, source, game)
 	var effect_parameters: Dictionary = EffectExecutionContext.effect_parameters(parameters)
 	var step: OperationResult = OperationResult.new(
 		OperationResult.Status.DECLINED if target_selection_declined else OperationResult.Status.FAILED)
@@ -107,8 +110,8 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			and effect.can_execute(effect_parameters, execution_context):
 		var declined: bool = false
 		for request: SelectionRequest in effect.declare_selections(effect_parameters, execution_context):
-			request.with_source_card(source).with_context("instruction")
-			parameters[request.result_key] = await game.select_cards(request)
+			request.with_context("instruction")
+			parameters[request.result_key] = await execution_context.select_cards(request)
 			effect_parameters[request.result_key] = parameters[request.result_key]
 			if context.is_cancelled():
 				return OperationResult.new(OperationResult.Status.CANCELLED)
@@ -230,8 +233,10 @@ static func _revalidate_explicit_targets(parameters: Dictionary, source: CardDat
 					filter, source, bool(parameters.get(EXPLICIT_TARGET_CASTER_RELATIVE, false)),
 					parameters.get(CardAbility.SOURCE_ZONES))
 			"Battlefield":
-				# Match the pool and filter dialect used when activated targets are selected.
-				eligible_targets = CardFilter.select_battlefield(filter, game.data.get_cards_in_play(), source)
+				var requirement := TargetRequirement.new("resolution_target", filter)
+				requirement.battlefield_only = true
+				requirement.caster_relative = bool(parameters.get(EXPLICIT_TARGET_CASTER_RELATIVE, false))
+				eligible_targets = requirement.pool(source, game, parameters)
 			_:
 				push_warning("InstructionSequence: unknown explicit target pool")
 

@@ -1,8 +1,21 @@
 extends Node
 class_name CardLoader
 
+const DslValidator = preload("res://Game/scripts/CardDslValidator.gd")
 ## Per-card failure state: nested parsers retain their existing return types.
-const INVALID_DELAYED_DSL_META: StringName = &"_card_loader_invalid_delayed_dsl"
+const INVALID_DSL_META: StringName = &"_card_loader_invalid_dsl"
+const DELAYED_CONTROL_FIELDS: Array[String] = [
+	"Bind", "TriggerEvent", "Effect", "TriggerValid", "TriggerLocation", "LingeringText",
+	"Timing", "Recipient", "AmountFrom", "Lifetime", "RemoveOnCapture",
+]
+const PHASE_EVENTS: Dictionary = {
+	"EndOfTurn": TriggeredAbility.GameEventType.END_OF_TURN,
+	"BeginningOfTurn": TriggeredAbility.GameEventType.BEGINNING_OF_TURN,
+	"CardDrawn": TriggeredAbility.GameEventType.CARD_DRAWN,
+	"CardDies": TriggeredAbility.GameEventType.CARD_DIED,
+	"EndOfCombat": TriggeredAbility.GameEventType.END_OF_COMBAT,
+	"FightWon": TriggeredAbility.GameEventType.FIGHT_WON,
+}
 
 enum Archetype {
 	UNKNOWN,
@@ -110,13 +123,17 @@ func parse_card_data(card_text: String) -> CardData:
 				if key in ["SVar", "T", "R", "AA", "A", "K", "E", "S", "CC", "DV", "Q", "AC", "AC$"]:
 					if not properties.has(key):
 						properties[key] = []
-					properties[key].append(value)
+					properties[key].append(value if key == "K" else DslValidator.normalize(value))
 				else:
 					properties[key] = value
 	
 	# Set card properties
 	if "Name" in properties:
 		card_data.cardName = properties["Name"]
+	var dsl_error: String = DslValidator.validate(properties, self)
+	if not dsl_error.is_empty():
+		push_error("CardLoader: " + dsl_error + " on " + card_data.cardName)
+		return null
 	
 	if "ManaCost" in properties:
 		var printed_cost: String = properties["ManaCost"]
@@ -260,10 +277,14 @@ func parse_card_data(card_text: String) -> CardData:
 	
 	# Parse abilities
 	var abilities = parse_abilities(properties, card_data)
-	if card_data.has_meta(INVALID_DELAYED_DSL_META):
+	if card_data.has_meta(INVALID_DSL_META):
 		return null
 	for ability in abilities:
 		if ability:
+			var validation_error: String = DslValidator.validate_ability(ability)
+			if not validation_error.is_empty():
+				push_error("CardLoader: " + validation_error + " on " + card_data.cardName)
+				return null
 			card_data.add_ability(ability)
 	
 	# Add automatic triggered abilities for special keywords
@@ -286,8 +307,14 @@ func parse_card_data(card_text: String) -> CardData:
 	if card_data.hasType(CardData.CardType.SPELL):
 		var svar_effects_for_spell = _build_svar_effects(properties, card_data)
 		card_data.spell_effects = parse_spell_effects(properties, card_data, svar_effects_for_spell)
-		if card_data.has_meta(INVALID_DELAYED_DSL_META):
+		if card_data.has_meta(INVALID_DSL_META):
 			return null
+		for instruction: Dictionary in card_data.spell_effects:
+			var validation_error: String = DslValidator.validate_instruction(
+				instruction["effect_type"], instruction["effect_parameters"])
+			if not validation_error.is_empty():
+				push_error("CardLoader: E: " + validation_error + " on " + card_data.cardName)
+				return null
 	card_data.location_choice = properties.get("LocationChoice", "")
 	card_data.general_timing = properties.get("GeneralTiming", "BeforeLieutenants")
 	if card_data.general_timing not in ["BeforeLieutenants", "AfterLieutenants"]:
@@ -337,7 +364,10 @@ func parse_single_spell_effect(effect_text: String, card_data: CardData, svar_ef
 	
 	# Special handling for CreateDelayedEffect - parse nested effect at load time
 	if effect_type_str == "CreateDelayedEffect":
-		return _parse_create_delayed_effect_dict(parts, card_data)
+		var delayed: Dictionary = _parse_create_delayed_effect_dict(parts, card_data)
+		if not delayed.is_empty():
+			_embed_continuations(delayed["effect_parameters"], svar_effects)
+		return delayed
 	
 	# Standard effect parsing - use shared parameter parser
 	var parameters = _parse_effect_parameters_from_parts(parts)
@@ -353,8 +383,7 @@ func parse_single_spell_effect(effect_text: String, card_data: CardData, svar_ef
 	
 	# Embed sub-ability chain if SVars are available
 	if not svar_effects.is_empty():
-		_embed_alternative_resolve(parameters, svar_effects)
-		_embed_sub_ability_chain(parameters, svar_effects)
+		_embed_continuations(parameters, svar_effects)
 	
 	# Convert to EffectType enum
 	var effect_type = EffectType.string_to_type(effect_type_str)
@@ -376,11 +405,12 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 		if separator < 0:
 			continue
 		var raw_value: String = part.substr(separator + 1)
-		# Most legacy fields consume the character after '$' as a separator.
-		var spaced_value: String = raw_value.substr(1) if not raw_value.is_empty() else ""
+		var spaced_value: String = raw_value.strip_edges()
 		match part.substr(0, separator):
-			"ValidTgts":
+			"ValidTgts", "ValidTargets":
 				parameters["ValidTargets"] = spaced_value
+			"AlternativeValidTgts", "AlternativeValidTargets":
+				parameters["AlternativeValidTargets"] = spaced_value
 			"SourceValidTargets":
 				parameters["SourceValidTargets"] = raw_value.strip_edges()
 			"ValidCards":
@@ -532,8 +562,7 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 				return _invalid_delayed_dsl("duplicate binding for " + binding["parameter"], card_data)
 			bound_parameters[binding["parameter"]] = true
 			specs.append(binding)
-		elif key in ["TriggerEvent", "Effect", "TriggerValid", "TriggerLocation", "LingeringText",
-				"Timing", "Recipient", "AmountFrom", "Lifetime", "RemoveOnCapture"]:
+		elif key in DELAYED_CONTROL_FIELDS:
 			if controls.has(key):
 				return _invalid_delayed_dsl("duplicate " + key, card_data)
 			controls[key] = value
@@ -544,7 +573,7 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 			"ControllerWinsCombat", "CombatCompleted", "PlayerTurnResourcesReady", "OpponentTurnResourcesReady"]:
 		return _invalid_delayed_dsl("unsupported TriggerEvent$ " + trigger_name, card_data)
 	var nested_type: String = controls.get("Effect", "")
-	if not _is_valid_effect_type(nested_type):
+	if not _is_valid_effect_type(nested_type) or not EffectFactory.supports(EffectType.string_to_type(nested_type)):
 		return _invalid_delayed_dsl("unsupported or missing Effect$ " + nested_type, card_data)
 	if controls.get("Timing", "Trigger") not in ["Trigger", "EndOfTurn", "BeginningOfTurn", "NextTurn"]:
 		return _invalid_delayed_dsl("unsupported Timing$", card_data)
@@ -642,7 +671,7 @@ func _parse_delayed_binding(text: String) -> Dictionary:
 	return binding
 
 func _invalid_delayed_dsl(message: String, card: CardData) -> Dictionary:
-	card.set_meta(INVALID_DELAYED_DSL_META, true)
+	card.set_meta(INVALID_DSL_META, true)
 	push_error("CardLoader: CreateDelayedEffect " + message + " on " + card.cardName)
 	return {}
 
@@ -650,7 +679,7 @@ func _invalid_delayed_dsl(message: String, card: CardData) -> Dictionary:
 func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardAbility]:
 	var abilities: Array[CardAbility] = []
 	var svar_effects: Dictionary = _build_svar_effects(properties, card_data)
-	if card_data.has_meta(INVALID_DELAYED_DSL_META):
+	if card_data.has_meta(INVALID_DSL_META):
 		return abilities
 	
 	# Second pass: parse triggered abilities and activated abilities
@@ -662,6 +691,7 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 				if parts[0] == "AB$ SetBaseStats":
 					if parameters.get("Zone", "") != "Graveyard.Controller" or parameters.get("CountValid", "") not in ["Creature", "Card"]:
 						push_error("Unsupported SetBaseStats query: " + line)
+						card_data.set_meta(INVALID_DSL_META, true)
 						continue
 					var base_ability := StaticAbility.new(card_data, EffectType.Type.SET_BASE_STATS)
 					base_ability.effect_parameters = parameters
@@ -669,6 +699,7 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 					continue
 				if parts[0] != "AB$ Pump" or not parameters.has("CountValid") or not (parameters.has("PowerBonus") or parameters.has("ToughnessBonus")):
 					push_error("Unsupported static stat ability: " + line)
+					card_data.set_meta(INVALID_DSL_META, true)
 					continue
 				var ability := StaticAbility.new(card_data, EffectType.Type.PUMP)
 				ability.effect_parameters = parameters
@@ -694,6 +725,8 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 				var replacement_effect = parse_replacement_effect(replacement_line, svar_effects, card_data)
 				if replacement_effect:
 					abilities.append(replacement_effect)
+				else:
+					card_data.set_meta(INVALID_DSL_META, true)
 		elif key == "AA" or key == "A":
 			var activated_lines = properties[key]
 			# Handle both single string and array of strings
@@ -704,6 +737,8 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 				var activated_ability = parse_activated_ability(activated_line, svar_effects, card_data)
 				if activated_ability:
 					abilities.append(activated_ability)
+				else:
+					card_data.set_meta(INVALID_DSL_META, true)
 	
 	return abilities
 
@@ -753,6 +788,8 @@ func _parse_multiple_triggered_abilities(trigger_text: String, svar_effects: Dic
 			ability.presentation_group = presentation_group
 			ability.presentation_member = abilities.size()
 			abilities.append(ability)
+		else:
+			card_data.set_meta(INVALID_DSL_META, true)
 	
 	return abilities
 
@@ -816,10 +853,7 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 		if not svar_data.get("effect_type", "").is_empty():
 			effect_name = svar_data["effect_type"]
 		
-		_embed_alternative_resolve(effect_parameters, svar_effects)
-		
-		# Recursively embed SubAbility$ chain (SubAbility$, FollowUp$, IfPaid$ are all aliases)
-		_embed_sub_ability_chain(effect_parameters, svar_effects)
+		_embed_continuations(effect_parameters, svar_effects)
 	
 	# Set default trigger zone to Battlefield if not specified
 	if not trigger_conditions.has(TriggeredAbility.TriggerCondition.TRIGGER_ZONES):
@@ -853,22 +887,10 @@ func parse_triggered_ability(trigger_text: String, svar_effects: Dictionary, car
 # Helper to parse game event directly from string (for delayed effects)
 func parse_game_event_from_string(event_str: String) -> TriggeredAbility.GameEventType:
 	"""Convert trigger event string to GameEventType enum (e.g., 'EndOfTurn' -> END_OF_TURN)"""
-	match event_str:
-		"EndOfTurn":
-			return TriggeredAbility.GameEventType.END_OF_TURN
-		"BeginningOfTurn":
-			return TriggeredAbility.GameEventType.BEGINNING_OF_TURN
-		"CardDrawn":
-			return TriggeredAbility.GameEventType.CARD_DRAWN
-		"CardDies":
-			return TriggeredAbility.GameEventType.CARD_DIED
-		"EndOfCombat":
-			return TriggeredAbility.GameEventType.END_OF_COMBAT
-		"FightWon":
-			return TriggeredAbility.GameEventType.FIGHT_WON
-		_:
-			push_warning("Unknown trigger event: " + event_str + ", defaulting to EndOfTurn")
-			return TriggeredAbility.GameEventType.END_OF_TURN
+	if PHASE_EVENTS.has(event_str):
+		return PHASE_EVENTS[event_str]
+	push_error("CardLoader: unsupported trigger event " + event_str)
+	return TriggeredAbility.GameEventType.END_OF_TURN
 
 # Helper to convert TriggerType.Type to TriggeredAbility.GameEventType
 func _convert_trigger_type_to_game_event(trigger_type: TriggerType.Type, conditions: Dictionary) -> TriggeredAbility.GameEventType:
@@ -948,19 +970,16 @@ func _build_svar_effects(properties: Dictionary, card_data: CardData = null) -> 
 				}
 	return svar_effects
 
-func _embed_alternative_resolve(params: Dictionary, svar_effects: Dictionary) -> void:
+func _embed_continuations(params: Dictionary, svar_effects: Dictionary) -> void:
+	if params.has("NestedParameters"):
+		_embed_continuations(params["NestedParameters"], svar_effects)
 	var alt_name: String = params.get("alternativeResolve", "")
 	if not alt_name.is_empty() and alt_name in svar_effects:
 		var alt_svar: Dictionary = svar_effects[alt_name]
+		var alt_params: Dictionary = alt_svar.get("parameters", {}).duplicate()
+		_embed_continuations(alt_params, svar_effects)
 		params["alternativeResolve_effect_type"] = alt_svar.get("effect_type", "")
-		params["alternativeResolve_parameters"] = alt_svar.get("parameters", {})
-
-# Recursively embed SubAbility$ (and its IfPaid$/FollowUp$ aliases) into params.
-# Reads params["subAbility"] / params["ifPaid"] / params["followUp"],
-# looks up the referenced SVar, and stores:
-#   params["subAbility_effect_type"]  — the SVar effect type string
-#   params["subAbility_parameters"]   — the SVar parameters (with their own chain embedded)
-func _embed_sub_ability_chain(params: Dictionary, svar_effects: Dictionary) -> void:
+		params["alternativeResolve_parameters"] = alt_params
 	var sub_name: String = params.get("subAbility", "")
 	if sub_name.is_empty():
 		sub_name = params.get("ifPaid", "")    # alias: conditional sub-ability after cost paid
@@ -972,7 +991,7 @@ func _embed_sub_ability_chain(params: Dictionary, svar_effects: Dictionary) -> v
 		return
 	var sub_svar = svar_effects[sub_name]
 	var sub_params: Dictionary = sub_svar.get("parameters", {}).duplicate()
-	_embed_sub_ability_chain(sub_params, svar_effects)  # recurse
+	_embed_continuations(sub_params, svar_effects)
 	params["subAbility_effect_type"] = sub_svar.get("effect_type", "")
 	params["subAbility_parameters"] = sub_params
 
@@ -1037,7 +1056,7 @@ func parse_replacement_effect(replacement_text: String, svar_effects: Dictionary
 		var svar_data = svar_effects[effect_name]
 		effect_parameters = svar_data.get("parameters", {})
 		# Embed the SVar's own SubAbility$ chain (e.g. CreateToken -> SubAbility CreateToken -> ...)
-		_embed_sub_ability_chain(effect_parameters, svar_effects)
+		_embed_continuations(effect_parameters, svar_effects)
 		# Store the complete SVar data so a full-substitution replacement can execute the chain
 		effect_parameters["svar_data"] = svar_data
 		# Use the effect type from SVar
@@ -1111,7 +1130,7 @@ func _create_replacement_effect(source: CardData, event_type_str: String, condit
 	return effect
 
 # Parse a single activated ability
-func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, card_data: CardData) -> ActivatedAbility:
+func parse_activated_ability(activated_text: String, svar_effects: Dictionary, card_data: CardData) -> ActivatedAbility:
 	var effect_type_str: String = ""
 	var activation_costs: Array[Dictionary] = []
 	var activation_cost_options: Array[Array] = []
@@ -1139,38 +1158,16 @@ func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, 
 			target_conditions["ValidCards"] = part.substr(12)
 		elif part.begins_with("ValidCard$"):
 			effect_parameters["ValidCard"] = part.substr(11)
-		elif part.begins_with("ValidTargets$"):
-			target_conditions["ValidTargets"] = part.substr(14)
-		elif part.begins_with("KW$"):
-			effect_parameters["KW"] = part.substr(4)
-		elif part.begins_with("Art$"):
-			effect_parameters["Art"] = part.substr(5).strip_edges()
-		elif part.begins_with("Target$"):
-			effect_parameters["Target"] = part.substr(8).strip_edges()
-		elif part.begins_with("Duration$"):
-			effect_parameters["Duration"] = part.substr(10)
+		elif part.begins_with("ValidTargets$") or part.begins_with("ValidTgts$"):
+			target_conditions.merge(_parse_effect_parameters_from_parts([part]), true)
 		elif part.begins_with("NumTarget$"):
 			effect_parameters["NumTarget"] = part.substr(11)
-		elif part.begins_with("NumCards$"):
-			effect_parameters["NumCards"] = part.substr(10)
-		elif part.begins_with("NumCard$") or part.begins_with("Choice$") \
-				or part.begins_with("ChoiceMode$") or part.begins_with("ChoiceMin$") \
-				or part.begins_with("ChoiceMax$"):
-			effect_parameters.merge(_parse_effect_parameters_from_parts([part]), true)
-		elif part.begins_with("Amount$"):
-			effect_parameters["Amount"] = part.substr(8)
-		elif part.begins_with("PowerBonus$"):
-			effect_parameters["PowerBonus"] = part.substr(12)
-		elif part.begins_with("ToughnessBonus$"):
-			effect_parameters["ToughnessBonus"] = part.substr(16)
 		elif part.begins_with("Description$"):
 			description = part.substr(13)
 		elif part.begins_with("Activator$"):
 			ability_any_player = part.substr(10).strip_edges() == "Any"
-		elif part.begins_with("Alternative"):
-			var alternative_parts: PackedStringArray = part.split("$", false, 1)
-			if alternative_parts.size() == 2:
-				effect_parameters[alternative_parts[0].strip_edges()] = alternative_parts[1].strip_edges()
+		else:
+			effect_parameters.merge(_parse_effect_parameters_from_parts([part]), true)
 	
 	# Validate effect type before converting
 	if effect_type_str.is_empty():
@@ -1183,6 +1180,7 @@ func parse_activated_ability(activated_text: String, _svar_effects: Dictionary, 
 	
 	# Convert effect name to EffectType
 	var effect_type = EffectType.string_to_type(effect_type_str)
+	_embed_continuations(effect_parameters, svar_effects)
 	
 	# Create ActivatedAbility instance
 	var ability = ActivatedAbility.new(card_data, effect_type)
@@ -1241,6 +1239,15 @@ func parse_activation_costs(cost_string: String) -> Array[Dictionary]:
 	for cost_part in cost_parts:
 		if cost_part.is_empty():
 			continue
+		var malformed: bool = cost_part.begins_with("Pay.") and not cost_part.substr(4).is_valid_int()
+		if cost_part.begins_with("Sac<") or cost_part.begins_with("SacHere<"):
+			var content: String = cost_part.substr(cost_part.find("<") + 1).trim_suffix(">")
+			if ":" in content:
+				var fields: PackedStringArray = content.split(":", true, 1)
+				malformed = not fields[0].strip_edges().is_valid_int() or fields[1].strip_edges().is_empty()
+		if malformed:
+			costs.append({"type": "Unknown", "raw": cost_part})
+			continue
 		
 		var cost_data = {}
 		
@@ -1250,7 +1257,9 @@ func parse_activation_costs(cost_string: String) -> Array[Dictionary]:
 			cost_data["target"] = "Self"
 		# Sacrifice a card matching the filter from either side at this card's location.
 		elif cost_part.begins_with("SacHere<") and cost_part.ends_with(">"):
-			cost_data["type"] = "SacrificeAtLocation"
+			cost_data["type"] = "Sacrifice"
+			cost_data["location"] = "Source"
+			cost_data["controller"] = "Any"
 			var inner_content = cost_part.substr(8, cost_part.length() - 9)
 			if ":" in inner_content:
 				var parts = inner_content.split(":", false, 1)
@@ -1296,39 +1305,6 @@ func parse_activation_costs(cost_string: String) -> Array[Dictionary]:
 			costs.append(cost_data)
 	
 	return costs
-
-# Parse effect parameters from SVar text
-func parse_effect_parameters(effect_text: String) -> Dictionary:
-	var parameters: Dictionary = {}
-	var parts = effect_text.split(" | ")
-	
-	for part in parts:
-		part = part.strip_edges()
-		if part.begins_with("TokenScript$"):
-			parameters["TokenScript"] = part.substr(13)
-		elif part.begins_with("Defined$"):
-			parameters["Defined"] = part.substr(9)
-		elif part.begins_with("NumCards$"):
-			parameters["NumCards"] = part.substr(10)
-		elif part.begins_with("Num$"):
-			parameters["Num"] = part.substr(5)
-		elif part.begins_with("Pool$"):
-			parameters["Pool"] = part.substr(6)
-		elif part.begins_with("Type$"):
-			parameters["Type"] = part.substr(6)
-		elif part.begins_with("Amount$"):
-			parameters["Amount"] = part.substr(8)
-		elif part.begins_with("Target$"):
-			parameters["Target"] = part.substr(8)
-		elif part.begins_with("Types$"):
-			parameters["Types"] = part.substr(7)
-		elif part.begins_with("Duration$"):
-			parameters["Duration"] = part.substr(10)
-		elif part.begins_with("Modif$"):
-			parameters["Modif"] = part.substr(7)
-		# Add more parameter parsing as needed
-	
-	return parameters
 
 # Parse additional costs from card properties
 func _is_unsigned_decimal(value: String) -> bool:

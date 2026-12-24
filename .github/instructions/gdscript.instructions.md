@@ -32,6 +32,17 @@ applyTo: "**/*.gd"
 - Derive fallback and continuation parameters through `ResolutionContext.derive_instruction`; declare shared execution metadata in its single binding schema rather than maintaining caller-specific inheritance lists. Supply operation targets, destinations and continuations explicitly.
 - Keep the bound instruction source distinct from an event's damage-attribution source. Use `event.child_event(type, arguments)` when a rule decomposes an operation and needs to preserve both.
 
+## Action Preparation
+- Casting and activated abilities normalize definitions into `ActionRequirements`; keep their lifecycles separate while sharing cost, target and validation components.
+- Compile filter definitions once per action, but evaluate pools and resources against current game state. Reuse those requirements for final pre-payment validation.
+- Compile resolution-choice filters once over the candidate pool and use `select_in_pool_order` to preserve its order. Ordinary `CardFilter.select` retains OR-branch order.
+- Internal payment planners accept normalized `ActionCosts`, not parallel raw cost definitions. Keep `CardCastCoordinator.Mode` through commit/payment; adapt compatibility booleans only at public boundaries.
+- Pass the existing `ActionCosts.Context` through numeric preparation and payment. Build one synchronous payment plan after choices; do not cache approval across prompts or recompute the same plan before committing it.
+- Check budget and Recycle division limits before multiplying supplied X values, including compatibility entries that bypass numeric selection.
+- Bind resolution choices into `SelectionRequest` and dispatch through `EffectExecutionContext`. Share request count and membership validation rather than forwarding individual selection fields.
+- Choose X before dependent targets through `XCost`. Keep its value in the preparation context until payment preflight succeeds; automated choice policy belongs to `OpponentAI`.
+- Keep resolution-only choices at resolution. Source and recipient targets use the same `TargetRequirement` path with explicit named bindings.
+
 ## Queued Effect Presentation
 - Queue ordinary effects through `ResolvableQueue`; its notifications make queuing independently presentable without awaiting or changing gameplay order.
 - Match pending and resolving visuals through `QueuedResolvable.presentation_identity`, never the source card. Only intentionally grouped instructions share a presentation ticket.

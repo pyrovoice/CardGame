@@ -15,7 +15,8 @@ func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> boo
 	# verify at least one valid card exists
 	if parameters.has("ValidCard") and not parameters.has("Targets"):
 		var selection_parameters: Dictionary = _selection_parameters(parameters, context)
-		return not selection_parameters.is_empty() and not _eligible_cards(selection_parameters, context).is_empty()
+		return not selection_parameters.is_empty() and not context.filter_cards(
+			selection_parameters.get("ValidCard", "Card"), _candidate_cards(selection_parameters, context)).is_empty()
 	
 	return true
 
@@ -38,8 +39,8 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 				var scope: InteractionCoordinator.CancellationScope = InteractionCoordinator.CancellationScope.new()
 				scope.parent = resolution.cancellation
 				resolution.cancellation = scope
-			target_cards = await context.filter_and_select(self, _eligible_cards(selection_parameters, context),
-				selection_parameters, "play", "Select Target", optional_selection)
+			target_cards = await context.filter_and_select(self, _candidate_cards(selection_parameters, context),
+				selection_parameters, optional_selection)
 
 	if target_cards.is_empty():
 		print("⚠️ AddTypeEffect: no targets resolved")
@@ -91,7 +92,7 @@ func _selection_parameters(parameters: Dictionary, context: EffectExecutionConte
 		selection_parameters["NumCard"] = context.fights_won(player_side)
 	return selection_parameters
 
-func _eligible_cards(parameters: Dictionary, context: EffectExecutionContext) -> Array[CardData]:
+func _candidate_cards(parameters: Dictionary, context: EffectExecutionContext) -> Array[CardData]:
 	var pool: Array[CardData] = context.cards_in_play()
 	if parameters.get("Location", "") == "Source":
 		var index: int = int(parameters.get("SourceLocationIndex", parameters.get("LocationIndex", -1)))
@@ -103,8 +104,7 @@ func _eligible_cards(parameters: Dictionary, context: EffectExecutionContext) ->
 			return []
 		pool = pool.filter(func(card: CardData) -> bool:
 			return GameZone.location_index_of(card.current_zone) == index)
-	var criteria: Dictionary = GameUtility.parseCriteria(parameters.get("ValidCard", "Card"))
-	return pool.filter(func(card: CardData) -> bool: return GameUtility.matchesCardDataCriteria(card, criteria))
+	return pool
 
 func validate_parameters(parameters: Dictionary) -> bool:
 	return parameters.has("Types")

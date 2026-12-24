@@ -12,48 +12,25 @@ func prepare_explicit_targets(parameters: Dictionary, source: CardData, game: Ma
 	if filter.is_empty() or parameters.has(InstructionSequence.EXPLICIT_TARGET_FILTER) \
 			or context.has(InstructionSequence.EXPLICIT_TARGET_FILTER):
 		return {"success": true, "parameters": {}}
-	var pool: Array[CardData] = CardFilter.select_battlefield(filter, game.data.get_cards_in_play(), source)
 	var values: Dictionary = parameters.duplicate()
 	values.merge(context, true)
 	if not values.has(CardAbility.SOURCE_ZONES):
 		values[CardAbility.SOURCE_ZONES] = Effect.default_source_zones()
-	var constraints: Dictionary = Effect.target_choice_constraints(values, source, game, pool.size())
-	if constraints.is_empty():
+	var requirement := TargetRequirement.new("target", filter, parameters)
+	requirement.battlefield_only = true
+	var request: SelectionRequest = requirement.make_request(source, game, values)
+	if request == null:
 		return {"success": false}
-	var minimum: int = constraints["min"]
-	var maximum: int = constraints["max"]
-	var optional: bool = bool(parameters.get("Optional", false)) \
-		or not bool(parameters.get("Mandatory", true))
-	if minimum > pool.size() and not optional:
+	var controller: int = Effect.source_event_owner(values, source, game)
+	if controller == Effect.GameEventScript.Owner.UNASSIGNED:
 		return {"success": false}
-	var selected: Array[CardData] = []
-	if maximum > 0 and not pool.is_empty():
-		var controller: int = Effect.source_event_owner(values, source, game)
-		if controller == Effect.GameEventScript.Owner.UNASSIGNED:
-			return {"success": false}
-		if controller == Effect.GameEventScript.Owner.OPPONENT or game.presentation.automates_ability_choices():
-			selected.assign(pool.slice(0, maximum))
-		else:
-			var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(maximum) \
-				.with_min_count(minimum).with_max_count(maximum).with_description(filter) \
-				.with_context("target").with_source_card(source)
-			if optional:
-				request.optional()
-			var answer: Variant = await game.select_cards(request)
-			if not answer is Array:
-				return {"success": false}
-			selected.assign(answer)
-	var unique: Array[CardData] = []
-	for card: CardData in selected:
-		if not card or card not in pool or card in unique:
-			push_error("MatchAbilities: invalid explicit target")
-			return {"success": false}
-		unique.append(card)
-	if selected.size() > maximum or (selected.size() < minimum and not (optional and selected.is_empty())):
-		push_error("MatchAbilities: invalid explicit target count")
+	var selected: MatchSelections.SelectionResult = await requirement.select_targets(request, game,
+		TargetRequirement.Policy.FIRST if controller == Effect.GameEventScript.Owner.OPPONENT \
+			or game.presentation.automates_ability_choices() else TargetRequirement.Policy.PROMPT)
+	if not selected.success:
 		return {"success": false}
-	var frozen: Dictionary = constraints["parameters"].duplicate()
-	frozen["Targets"] = selected
+	var frozen: Dictionary = request.result_parameters.duplicate()
+	frozen["Targets"] = selected.cards
 	frozen[InstructionSequence.EXPLICIT_TARGET_FILTER] = filter
 	frozen[InstructionSequence.EXPLICIT_TARGET_POOL] = "Battlefield"
 	return {"success": true, "parameters": frozen}
@@ -104,117 +81,33 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		print("⚠️ Ability is exhausted for ", source_card_data.cardName)
 		return false
 
-	var cost_options := game_context.payment.get_activation_cost_options(activated_ability)
-	if not game_context.payment.canPayAnyActivationCost(activated_ability, source_card_data):
+	var requirements: ActionRequirements = ActionRequirements.for_activation(activated_ability)
+	if requirements == null:
+		return false
+	if not requirements.costs.any(func(costs: ActionCosts) -> bool:
+			return game_context.payment.can_pay_requirements(costs, source_card_data)):
 		print("⚠️ Cannot pay activation costs for ", source_card_data.cardName)
 		return false
 
 	if pre_selections == null:
 		pre_selections = MatchSelections.CardPlaySelections.new()
-		var sacrifice_candidates: Array[CardData] = []
-		var selection_count := -1
-		for cost_option in cost_options:
-			if not game_context.payment.canPayCosts(cost_option, source_card_data):
-				continue
-			for cost in cost_option:
-				if cost.get("type", "") != "SacrificeAtLocation":
-					continue
-				var count: int = cost.get("count", 1)
-				if selection_count < 0:
-					selection_count = count
-				elif selection_count != count:
-					push_error("Alternative SacrificeAtLocation costs must require the same number of cards")
-					return false
-				for candidate in game_context.payment.get_sacrifice_candidates(cost, source_card_data):
-					if candidate not in sacrifice_candidates:
-						sacrifice_candidates.append(candidate)
-		if selection_count > 0:
-			if game_context.presentation.automates_ability_choices():
-				var default_candidates: Array[CardData] = []
-				for option_index in range(cost_options.size() - 1, -1, -1):
-					if not game_context.payment.canPayCosts(cost_options[option_index], source_card_data):
-						continue
-					for cost in cost_options[option_index]:
-						if cost.get("type", "") == "SacrificeAtLocation":
-							var option_candidates := game_context.payment.get_sacrifice_candidates(cost, source_card_data)
-							if option_candidates.size() >= selection_count:
-								default_candidates.assign(option_candidates.slice(0, selection_count))
-								break
-					if not default_candidates.is_empty():
-						break
-				pre_selections.sacrifice_targets.assign(default_candidates)
-			else:
-				var request: SelectionRequest = SelectionRequest.new().with_pool(sacrifice_candidates).with_count(selection_count).with_description("valid creature at this location").with_context("sacrifice_for_" + source_card_data.cardName).with_source_card(source_card_data)
-				var selected: Variant = await game_context.select_cards(request)
-				if not session.is_open or selected == null or selected.size() != selection_count:
-					return false
-				pre_selections.sacrifice_targets.assign(selected)
+		var selected: Dictionary = await game_context.payment.select_sacrifice_requirements(
+			requirements.costs, source_card_data, [], game_context.presentation.automates_ability_choices(), false)
+		if not session.is_open or not selected.get("success", false):
+			return false
+		pre_selections.sacrifice_targets.assign(selected["selected"])
+	var cost_option: int = await game_context.payment.choose_cost_requirements(
+		requirements.costs, source_card_data, pre_selections, game_context.presentation.automates_ability_choices())
+	if not session.is_open or cost_option < 0:
+		return false
+	pre_selections.activation_cost_option = cost_option
 
-	var selects_creature: bool = activated_ability.effect_type in [
-		EffectType.Type.REDIRECT_DAMAGE, EffectType.Type.PUMP
-	]
+	var targets: MatchSelections.SpellTargetBindings = await _prepare_activation_targets(
+		source_card_data, game_context, pre_selections, requirements.targets)
+	if not session.is_open or not targets.success:
+		return false
 	var source_zones: Array = Effect.default_source_zones()
-	var targeting_filter: String = str(activated_ability.targeting_requirements.get(
-		"ValidTargets", activated_ability.targeting_requirements.get("ValidCards", "Creature")))
-	var frozen_target_parameters: Dictionary = {}
 	var source_view: SourceCardView
-	if selects_creature:
-		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)):
-			print("Cannot activate targeted ability outside play")
-			return false
-		var valid_targets: Array[CardData] = CardFilter.select_battlefield(
-			targeting_filter, game_context.data.get_cards_in_play(), source_card_data)
-		var selection_parameters: Dictionary = activated_ability.effect_parameters.duplicate()
-		selection_parameters.merge(activated_ability.targeting_requirements, false)
-		source_view = SourceCardView.resolve(source_card_data, game_context, source_zones)
-		if not source_view:
-			return false
-		selection_parameters["eventOwner"] = Effect.GameEventScript.Owner.PLAYER \
-			if source_view.player_controlled else Effect.GameEventScript.Owner.OPPONENT
-		var constraints: Dictionary = Effect.target_choice_constraints(
-			selection_parameters, source_card_data, game_context, valid_targets.size())
-		if constraints.is_empty():
-			return false
-		var minimum: int = constraints["min"]
-		var maximum: int = constraints["max"]
-		var optional: bool = bool(selection_parameters.get("Optional", false)) \
-			or not bool(selection_parameters.get("Mandatory", true))
-		frozen_target_parameters = constraints["parameters"]
-		if minimum > valid_targets.size() and not optional:
-			print("Cannot activate targeted ability without enough valid targets")
-			return false
-		if pre_selections.ability_targets.is_empty() and not pre_selections.ability_targets_chosen:
-			if maximum == 0:
-				pre_selections.ability_targets_chosen = true
-			elif game_context.presentation.automates_ability_choices():
-				pre_selections.ability_targets.assign(valid_targets.slice(0, maximum))
-				pre_selections.ability_targets_chosen = true
-			else:
-				var request: SelectionRequest = SelectionRequest.new().with_pool(valid_targets) \
-					.with_count(maximum).with_min_count(minimum).with_max_count(maximum) \
-					.with_description("creature").with_context("target").with_source_card(source_card_data)
-				if optional:
-					request.optional()
-				var selected_targets: Variant = await game_context.select_cards(request)
-				if not session.is_open or not selected_targets is Array:
-					return false
-				pre_selections.ability_targets.assign(selected_targets)
-				pre_selections.ability_targets_chosen = true
-		var current_valid_targets: Array[CardData] = CardFilter.select_battlefield(
-			targeting_filter, game_context.data.get_cards_in_play(), source_card_data)
-		var selected_count: int = pre_selections.ability_targets.size()
-		if selected_count > maximum or (selected_count < minimum and not (optional and selected_count == 0)):
-			print("Cannot activate targeted ability with an invalid target")
-			return false
-		var unique_targets: Array[CardData] = []
-		for selected_target: CardData in pre_selections.ability_targets:
-			if not selected_target or selected_target not in current_valid_targets or selected_target in unique_targets:
-				print("Cannot activate targeted ability with an invalid target")
-				return false
-			unique_targets.append(selected_target)
-		if not GameZone.is_in_play(game_context.game_data.get_card_zone(source_card_data)):
-			print("Cannot activate targeted ability after its source leaves play")
-			return false
 
 	var card_name_for_debug = source_card_data.cardName  # Store card name before potential destruction
 	if not session.is_open or not activated_ability.is_available():
@@ -226,34 +119,15 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 	var controller_is_player: bool = source_view.player_controlled
 	var controller_role: String = "" if controller_is_player else source_view.lieutenant_role
 
-	# Prefer the last matching branch so later, more specific alternatives take effect.
-	var payment_info: Dictionary = {}
-	var selected_cost_option := -1
-	for option_index in range(cost_options.size() - 1, -1, -1):
-		if not game_context.payment.canPayCosts(cost_options[option_index], source_card_data):
-			continue
-		var option_payment: Dictionary = game_context.payment.payCosts(cost_options[option_index], source_card_data, pre_selections)
-		if option_payment.get("success", false):
-			payment_info = option_payment
-			selected_cost_option = option_index
-			break
+	var selected_cost_option: int = cost_option
+	var payment_info: Dictionary = game_context.payment.pay_requirements(
+		requirements.costs[selected_cost_option], source_card_data, pre_selections)
 	if not payment_info.get("success", false):
 		print("❌ Failed to pay activation costs for ", card_name_for_debug)
 		return false
 
-	# Execute payment: spend gold
-	if payment_info.gold_to_pay > 0:
-		if not game_context.game_data.spend_gold(payment_info.gold_to_pay, source_card_data):
-			print("❌ Failed to spend gold for activation")
-			return false
-
-	# Execute payment: sacrifice cards
-	for sacrifice_card_data in payment_info.cards_to_sacrifice:
-		var dest_zone = GameZone.e.GRAVEYARD_PLAYER if sacrifice_card_data.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
-		# Starting the payment event pays the cost even if a replacement prevents the move.
-		await game_context.execute_move_card(sacrifice_card_data, dest_zone, GameZone.e.UNKNOWN, -1, "Sacrifice", source_card_data)
-		if not session.is_open:
-			return false
+	if not await _pay_activation(session, source_card_data, game_context, payment_info):
+		return false
 
 	# Execute the ability effect using CardData (which persists even if Card is freed)
 	var effect_context: Dictionary = {
@@ -262,11 +136,7 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		"eventOwner": Effect.GameEventScript.Owner.PLAYER if controller_is_player else Effect.GameEventScript.Owner.OPPONENT,
 		"eventOwnerRole": controller_role,
 	}
-	if selects_creature:
-		effect_context.merge(frozen_target_parameters, true)
-		effect_context["Targets"] = pre_selections.ability_targets.duplicate()
-		effect_context[InstructionSequence.EXPLICIT_TARGET_FILTER] = targeting_filter
-		effect_context[InstructionSequence.EXPLICIT_TARGET_POOL] = "Battlefield"
+	effect_context.merge(requirements.targets.effect_context(targets), true)
 	await executeAbilityEffect(source_card_data, activated_ability, game_context, effect_context)
 	if not session.is_open:
 		return false
@@ -274,6 +144,42 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 
 	print("✅ [ACTIVATED] Completed ability activation")
 	return true
+
+func _prepare_activation_targets(source: CardData, game: MatchRuntime,
+		selections: MatchSelections.CardPlaySelections, requirements: ActionTargets) -> MatchSelections.SpellTargetBindings:
+	if requirements.groups.is_empty():
+		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED)
+	if not GameZone.is_in_play(game.game_data.get_card_zone(source)):
+		print("Cannot activate targeted ability outside play")
+		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
+	var context: Dictionary = {CardAbility.SOURCE_ZONES: Effect.default_source_zones()}
+	if selections.ability_targets.is_empty() and not selections.ability_targets_chosen:
+		var selected: MatchSelections.SpellTargetBindings = await requirements.collect(source, game,
+			TargetRequirement.Policy.FIRST if game.presentation.automates_ability_choices() else TargetRequirement.Policy.PROMPT,
+			context)
+		if not selected.success:
+			return selected
+		selections.ability_targets.assign(selected.target_groups[0])
+		selections.ability_source_targets.assign(selected.source_targets)
+		selections.ability_target_parameters = selected.target_parameters
+		selections.ability_targets_chosen = true
+	if not GameZone.is_in_play(game.game_data.get_card_zone(source)):
+		print("Cannot activate targeted ability after its source leaves play")
+		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
+	var supplied := MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED,
+		[], selections.ability_source_targets, [selections.ability_targets], selections.ability_target_parameters)
+	return requirements.validate(source, game, supplied, context)
+
+func _pay_activation(session: InteractionCoordinator.Session, source: CardData,
+		game: MatchRuntime, payment: Dictionary) -> bool:
+	if payment.gold_to_pay > 0 and not game.game_data.spend_gold(payment.gold_to_pay, source):
+		print("Failed to spend gold for activation")
+		return false
+	var cancellation := ResolutionContext.new()
+	cancellation.cancellation = session.cancellation
+	var cards: Array[CardData] = []
+	cards.assign(payment.cards_to_sacrifice)
+	return await game.payment.pay_permanents(source, cards, null, cancellation)
 
 func executeAbilityEffect(source_card_data: CardData, ability, game_context: MatchRuntime, event_context: Dictionary = {}) -> OperationResult:
 	"""
@@ -422,196 +328,30 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Mat
 	# The instruction sequence validates conditions and handles alternatives.
 	return await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 
-## Replacement Effect System (Legacy - kept for compatibility)
-## New code should use ReplacementEffectManager instead
-
-func onEffectTrigger(effect_context: Dictionary, game_context: MatchRuntime) -> Dictionary:
-	"""Check for replacement effects that modify the given effect"""
-	var modified_context = effect_context.duplicate()
-
-	# Query GameData for cards in play
-	var cards_data = game_context.game_data.get_cards_in_play()
-
-	for card_data in cards_data:
-		if card_data.replacement_abilities.is_empty():
-			continue
-
-		for ability in card_data.replacement_abilities:
-			# Check if this replacement effect applies to the current effect
-			if shouldReplacementEffectApply(ability, effect_context, card_data, game_context):
-				# Apply the replacement effect
-				modified_context = applyReplacementEffect(ability, modified_context, card_data)
-
-	return modified_context
-
-func shouldReplacementEffectApply(replacement_ability: ReplacementAbility, effect_context: Dictionary, replacement_source_data: CardData, game_context: MatchRuntime) -> bool:
-	"""Check if a replacement effect should apply to the current effect"""
-	var effect_type = effect_context.get("effect_type", "")
-	var ability_event_type = replacement_ability.effect_parameters.get("event_type", "")
-
-	# Check if the event type matches using ReplacementType for consistency
-	# Convert both to standardized format for comparison
-	var standardized_effect_type = _standardize_replacement_event_type(effect_type)
-	var standardized_ability_type = _standardize_replacement_event_type(ability_event_type)
-
-	if standardized_ability_type != standardized_effect_type:
+static func is_condition_supported(condition: String) -> bool:
+	for operator: String in [">=", "<=", "==", ">", "<"]:
+		if operator in condition:
+			var sides: PackedStringArray = condition.split(operator, true)
+			return sides.size() == 2 and _condition_reference_supported(sides[0].strip_edges()) \
+				and _condition_reference_supported(sides[1].strip_edges())
+	var parts: PackedStringArray = condition.split("+", true)
+	if parts.size() != 2 or parts[1].is_empty():
 		return false
-
-	# Check ActiveZones condition
-	var conditions = replacement_ability.effect_parameters.get("replacement_conditions", {})
-	var active_zones = conditions.get("ActiveZones", "Any")
-
-	if active_zones != "Any":
-		var replacement_source_zone = game_context.game_data.get_card_zone(replacement_source_data)
-		if active_zones == "Battlefield":
-			if not GameZone.is_in_play(replacement_source_zone):
-				return false
-		elif active_zones == "Hand":
-			if not GameZone.is_hand_zone(replacement_source_zone):
-				return false
-		# Add other zones as needed
-
-	# Check ValidToken condition for token creation
-	if standardized_effect_type == "CreateToken":
-		var valid_token = conditions.get("ValidToken", "Any")
-		if valid_token != "Any":
-			if not isValidTokenCondition(valid_token, effect_context):
-				return false
-
-	return true
-
-# Helper method to standardize replacement event types
-func _standardize_replacement_event_type(event_type: String) -> String:
-	match event_type:
-		"CreateToken", "CREATE_TOKEN":
-			return "CreateToken"
-		_:
-			return event_type
-
-# Helper method to check if a zone condition is met
-func _isZoneConditionMet(zone_condition: String, actual_zone: GameZone.e) -> bool:
-	"""Check if the actual zone meets the specified zone condition"""
-	if zone_condition == "Any":
-		return true
-
-	match zone_condition:
-		"Battlefield":
-			return GameZone.is_in_play(actual_zone)
-		"Hand":
-			return GameZone.is_hand_zone(actual_zone)
-		"Graveyard":
-			return actual_zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]
-		"Deck":
-			return actual_zone in [GameZone.e.DECK_PLAYER, GameZone.e.DECK_OPPONENT]
-		_:
-			return false
-
-func isValidTokenCondition(condition: String, effect_context: Dictionary) -> bool:
-	"""Check if the token being created matches the ValidToken condition"""
-	if condition == "Any":
-		return true
-
-	# Parse condition like "Card.YouCtrl+Creature.Goblin"
-	var conditions = condition.split("+")
-
-	for single_condition in conditions:
-		single_condition = single_condition.strip_edges()
-
-		if single_condition == "Card.YouCtrl":
-			# For now, assume all tokens are created under player control
-			continue
-		elif single_condition.begins_with("Creature."):
-			# Check if token is a creature with specific subtype
-			var required_subtype = single_condition.substr(9)  # Remove "Creature."
-			var token_data = effect_context.get("token_data") as CardData
-
-			if not token_data:
-				return false
-
-			# Check if it's a creature
-			if not token_data.hasType(CardData.CardType.CREATURE):
-				return false
-
-			# Check if it has the required subtype
-			if not token_data.subtypes or not (required_subtype in token_data.subtypes):
-				return false
-
-	return true
-
-func applyReplacementEffect(replacement_ability: ReplacementAbility, effect_context: Dictionary, _replacement_source_data: CardData) -> Dictionary:
-	"""Apply a replacement effect to modify the effect context"""
-	var modified_context = effect_context.duplicate()
-	var effect_params = replacement_ability.effect_parameters
-	var replacement_type = effect_params.get("Type", "")
-
-	match replacement_type:
-		"AddToken":
-			# Add additional tokens to be created
-			var amount_to_add = int(effect_params.get("Amount", "0"))
-			var current_amount = modified_context.get("tokens_to_create", 1)
-			modified_context["tokens_to_create"] = current_amount + amount_to_add
-			print("  Adding ", amount_to_add, " additional token(s). Total: ", modified_context["tokens_to_create"])
-		_:
-			print("  Unknown replacement type: ", replacement_type)
-
-	return modified_context
-
-func executeSpellEffects(card_data: CardData, game_context: MatchRuntime):
-	"""Execute spell effects - handle targeting and effect resolution"""
-	if not card_data.hasType(CardData.CardType.SPELL):
-		print("❌ Tried to execute spell effects on non-spell card: ", card_data.cardName)
-		return
-
-	print("✨ Casting spell: ", card_data.cardName)
-
-	# Get spell effects from the card
-	var spell_effects = card_data.spell_effects
-
-	if spell_effects.is_empty():
-		print("⚠️ Spell has no effects to execute: ", card_data.cardName)
-		return
-
-	# Execute each spell effect
-	for effect in spell_effects:
-		await executeSpellEffect(card_data, effect, game_context)
-
-	print("✨ Finished casting spell: ", card_data.cardName)
-
-func executeSpellEffect(card_data: CardData, effect: Dictionary, game_context: MatchRuntime):
-	"""Execute a single spell effect - converts to enum and calls executeAbilityEffect"""
-	var effect_type_str = effect.get("effect_type", "")
-
-	if effect_type_str.is_empty():
-		print("❌ No effect_type specified for spell effect")
-		return
-
-	# Convert to unified ability format and execute through executeAbilityEffect
-	var ability = {
-		"type": "SpellEffect",
-		"effect_type": effect_type_str,
-			"effect_parameters": effect.get("effect_parameters", {}),
-		"target_conditions": {}
-	}
-
-	await executeAbilityEffect(card_data, ability, game_context)
-
-## Validation and Condition Checking
-## Used by the deprecated trigger system and for card condition validation
-
-func isValidCardCondition(condition: String, triggerSource_data: CardData, abilityOwner_data: CardData) -> bool:
-	"""Check if the trigger source meets the ValidCard condition"""
-	if condition == "Any":
-		return true
-	elif condition == "Card.Self":
-		return triggerSource_data == abilityOwner_data
-	elif condition == "Card.Other":
-		return triggerSource_data != abilityOwner_data
-	else:
-		# Check if it's a subtype condition (e.g., "Goblin")
-		if triggerSource_data and triggerSource_data.subtypes:
-			return condition in triggerSource_data.subtypes
-
+	match parts[0]:
+		"Self.Fought": return parts[1] == "ThisCombat"
+		"Self.Attacked": return parts[1] == "ThisTurn"
+		"Self.IsType": return CardData.isValidCardTypeString(parts[1])
+		"Self.HasSubtype": return true
+		"Self.AloneAtLocation", "Self.InPlay": return parts[1] == "Now"
+		"Self.HasCountdown": return parts[1] == "Active"
 	return false
+
+static func _condition_reference_supported(reference: String) -> bool:
+	if reference.is_valid_int() or reference == "Controller.FightsWonThisTurn":
+		return true
+	var parts: PackedStringArray = reference.split(".", true)
+	return parts.size() == 2 and parts[0] in ["Self", "Target"] \
+		and parts[1] in ["Power", "Toughness", "Cost"]
 
 func evaluateCondition(condition: String, triggeringCard_data: CardData, game: MatchRuntime,
 		compare_card_data: CardData, source_zones: Array) -> bool:

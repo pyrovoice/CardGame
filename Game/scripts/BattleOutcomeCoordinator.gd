@@ -6,6 +6,7 @@ var _game: Game:
 	get:
 		return _game_ref.get_ref() as Game
 var finished: bool = false
+var _recorded_destination: String = ""
 
 func _init(game: Game) -> void:
 	_game_ref = weakref(game)
@@ -57,10 +58,15 @@ func finish(won: bool) -> void:
 	_game.call_deferred("_change_scene_after_combat", destination)
 
 func record_result(won: bool) -> String:
+	# Navigation may fail after the run has already consumed this result.
+	# Keep that committed handoff stable, including for compatibility callers.
+	if not _recorded_destination.is_empty():
+		return _recorded_destination
 	var destination: String = "res://MainMenu/scenes/MainMenu.tscn"
 	if AdventureRunAL.state and AdventureRunAL.state.phase == AdventureRunState.Phase.IN_COMBAT:
 		if not AdventureRunAL.state.finish_fight(won, maxi(0, _game.game_data.player_life.getValue())):
 			push_error("Game: could not report the combat result")
 			return ""
 		destination = "res://adventure/adventure_ui.tscn"
+	_recorded_destination = destination
 	return destination

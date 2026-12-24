@@ -136,6 +136,18 @@ func _present_x(session: InteractionCoordinator.Session, card: CardData, maximum
 		return -1
 	return await _show_prompt(session, presentation.choose_x.bind(card, maximum), -1)
 
+func choose_payment(options: Array[String], source: CardData) -> Variant:
+	return await interactions.run(InteractionCoordinator.Kind.CHOICE,
+		_present_payment.bind(options), source, interactions.current())
+
+func _present_payment(session: InteractionCoordinator.Session, options: Array[String]) -> int:
+	await presentation.flush_resolved_events()
+	if not session.is_open or options.is_empty():
+		return -1
+	if options.size() == 1:
+		return 0
+	return await _show_prompt(session, presentation.choose_payment.bind(options), -1)
+
 ## Legacy selection result: null means no selection. Retain the interaction's
 ## cancellation scope (or ResolutionContext) to distinguish shutdown from decline.
 func select_cards(request: SelectionRequest) -> Variant:
@@ -257,7 +269,7 @@ func tryPayAndSelectsForCardPlay(card: CardData, selections: MatchSelections.Car
 func start_card_selection(request: SelectionRequest) -> Variant:
 	return await select_cards(request)
 
-func _getSpellTargetsIfRequired(card: CardData, preselected: Array[CardData] = []) -> MatchSelections.SpellTargetSelection:
+func _getSpellTargetsIfRequired(card: CardData, preselected: Array[CardData] = []) -> MatchSelections.SpellTargetBindings:
 	return await casting.select_spell_targets(card, preselected)
 
 func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) -> OperationResult:
@@ -395,7 +407,7 @@ func check_effect_condition(condition: String, source_card_data: CardData, sourc
 			return true
 		_:
 			push_warning("Unknown effect condition: ", condition)
-			return true  # Unknown conditions default to passing
+			return false
 
 
 func _process_creature_death(card_data: CardData):

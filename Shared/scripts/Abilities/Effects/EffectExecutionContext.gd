@@ -113,6 +113,12 @@ func cards_for_effect(zone: GameZone.e, parameters: Dictionary) -> Array[CardDat
 func matching_cards(filter: String) -> Array[CardData]:
 	return _game._matches_card_filter(filter)
 
+func filter_cards(filter: String, cards: Array[CardData]) -> Array[CardData]:
+	var compiled: CardFilter.Compiled = CardFilter.compile(filter)
+	if compiled == null:
+		return []
+	return compiled.select_in_pool_order(cards, _source if has_source() else null)
+
 func affected_cards(parameters: Dictionary) -> Array[CardData]:
 	return Effect.resolve_affected(parameters, _source, _game)
 
@@ -156,10 +162,21 @@ func last_drafted_card() -> CardData:
 func choose_card(choices: Array[CardData], optional: bool) -> Variant:
 	return await _game.choose_card(choices, optional, _source)
 
+func select_cards(request: SelectionRequest) -> Variant:
+	request.with_source_card(_source)
+	return await _game.select_cards(request)
+
 func filter_and_select(effect: Effect, cards: Array[CardData], parameters: Dictionary,
-		origin: String, description: String, optional: bool = false) -> Array[CardData]:
-	return await effect.filter_and_select_cards(
-		cards, parameters, origin, description, _source, _game, optional)
+		optional: bool = false) -> Array[CardData]:
+	var valid_card: String = parameters.get("ValidCard", "Card")
+	var filtered_cards: Array[CardData] = filter_cards(valid_card, cards)
+	if filtered_cards.is_empty():
+		print("No valid cards found matching ", valid_card)
+		return []
+	var request: SelectionRequest = effect.make_selection_request(filtered_cards, parameters, optional)
+	if request == null:
+		return []
+	return await effect.select_cards(request, parameters.get("Choice", "Random"), self)
 
 func last_other_in_source_combat() -> CardData:
 	var zone: GameZone.e = source_live_zone()

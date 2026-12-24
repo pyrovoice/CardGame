@@ -106,7 +106,12 @@ static func string_to_type(trigger_string: String) -> Type:
 
 # Get all available trigger type strings (in card file format)
 static func get_all_strings() -> Array[String]:
-	return ["CardDraw", "CardPlayed", "CardEnters", "AttackerDeclaration", "ChangedZone", "Phase", "WouldFight", "CardHealed", "CardChanneled", "CountdownZero", "SubtypeAdded", "DamageTaken"]
+	return ["CardDraw", "CardPlayed", "CardEnters", "AttackerDeclaration", "ChangedZone", "Phase", "Strikes", "CardDies", "Rests", "WouldFight", "CardHealed", "CardChanneled", "CountdownZero", "SubtypeAdded", "DamageTaken"]
+
+static func is_valid_string(value: String) -> bool:
+	return value in get_all_strings() or value in [
+		"StartAttack", "ChangesZone", "CARD_DRAWN", "CARD_PLAYED", "CARD_ENTERS", "CARD_ATTACKS",
+	]
 
 # Check if a trigger type represents a card entering the battlefield
 static func is_battlefield_entry(trigger_type: Type) -> bool:

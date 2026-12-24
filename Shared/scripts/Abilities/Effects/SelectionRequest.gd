@@ -37,6 +37,7 @@ var context: String = ""                    ## Debug / selection_type label pass
 var source_card: CardData = null     ## Effect source; does not request animation
 var casting_card: CardData = null    ## Card being cast — drives casting animation (may be null)
 var preselected: Array[CardData] = [] ## Pre-selected cards that bypass the UI entirely
+var result_parameters: Dictionary = {} ## Count values frozen when this request is prepared.
 var cancellation_target: InteractionCoordinator.CancellationScope ## Optional resolution-local cancellation propagation
 
 # ── Builder methods ───────────────────────────────────────────────────────────
@@ -86,3 +87,18 @@ func effective_min() -> int:
 
 func effective_max() -> int:
 	return max_count if max_count >= 0 else count
+
+func accepts_count(cards: Array) -> bool:
+	return cards.size() <= effective_max() \
+		and (cards.size() >= effective_min() or (is_optional and cards.is_empty()))
+
+func accepts_cards(cards: Array) -> bool:
+	var seen: Dictionary = {}
+	for card: Variant in cards:
+		if not card is CardData or card not in pool or seen.has(card):
+			return false
+		seen[card] = true
+	return true
+
+func accepts(cards: Array) -> bool:
+	return accepts_count(cards) and accepts_cards(cards)

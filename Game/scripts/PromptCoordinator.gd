@@ -36,7 +36,8 @@ func cancel() -> void:
 func choose_card(items: Array[CardData], dismissible: bool, source: CardData) -> Variant:
 	return await _game.runtime.choose_card(items, dismissible, source)
 
-func present_choice(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool) -> int:
+func present_choice(session: InteractionCoordinator.Session, items: Array[CardData], dismissible: bool,
+		labels: Array[String] = []) -> int:
 	var picker: CardChoicePicker = _game.game_view.card_choice_picker
 	var completion: Array[int] = []
 	var observer: Callable = func(index: int) -> void: completion.append(index)
@@ -47,8 +48,9 @@ func present_choice(session: InteractionCoordinator.Session, items: Array[CardDa
 	# Release buttons before dismissing on shutdown, which can resume this waiter.
 	session.add_cleanup(picker.skip)
 	_game.game_view.set_session_action_buttons(session,
-		{"text": "Skip", "callback": _skip_choice.bind(session)} if dismissible else null, null)
-	picker.show_choices(items, dismissible)
+		{"text": "Cancel" if not labels.is_empty() else "Skip",
+			"callback": _skip_choice.bind(session)} if dismissible else null, null)
+	picker.show_choices(items, dismissible, labels)
 	if completion.is_empty() and session.is_open:
 		await picker.choice_made
 	return completion[0] if not completion.is_empty() else -1

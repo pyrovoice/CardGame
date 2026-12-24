@@ -13,6 +13,10 @@ func choose_x(_session: InteractionCoordinator.Session, _card: CardData, _maximu
 	push_error("MatchPresentation: choosing X requires a presentation policy")
 	return -1
 
+func choose_payment(_session: InteractionCoordinator.Session, _options: Array[String]) -> int:
+	push_error("MatchPresentation: choosing payment requires a presentation policy")
+	return -1
+
 ## Scene-free clients default to the rightmost legal column.
 func choose_combat_column(_session: InteractionCoordinator.Session, _card: CardData, _zone: GameZone.e, columns: Array[int]) -> int:
 	return columns.back()

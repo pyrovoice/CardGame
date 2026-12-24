@@ -6,7 +6,7 @@ signal selection_cancelled()
 signal selection_started()  # Emitted when selection UI is shown and ready
 signal selection_updated(description: String, can_validate: bool)  # Emitted each time selection state changes
 
-const SpellTargetSelection = MatchSelections.SpellTargetSelection
+const SpellTargetBindings = MatchSelections.SpellTargetBindings
 const CardPlaySelections = MatchSelections.CardPlaySelections
 
 var current_selection: RefCounted = null  # PlayerSelection

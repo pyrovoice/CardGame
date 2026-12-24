@@ -17,6 +17,13 @@ func _init(game_instance: MatchRuntime):
 	game_instance.game_data.game_reset.connect(_reset_general_usage)
 	game_instance.game_data.game_reset.connect(_reset_recycle_failures)
 
+func choose_x(card: CardData, maximum: int, targets: ActionTargets) -> int:
+	for value: int in range(maximum, card.min_x - 1, -1):
+		if targets.can_prepare(card, game, value):
+			return value
+	print("OpponentAI: no feasible X for ", card.cardName)
+	return -1
+
 func _reset_recycle_failures() -> void:
 	_recycle_failure_turn = -1
 	_recycle_failures.clear()
@@ -251,13 +258,7 @@ func _get_castable_cards(hand_cards: Array[CardData], destination: GameZone.e) -
 	for card: CardData in hand_cards:
 		if _recycle_failures.has(card):
 			continue
-		if card.x_cost_count > 0:
-			var budget: int = game.game_data.get_gold_pool(card).getValue()
-			if game.payment.maximum_affordable_x(card, budget, [], destination) < 0:
-				continue
-		var cost: int = game.payment.calculateActualCost(card, [], destination)
-		if game.game_data.has_gold(cost, card) and game.payment.canMeetCastingConditions(card, destination):
-			# TODO: Add more complex castability checks (additional costs, etc.)
+		if game.payment.canPayCard(card, destination):
 			castable.append(card)
 	
 	return castable

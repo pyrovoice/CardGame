@@ -3,6 +3,10 @@ extends Control
 const GAME_SCENE: String = "res://Game/scenes/game_controller.tscn"
 const MENU_SCENE: String = "res://MainMenu/scenes/MainMenu.tscn"
 
+# Optional navigation adapter with the same Error contract as SceneTree.
+var scene_transition: Callable
+var _menu_exit_complete: bool = false
+
 @onready var status: Label = $Layout/Status
 @onready var message: Label = $Layout/Message
 @onready var offer_container: HBoxContainer = $Layout/Offer
@@ -86,17 +90,33 @@ func _challenge_boss() -> void:
 		_open_combat(run)
 
 func _open_combat(run: AdventureRunState) -> void:
-	var result: Error = get_tree().change_scene_to_file(GAME_SCENE)
+	var result: Error = _change_scene(GAME_SCENE)
 	if result != OK:
 		push_error("Adventure: unable to open combat: %s" % error_string(result))
 		run.cancel_fight()
-		message.text = "Could not open combat."
+		message.text = "Could not open combat. Try the fight again."
 
 func _destroy_event(slot: int) -> void:
 	AdventureRunAL.state.destroy_event(slot)
 
 func _return_to_menu() -> void:
-	AdventureRunAL.clear_run()
-	var result: Error = get_tree().change_scene_to_file(MENU_SCENE)
+	var run: AdventureRunState = AdventureRunAL.state
+	# This is an exit for completed runs, not an active-run abandon action.
+	if _menu_exit_complete or (run and run.phase != AdventureRunState.Phase.WON \
+			and run.phase != AdventureRunState.Phase.LOST):
+		return
+	var result: Error = _change_scene(MENU_SCENE)
 	if result != OK:
 		push_error("Adventure: unable to open main menu: %s" % error_string(result))
+		message.text = "Could not open the main menu. Your run is kept. Try returning again."
+		menu_button.text = "Retry return to main menu"
+		return
+	_menu_exit_complete = true
+	menu_button.disabled = true
+	if AdventureRunAL.state == run:
+		AdventureRunAL.clear_run()
+
+func _change_scene(destination: String) -> Error:
+	if scene_transition.is_valid():
+		return scene_transition.call(destination)
+	return get_tree().change_scene_to_file(destination)

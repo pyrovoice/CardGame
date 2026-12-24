@@ -17,7 +17,7 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 		return []
 
 func validate_parameters(parameters: Dictionary) -> bool:
-	return parameters.has("Target")
+	return parameters.get("Target") == "Self"
 
 func get_description(parameters: Dictionary) -> String:
 	var target = parameters.get("Target", "Self")

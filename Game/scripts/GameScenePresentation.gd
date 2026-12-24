@@ -48,6 +48,12 @@ func select_cards(session: InteractionCoordinator.Session, request: SelectionReq
 		return null
 	return await _game.prompts.present_selection(session, request)
 
+func choose_payment(session: InteractionCoordinator.Session, options: Array[String]) -> int:
+	await _flush_movements()
+	if not session.is_open:
+		return -1
+	return await _game.prompts.present_choice(session, [], true, options)
+
 func choose_combat_column(session: InteractionCoordinator.Session, card: CardData, zone: GameZone.e, columns: Array[int]) -> int:
 	await _flush_movements()
 	if not session.is_open:

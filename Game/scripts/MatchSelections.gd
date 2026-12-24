@@ -1,23 +1,42 @@
 extends RefCounted
 class_name MatchSelections
 
-class SpellTargetSelection:
+class SelectionResult:
 	var status: OperationResult.Status
+	var cards: Array[CardData] = []
+	var success: bool:
+		get:
+			return status == OperationResult.Status.COMPLETED
+
+	func _init(p_status: OperationResult.Status, p_cards: Array[CardData] = []) -> void:
+		status = p_status
+		cards = p_cards.duplicate()
+
+class SpellTargetBindings:
+	var _selection: SelectionResult
+	var status: OperationResult.Status:
+		get:
+			return _selection.status
+		set(value):
+			_selection.status = value
 	# One slot per targeting effect; null preserves a skipped optional effect.
-	var targets: Array[CardData] = []
+	var targets: Array[CardData]:
+		get:
+			return _selection.cards
+		set(value):
+			_selection.cards = value
 	# Parallel slots for optional, independent source-power targets.
 	var source_targets: Array[CardData] = []
 	var target_groups: Array = []
 	var target_parameters: Array[Dictionary] = []
 	var success: bool:
 		get:
-			return status == OperationResult.Status.COMPLETED
+			return _selection.success
 
 	func _init(p_status: OperationResult.Status, p_targets: Array[CardData] = [],
 			p_source_targets: Array[CardData] = [], p_target_groups: Array = [],
 			p_target_parameters: Array[Dictionary] = []) -> void:
-		status = p_status
-		targets = p_targets.duplicate()
+		_selection = SelectionResult.new(p_status, p_targets)
 		source_targets = p_source_targets.duplicate()
 		target_groups = p_target_groups.duplicate(true)
 		target_parameters = p_target_parameters.duplicate(true)
@@ -26,14 +45,17 @@ class SpellTargetSelection:
 class CardPlaySelections:
 	var additional_cost_selections: Array[CardData] = []  # Cards to sacrifice/pay additional costs (deprecated - use specific arrays)
 	var replace_target: CardData = null  # Target for Replace mechanism (if using Replace casting)
-	var sacrifice_targets: Array[CardData] = []  # Cards to sacrifice for SacrificePermanent costs
+	var sacrifice_targets: Array[CardData] = []  # Explicit sacrifice choices for casting or activation
 	var spell_targets: Array[CardData] = []  # Targeting-effect slots; null skips an optional effect.
 	var spell_source_targets: Array[CardData] = []  # Independent source-power targets, parallel to spell_targets.
 	var spell_target_groups: Array = []
 	var spell_target_parameters: Array[Dictionary] = []
 	var ability_targets: Array[CardData] = []
+	var ability_source_targets: Array[CardData] = []
+	var ability_target_parameters: Array[Dictionary] = []
 	## Distinguishes a deliberately empty target set from an unfilled selection.
 	var ability_targets_chosen: bool = false
+	var activation_cost_option: int = -1
 	var x_value: int = -1
 	var cancelled: bool = false
 	var failure_status: OperationResult.Status = OperationResult.Status.DECLINED
@@ -65,6 +87,7 @@ class CardPlaySelections:
 		"""Check if any selections have been made"""
 		return (additional_cost_selections.size() > 0 or
 				replace_target != null or
+				activation_cost_option >= 0 or
 				sacrifice_targets.size() > 0 or
 				spell_targets.size() > 0 or
 				spell_source_targets.size() > 0)

@@ -331,6 +331,8 @@ func setup(is_headless: bool = false) -> void:
 		interactions.changed.connect(_on_draw_cancellation_changed)
 	for hand_zone: GameZone.e in LIEUTENANT_HAND_ZONES:
 		_sync_lieutenant_hand_count(hand_zone)
+	for zone: GameZone.e in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+		_sync_graveyard_count(zone)
 	for zone: CombatZone in combat_zones:
 		zone.bind_background_model(data, combat_zones.find(zone))
 		var combat_window := VisualOverflowWindow.new()
@@ -393,6 +395,8 @@ func _on_combat_positions_changed(zone: GameZone.e) -> void:
 func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool) -> void:
 	if GameZone.is_combat_zone(zone):
 		refresh_combat_strength_totals()
+	if zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+		_sync_graveyard_count(zone)
 	if not added and zone in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_COMMANDER]:
 		_pending_hand_draws.erase(card)
 	if zone not in LIEUTENANT_HAND_ZONES:
@@ -427,6 +431,10 @@ func _sync_lieutenant_hand_count(zone: GameZone.e) -> void:
 			count -= 1
 	combat_zones[index].lieutenant_hand_count_label.text = str(count)
 
+func _sync_graveyard_count(zone: GameZone.e) -> void:
+	var count: int = (get_parent() as Game).game_data.get_cards_in_zone(zone).size()
+	get_graveyard(zone == GameZone.e.GRAVEYARD_PLAYER).set_card_count(count)
+
 func _on_draw_cancellation_changed() -> void:
 	for card: CardData in _pending_hand_draws.keys():
 		var pending: Dictionary = _pending_hand_draws[card]
@@ -447,6 +455,8 @@ func _on_game_reset() -> void:
 	_cancel_all_lieutenant_draws()
 	for zone: GameZone.e in LIEUTENANT_HAND_ZONES:
 		_sync_lieutenant_hand_count(zone)
+	for zone: GameZone.e in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
+		_sync_graveyard_count(zone)
 
 func _cancel_all_lieutenant_draws() -> void:
 	for card: CardData in _pending_lieutenant_draws.keys():

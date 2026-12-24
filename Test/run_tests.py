@@ -19,6 +19,22 @@ PREFIX = "CARDGAME_TEST_RESULT:"
 TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
 EXPECTED_ERRORS = {
+    **{
+        ("view", name): Counter({"ERROR: Game: could not leave combat: Can't open": 2})
+        for name in [
+            "test_combat_transition_retry_preserves_normal_victory_rewards",
+            "test_combat_transition_retry_preserves_boss_victory_rewards",
+            "test_combat_transition_retry_preserves_final_boss_victory",
+            "test_combat_transition_retry_preserves_defeat",
+            "test_standalone_combat_transition_retry_returns_to_menu",
+        ]
+    },
+    ("view", "test_adventure_menu_transition_failure_keeps_run_until_retry_succeeds"): Counter({
+        "ERROR: Adventure: unable to open main menu: Can't open": 2,
+    }),
+    ("view", "test_adventure_failed_combat_entry_retries_without_active_run_menu_exit"): Counter({
+        "ERROR: Adventure: unable to open combat: Can't open": 1,
+    }),
     ("controller", "test_lki_choice_invalid_bounds_fail_without_effect"): Counter({
         "ERROR: Effect: invalid ChoiceMode 'other'": 1,
         "ERROR: Effect: ChoiceMin cannot be negative": 1,
@@ -33,17 +49,57 @@ EXPECTED_ERRORS = {
         "ERROR: InstructionSequence: effect source does not match its bound source": 1,
     }),
     ("controller", "test_lki_dsl_invalid_numeric_expressions_fail_without_effects"): Counter({
-        "ERROR: InstructionSequence: invalid numeric value 'Card.Source.Invalid' for NumCard": 1,
-        "ERROR: InstructionSequence: invalid numeric value 'Card.Source.Invalid' for PowerBonus": 1,
+        "ERROR: CardLoader: E: invalid numeric expression 'Card.Source.Invalid' in NumCard on Invalid numeric spell": 1,
+        "ERROR: CardLoader: E: invalid numeric expression 'Card.Source.Invalid' in Pow on Invalid numeric spell": 1,
         "ERROR: InstructionSequence: could not resolve Card.SourceTarget.Power for effect": 2,
+    }),
+    ("controller", "test_dsl_contract_rejects_unknown_instructions_and_cycles"): Counter({
+        "ERROR: CardLoader: E: unsupported field 'Bogus' on Strict fixture": 1,
+        "ERROR: CardLoader: T: unsupported or missing Mode 'Unknown' on Strict fixture": 1,
+        "ERROR: CardLoader: T: unknown Execute 'Missing' on Strict fixture": 1,
+        "ERROR: CardLoader: cyclic SVar reference at 'Loop' on Strict fixture": 1,
+        "ERROR: CardLoader: E: invalid boolean in 'Mandatory' on Strict fixture": 1,
+        "ERROR: CardLoader: E: unsupported effect 'Discard' on Strict fixture": 1,
+        "ERROR: CardLoader: A: unsupported activation cost 'Pay.not_a_number' on Strict fixture": 1,
+        "ERROR: CardLoader: A: unsupported activation cost 'Sac<bad:Creature>' on Strict fixture": 1,
+        "ERROR: CardLoader: E: invalid choice bound in 'ChoiceMin' on Strict fixture": 1,
+        "ERROR: CardLoader: E: inconsistent choice bounds on Strict fixture": 1,
+        "ERROR: CardLoader: E: invalid or missing required parameters for CreateToken on Strict fixture": 1,
+        "ERROR: CardLoader: invalid or missing required parameters for CreateToken on Strict fixture": 2,
+        "ERROR: CardLoader: E: delayed invalid or missing required parameters for CreateToken on Strict fixture": 1,
+        "ERROR: CardLoader: E: invalid or missing required parameters for Destroy on Strict fixture": 1,
+        "ERROR: CardLoader: E: unsupported Target 'Opponent' on Strict fixture": 2,
+        "ERROR: CardLoader: E: invalid or missing required parameters for Cast on Strict fixture": 1,
+        "ERROR: CardLoader: E: unknown SVar 'Missing' in SubAbility on Strict fixture": 1,
+        "ERROR: CardLoader: E: invalid numeric expression 'rubbish' in Pow on Strict fixture": 1,
+        "ERROR: CardLoader: E: unknown SVar 'Missing' in IfPaid on Strict fixture": 1,
+        "ERROR: CardLoader: E: conflicting continuation fields 'SubAbility' and 'IfPaid' on Strict fixture": 1,
+        "ERROR: CardLoader: E: subAbility: alternativeResolve: invalid or missing required parameters for CreateToken on Strict fixture": 1,
+        "ERROR: CardLoader: T: unsupported trigger condition 'Self.Unknown+Now' on Strict fixture": 1,
+    }),
+    ("controller", "test_dsl_contract_validates_casting_conditions_before_loading"): Counter({
+        "ERROR: CardLoader: CC: invalid casting condition 'InPlayCount<=not-a-number:Creature' on Invalid casting condition fixture": 3,
+        "ERROR: CardLoader: CC: invalid casting condition 'LocationCount>=1:Card.Unknown' on Invalid casting condition fixture": 3,
+    }),
+    ("controller", "test_dsl_contract_validates_effect_zones_before_loading"): Counter({
+        **{
+            f"ERROR: CardLoader: E: unsupported zone '{zone}' in {field} on Invalid effect zone fixture": 1
+            for field in ["Origin", "Destination", "AlternativeOrigin", "AlternativeDestination"]
+            for zone in ["Bogus", "Graveyard.Any", "Graveyard.Player.Opponent", "Graveyard."]
+        },
+        "ERROR: CardLoader: A: unsupported zone 'Bogus' in Origin on Invalid effect zone fixture": 1,
+        "ERROR: CardLoader: SVar Move: unsupported zone 'Bogus' in Destination on Invalid effect zone fixture": 1,
+        "ERROR: CardLoader: E: unsupported zone 'Bogus' in Origin on Invalid effect zone fixture": 2,
+        "ERROR: CardLoader: E: unsupported zone 'Bogus' in Destination on Invalid effect zone fixture": 2,
     }),
     ("controller", "test_lki_lingering_dsl_invalid_options_reject_card"): Counter({
         "ERROR: CardLoader: CreateDelayedEffect invalid Bind$ Amount:Soon:1 on Invalid phase": 1,
         "ERROR: CardLoader: CreateDelayedEffect duplicate Timing on Duplicate option": 1,
-        "ERROR: CardLoader: CreateDelayedEffect unsupported field Bogus on Unknown option": 1,
+        "ERROR: CardLoader: E: unsupported field 'Bogus' on Unknown option": 1,
         "ERROR: CardLoader: CreateDelayedEffect duplicate binding for NumDamage on Duplicate binding": 1,
         "ERROR: CardLoader: CreateDelayedEffect AmountFrom$ conflicts with Bind$ Amount on Alias conflict": 1,
         "ERROR: CardLoader: CreateDelayedEffect invalid Bind$ Amount:Schedule:Literal<text> on Wrong binding type": 1,
+        "ERROR: CardLoader: CreateDelayedEffect invalid Bind$ Duration:Schedule:Literal<Forever> on Invalid bound duration": 1,
     }),
     ("controller", "test_lki_lingering_dsl_missing_schedule_binding_is_atomic"): Counter({
         "ERROR: LingeringEffect: could not bind Amount at SCHEDULE": 1,
@@ -73,13 +129,6 @@ EXPECTED_ERRORS = {
     ("controller", "test_zone_cleanup_rejected_moves_are_atomic"): Counter({
         "ERROR: GameData.move_card: Cannot move to UNKNOWN or invalid zone": 1,
         "ERROR: GameData.add_card_to_zone: Cannot add to UNKNOWN or invalid zone": 1,
-    }),
-    ("controller", "test_replacement_filters_reject_unsupported_syntax"): Counter({
-        "ERROR: ReplacementEffect: unsupported filter criterion Card.Unsupported": 2,
-        "ERROR: ReplacementEffect: invalid numeric filter Cost.invalid": 1,
-        "ERROR: ReplacementEffect: invalid numeric filter Power.invalid": 1,
-        "ERROR: ReplacementEffect: unsupported filter criterion ": 1,
-        "ERROR: ReplacementEffect: unsupported filter criterion Name<Missing": 1,
     }),
 }
 

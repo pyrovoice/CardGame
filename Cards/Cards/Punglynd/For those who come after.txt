@@ -3,7 +3,7 @@ Color:Red
 Rarity:Common
 Types:Spell
 ManaCost:1
-E:$ CreateDelayedEffect | TriggerEvent$ CardDies | TriggerValid$ Creature | TriggerLocation$ Source | LingeringText$ Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location. | Effect$ CreateToken | TokenScript$ Punglynd Child
+E:$ CreateDelayedEffect | TriggerEvent$ CardDies | TriggerValid$ Creature+YouCtrl | TriggerLocation$ Source | LingeringText$ Until the end of turn, whenever a creature you control at this location dies, create a Punglynd Child at this location. | Effect$ CreateToken | TokenScript$ Punglynd Child
 E:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ AddType | ValidCard$ SourceCtrl+Token+Name<Punglynd Child>+!Grown-up | Choice$ Random | NumCard$ FightsWonThisTurn | Location$ Source | Types$ Grown-up | Duration$ Permanent
-CardText:Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location.
+CardText:Until the end of turn, whenever a creature you control at this location dies, create a Punglynd Child at this location.
 At the end of turn, randomly choose up to one ungrown Punglynd Child token you control at this location for each fight you won this turn. They grow up.

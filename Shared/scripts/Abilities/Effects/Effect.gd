@@ -5,6 +5,7 @@ class_name Effect
 ## Effects construct event data; the shared resolver and rules perform state changes.
 
 const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+const DURATIONS: Array[String] = ["Permanent", "EndOfTurn", "EndOfCombat"]
 var _event_creation_failed: bool = false
 var _event_creation_declined: bool = false
 var event_owner: GameEventScript.Owner
@@ -324,6 +325,8 @@ static func resolve_power_formula(value: String, source: CardData, game: MatchRu
 		if parameters.has("BoundSourceCardData") and parameters["BoundSourceCardData"] != source:
 			return null
 		var source_view: SourceCardView = resolve_source_view(parameters, source, game)
+		if source_view and source_view.is_live and parameters.has(XCost.CONTEXT_VALUE):
+			return source.power_for_x(int(parameters[XCost.CONTEXT_VALUE]))
 		return source_view.power if source_view else null
 	return null
 
@@ -368,6 +371,13 @@ static func source_event_owner(parameters: Dictionary, source: CardData,
 ## @param is_player_controlled: bool - Whether the source card is player controlled (used when no explicit suffix)
 ## @return: GameZone.e - The specific zone enum value
 static func parse_destination(destination_str: String, is_player_controlled: bool) -> GameZone.e:
+	var zone: GameZone.e = try_parse_destination(destination_str, is_player_controlled)
+	if zone != GameZone.e.UNKNOWN:
+		return zone
+	push_warning("Effect.parse_destination: unknown destination '" + destination_str + "', defaulting to Battlefield")
+	return GameZone.e.LOCATION_1_PLAYER_CAMP if is_player_controlled else GameZone.e.LOCATION_1_OPPONENT_CAMP
+
+static func try_parse_destination(destination_str: String, is_player_controlled: bool) -> GameZone.e:
 	# Handle explicit .Player / .Opponent / .Controller suffix
 	var explicit_player: bool = is_player_controlled
 	var zone_name: String = destination_str
@@ -396,98 +406,65 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 		"Exile":
 			return GameZone.e.EXILE_PLAYER if explicit_player else GameZone.e.EXILE_OPPONENT
 		_:
-			push_warning("Effect.parse_destination: unknown destination '" + destination_str + "', defaulting to Battlefield")
-			return GameZone.e.LOCATION_1_PLAYER_CAMP if explicit_player else GameZone.e.LOCATION_1_OPPONENT_CAMP
+			return GameZone.e.UNKNOWN
 
-## Return all in-play cards matching ValidCard$, selected per Choice$/NumCard$.
-## Choice$ Random (default) picks without UI; Choice$ Player triggers selection UI.
-func get_affected_cards(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false) -> Array[CardData]:
-	var all_in_play: Array[CardData] = game_context.game_data.get_cards_in_play()
-	return await filter_and_select_cards(all_in_play, parameters, "play", "Select Target", source_card_data, game_context, optional_selection)
-
-## Sync check: true if any in-play card matches the ValidCard$ filter.
-## Use this in can_execute overrides to avoid the async cost of get_affected_cards.
-func _has_valid_affected_cards(parameters: Dictionary, game_context: MatchRuntime) -> bool:
-	var valid_card: String = parameters.get("ValidCard", "")
-	if valid_card.is_empty():
-		return true
-	var criteria = GameUtility.parseCriteria(valid_card)
-	for card in game_context.game_data.get_cards_in_play():
-		if GameUtility.matchesCardDataCriteria(card, criteria):
-			return true
-	return false
-
-## Select cards from a filtered list based on choice type
-## @param filtered_cards: Array[CardData] - Cards available for selection
-## @param num_to_select: int - Number of cards to select
-## @param choice_type: String - Selection method: "Random", "Player", or default (first N)
-## @param valid_card_type: String - Type description for UI (e.g., "Creature")
-## @param selection_context: String - Context for UI (e.g., "Move Card")
-## @param source_card_data: CardData - The card that is the source of this effect
-## @param game_context: MatchRuntime - The game context for accessing game state
-## @return: Array[CardData] - Selected cards
-func select_cards_from_list(filtered_cards: Array[CardData], num_to_select: int, choice_type: String, valid_card_type: String, _selection_context: String, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false, cancellation_target: InteractionCoordinator.CancellationScope = null, selection_parameters: Dictionary = {}) -> Array[CardData]:
-	var selected_cards: Array[CardData] = []
-	var choice: String = choice_type.to_lower()
-	if choice != "player" and (selection_parameters.has("ChoiceMode") \
-			or selection_parameters.has("ChoiceMin") or selection_parameters.has("ChoiceMax")):
+func make_selection_request(pool: Array[CardData], parameters: Dictionary,
+		optional_selection: bool = false) -> SelectionRequest:
+	var choice: String = str(parameters.get("Choice", "Random")).to_lower()
+	if choice != "player" and (parameters.has("ChoiceMode") \
+			or parameters.has("ChoiceMin") or parameters.has("ChoiceMax")):
 		push_error("Effect: choice count controls require Choice$ Player")
 		_event_creation_failed = true
-		return []
-
-	if choice == "random":
-		# Shuffle and take first N cards
-		filtered_cards.shuffle()
-		for i: int in range(mini(maxi(num_to_select, 0), filtered_cards.size())):
-			selected_cards.append(filtered_cards[i])
-	elif choice == "player":
-		var limits: Dictionary = _player_choice_limits(selection_parameters, num_to_select, filtered_cards.size())
+		return null
+	var count: int = parameters.get("NumCard", 1)
+	var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(count) \
+		.with_description(parameters.get("ValidCard", parameters.get("ValidCards", "Card"))) \
+		.with_context("instruction_choice")
+	request.cancellation_target = ResolutionContext.from_parameters(parameters).cancellation
+	if optional_selection or bool(parameters.get("Optional", false)) or not bool(parameters.get("Mandatory", true)):
+		request.optional()
+	if choice == "player":
+		var limits: Dictionary = _player_choice_limits(parameters, count, pool.size())
 		if limits.is_empty():
 			_event_creation_failed = true
-			return []
-		var minimum: int = limits["min"]
-		var maximum: int = limits["max"]
-		if minimum > filtered_cards.size() or maximum == 0:
-			return []
-		var request: SelectionRequest = SelectionRequest.new()\
-				.with_pool(filtered_cards)\
-				.with_count(maximum)\
-				.with_min_count(minimum)\
-				.with_max_count(maximum)\
-				.with_description(valid_card_type)\
-				.with_context("instruction_choice")\
-				.with_source_card(source_card_data)
-		request.cancellation_target = cancellation_target
-		if optional_selection:
-			request.optional()
-		var result: Variant = await game_context.select_cards(request)
-		_event_creation_declined = result == null or (optional_selection and result is Array and result.is_empty())
-		# Match cancellation is distinguished from decline by the resolution context.
-		if result == null:
-			return []
-		if not result is Array or result.size() > maximum \
-				or (result.size() < minimum and not (optional_selection and result.is_empty())):
-			push_error("Effect: invalid player choice count")
-			_event_creation_failed = true
-			return []
-		for card: Variant in result:
-			if not card is CardData or card not in filtered_cards or card in selected_cards:
-				push_error("Effect: invalid player choice card")
-				_event_creation_failed = true
-				return []
-			selected_cards.append(card)
-	else:
-		# Default: take first N cards
-		for i: int in range(mini(maxi(num_to_select, 0), filtered_cards.size())):
-			selected_cards.append(filtered_cards[i])
-	
+			return null
+		request.with_count(limits["max"]).with_min_count(limits["min"]).with_max_count(limits["max"])
+	return request
+
+func select_cards(request: SelectionRequest, choice: String, context: EffectExecutionContext) -> Array[CardData]:
+	if choice.to_lower() == "player":
+		return await _select_player_cards(request, context)
+	var candidates: Array[CardData] = request.pool.duplicate()
+	if choice.to_lower() == "random":
+		candidates.shuffle()
+	return candidates.slice(0, mini(maxi(request.count, 0), candidates.size()))
+
+func _select_player_cards(request: SelectionRequest, context: EffectExecutionContext) -> Array[CardData]:
+	if request.effective_min() > request.pool.size() or request.effective_max() == 0:
+		return []
+	var result: Variant = await context.select_cards(request)
+	_event_creation_declined = result == null or (request.is_optional and result is Array and result.is_empty())
+	if result == null:
+		return []
+	if not result is Array or not request.accepts_count(result):
+		push_error("Effect: invalid player choice count")
+		_event_creation_failed = true
+		return []
+	if not request.accepts_cards(result):
+		push_error("Effect: invalid player choice card")
+		_event_creation_failed = true
+		return []
+	var selected_cards: Array[CardData] = []
+	selected_cards.assign(result)
 	return selected_cards
 
 ## ChoiceMin/ChoiceMax narrow, never replace, the selected mode's range.
-static func _player_choice_limits(parameters: Dictionary, requested: int, pool_size: int) -> Dictionary:
+static func _player_choice_limits(parameters: Dictionary, requested: int, pool_size: int,
+		report_errors: bool = true) -> Dictionary:
 	var mode: String = str(parameters.get("ChoiceMode", "Exact")).to_lower()
 	if mode not in ["exact", "upto", "atleast"]:
-		push_error("Effect: invalid ChoiceMode '" + mode + "'")
+		if report_errors:
+			push_error("Effect: invalid ChoiceMode '" + mode + "'")
 		return {}
 	var lower_bound: int = 0
 	var upper_bound: int = -1
@@ -496,11 +473,13 @@ static func _player_choice_limits(parameters: Dictionary, requested: int, pool_s
 			continue
 		var value: Variant = parameters[key]
 		if not value is int and not (value is String and value.is_valid_int()):
-			push_error("Effect: " + key + " must resolve to a nonnegative integer")
+			if report_errors:
+				push_error("Effect: " + key + " must resolve to a nonnegative integer")
 			return {}
 		var number: int = int(value)
 		if number < 0:
-			push_error("Effect: " + key + " cannot be negative")
+			if report_errors:
+				push_error("Effect: " + key + " cannot be negative")
 			return {}
 		if key == "ChoiceMin":
 			lower_bound = number
@@ -514,20 +493,21 @@ static func _player_choice_limits(parameters: Dictionary, requested: int, pool_s
 	if upper_bound >= 0:
 		maximum = mini(maximum, upper_bound)
 	if minimum > maximum:
-		push_error("Effect: inconsistent player choice bounds")
+		if report_errors:
+			push_error("Effect: inconsistent player choice bounds")
 		return {}
 	return {"min": minimum, "max": mini(maximum, pool_size)}
 
 ## Bind target counts when targets are selected, not when the effect resolves.
 ## Return both the frozen values and the same constraints used for card choices.
 static func target_choice_constraints(parameters: Dictionary, source: CardData,
-		game: MatchRuntime, pool_size: int) -> Dictionary:
+		game: MatchRuntime, pool_size: int, report_errors: bool = true) -> Dictionary:
 	var values: Dictionary = {}
 	for key: String in ["NumCard", "ChoiceMode", "ChoiceMin", "ChoiceMax"]:
 		if parameters.has(key):
 			values[key] = parameters[key]
 	for key: String in ["eventOwner", "eventOwnerRole", "ResolutionContext", "PreviousResult",
-			"PowerSourceTarget", "BoundSourceCardData", CardAbility.SOURCE_ZONES]:
+			"PowerSourceTarget", "BoundSourceCardData", CardAbility.SOURCE_ZONES, XCost.CONTEXT_VALUE]:
 		if parameters.has(key):
 			values[key] = parameters[key]
 	if not values.has(CardAbility.SOURCE_ZONES):
@@ -541,7 +521,7 @@ static func target_choice_constraints(parameters: Dictionary, source: CardData,
 	if not requested is int:
 		push_error("Effect: target count must resolve to an integer")
 		return {}
-	var limits: Dictionary = _player_choice_limits(values, requested, pool_size)
+	var limits: Dictionary = _player_choice_limits(values, requested, pool_size, report_errors)
 	if limits.is_empty():
 		return {}
 	var frozen: Dictionary = {"NumCard": requested}
@@ -549,50 +529,3 @@ static func target_choice_constraints(parameters: Dictionary, source: CardData,
 		if values.has(key):
 			frozen[key] = values[key]
 	return {"parameters": frozen, "min": limits["min"], "max": limits["max"]}
-
-## Filter and select cards from a list based on effect parameters
-## Handles ValidCard filtering and Choice selection.
-## @param cards_to_filter: Array[CardData] - Source cards to filter
-## @param parameters: Dictionary - Effect parameters (ValidCard, Choice, NumCard, etc.)
-## @param origin_zone_str: String - Zone name for error messages
-## @param selection_context: String - Context for UI (e.g., "Move Card")
-## @param source_card_data: CardData - The card that is the source of this effect
-## @param game_context: MatchRuntime - The game context for accessing game state
-## @return: Array[CardData] - Filtered and selected cards (empty if none found or cancelled)
-func filter_and_select_cards(cards_to_filter: Array[CardData], parameters: Dictionary, origin_zone_str: String, selection_context: String, source_card_data: CardData, game_context: MatchRuntime, optional_selection: bool = false) -> Array[CardData]:
-	var valid_card: String = parameters.get("ValidCard", "Card")
-	var choice_type: String = parameters.get("Choice", "Random")
-	var num_cards: int = parameters.get("NumCard", 1)
-	optional_selection = optional_selection or bool(parameters.get("Optional", false)) \
-		or not bool(parameters.get("Mandatory", true))
-	
-	# Filter cards by ValidCard criteria using GameUtility's filtering
-	var criteria = GameUtility.parseCriteria(valid_card)
-	var filtered_cards: Array[CardData] = []
-	for card_data in cards_to_filter:
-		if GameUtility.matchesCardDataCriteria(card_data, criteria):
-			filtered_cards.append(card_data)
-	
-	if filtered_cards.is_empty():
-		print("⚠️ No valid cards found in ", origin_zone_str, " matching ", valid_card)
-		return []
-	
-	# Limit number of cards to available cards
-	var cards_to_select: int = num_cards if choice_type.to_lower() == "player" \
-		else mini(maxi(num_cards, 0), filtered_cards.size())
-	
-	# Select cards using the selection method
-	var selected_cards = await select_cards_from_list(
-		filtered_cards,
-		cards_to_select,
-		choice_type,
-		valid_card,
-		selection_context,
-		source_card_data,
-		game_context,
-		optional_selection,
-		ResolutionContext.from_parameters(parameters).cancellation,
-		parameters
-	)
-	
-	return selected_cards

@@ -160,6 +160,13 @@ var decks: DeckCoordinator:
 	get:
 		return runtime.decks
 var outcomes := BattleOutcomeCoordinator.new(self)
+# Optional navigation adapter; it returns Error and never records combat results.
+var scene_transition: Callable
+var _combat_destination: String = ""
+var _combat_navigation_complete: bool = false
+var _combat_transition_retry: Button
+var _combat_transition_error: Label
+var _combat_transition_overlay: CanvasLayer
 var casting: CardCastCoordinator:
 	get:
 		return runtime.casting
@@ -518,9 +525,53 @@ func _record_combat_result(won: bool) -> String:
 	return outcomes.record_result(won)
 
 func _change_scene_after_combat(destination: String) -> void:
-	var result: Error = get_tree().change_scene_to_file(destination)
+	if _combat_navigation_complete:
+		return
+	_combat_destination = destination
+	if is_instance_valid(_combat_transition_retry):
+		_combat_transition_retry.disabled = true
+	var result: Error = scene_transition.call(destination) if scene_transition.is_valid() \
+		else get_tree().change_scene_to_file(destination)
 	if result != OK:
 		push_error("Game: could not leave combat: %s" % error_string(result))
+		_show_combat_transition_error(result)
+		return
+	_combat_navigation_complete = true
+	if is_instance_valid(_combat_transition_overlay):
+		_combat_transition_overlay.hide()
+
+func _retry_combat_transition() -> void:
+	# Do not call finish() or record_result(): the outcome is already committed.
+	_change_scene_after_combat(_combat_destination)
+
+func _show_combat_transition_error(result: Error) -> void:
+	if not is_instance_valid(_combat_transition_overlay):
+		_combat_transition_overlay = CanvasLayer.new()
+		_combat_transition_overlay.name = "CombatTransitionRecovery"
+		_combat_transition_overlay.layer = 100
+		add_child(_combat_transition_overlay)
+		var background: ColorRect = ColorRect.new()
+		background.color = Color(0.0, 0.0, 0.0, 0.9)
+		background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_combat_transition_overlay.add_child(background)
+		var center: CenterContainer = CenterContainer.new()
+		center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_combat_transition_overlay.add_child(center)
+		var layout: VBoxContainer = VBoxContainer.new()
+		center.add_child(layout)
+		_combat_transition_error = Label.new()
+		_combat_transition_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		layout.add_child(_combat_transition_error)
+		_combat_transition_retry = Button.new()
+		_combat_transition_retry.text = "Retry navigation"
+		_combat_transition_retry.pressed.connect(_retry_combat_transition)
+		layout.add_child(_combat_transition_retry)
+	var target: String = "Adventure" if _combat_destination == "res://adventure/adventure_ui.tscn" else "the main menu"
+	_combat_transition_error.text = "Combat finished. Could not open %s (%s).\nYour result is kept. Retry to continue." % [
+		target, error_string(result)]
+	_combat_transition_overlay.show()
+	_combat_transition_retry.disabled = false
+	_combat_transition_retry.grab_focus()
 
 func _exit_tree() -> void:
 	if game_data.fight_wins_changed.is_connected(_on_fight_wins_changed):
@@ -751,10 +802,7 @@ func _matches_card_filter(filter: String, possible_cards: Array[CardData] = [], 
 	var pool: Array[CardData] = possible_cards if not possible_cards.is_empty() else game_data.get_cards_in_play()
 	return CardFilter.select(filter, pool, source_card)
 
-func _collectAllPlayerSelections(card_data: CardData, pre_selections: MatchSelections.CardPlaySelections = null) -> MatchSelections.CardPlaySelections:
-	return await casting.collect_selections(card_data, pre_selections)
-
-func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[CardData] = []) -> MatchSelections.SpellTargetSelection:
+func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[CardData] = []) -> MatchSelections.SpellTargetBindings:
 	return await casting.select_spell_targets(card_data, preselected_targets)
 
 func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: MatchSelections.CardPlaySelections, pay_cost: bool = true, destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:

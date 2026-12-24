@@ -46,9 +46,9 @@ const DEFINITIONS: Dictionary = {
 		"CardText:When CARDNAME enters, create a 1/1 Goblin creature token at the same location."),
 	"goblin boss": (
 		"Name:Goblin Boss\nTypes:Legendary Creature Goblin\nPower:5\nToughness:5\n" +
-		"CC:$ ControlPermanent | ValidCard$ Card.YouCtrl+Goblin | MinCount 4\n" +
+		"CC:$ Card.YouCtrl+Goblin\n" +
 		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Goblin | Count 2\n" +
-		"CardText:Cast CARDNAME only if you control 4 or more Goblin permanents. As an additional cost to cast CARDNAME, sacrifice 2 Goblin permanents you control."),
+		"CardText:Cast CARDNAME only if you control a Goblin permanent. As an additional cost to cast CARDNAME, sacrifice 2 Goblin permanents you control."),
 	"growth": (
 		"Name:Growth\nManaCost:1\nTypes:Spell\n" +
 		"E:$ Pump | ValidTgts$ Creature | PowerBonus$ 3 | ToughnessBonus$ 3 | Duration$ EndOfTurn | SpellDescription$ Target creature gets +3/+3 this turn."),
@@ -146,9 +146,9 @@ const DEFINITIONS: Dictionary = {
 		"E:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Location$ Source | LingeringText$ Play only at a location with danger 5 or greater where the player controls four or more creatures. At the end of this turn, destroy all creatures at that location. Remove this effect if the location is captured. | RemoveOnCapture$ True | Effect$ Destroy | Affected$ Card.AllCreaturesAtSourceLocation"),
 	"for those who come after": (
 		"Name:For those who come after\nColor:Red\nRarity:Common\nTypes:Spell\nManaCost:1\n" +
-		"E:$ CreateDelayedEffect | TriggerEvent$ CardDies | TriggerValid$ Creature | TriggerLocation$ Source | LingeringText$ Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location. | Effect$ CreateToken | TokenScript$ Punglynd Child\n" +
+		"E:$ CreateDelayedEffect | TriggerEvent$ CardDies | TriggerValid$ Creature+YouCtrl | TriggerLocation$ Source | LingeringText$ Until the end of turn, whenever a creature you control at this location dies, create a Punglynd Child at this location. | Effect$ CreateToken | TokenScript$ Punglynd Child\n" +
 		"E:$ CreateDelayedEffect | TriggerEvent$ EndOfTurn | Effect$ AddType | ValidCard$ SourceCtrl+Token+Name<Punglynd Child>+!Grown-up | Choice$ Random | NumCard$ FightsWonThisTurn | Location$ Source | Types$ Grown-up | Duration$ Permanent\n" +
-		"CardText:Until the end of turn, whenever a creature at this location dies, create a Punglynd Child at this location.\n" +
+		"CardText:Until the end of turn, whenever a creature you control at this location dies, create a Punglynd Child at this location.\n" +
 		"At the end of turn, randomly choose up to one ungrown Punglynd Child token you control at this location for each fight you won this turn. They grow up."),
 	"crumbling skeleton": (
 		"Name:Crumbling Skeleton\nManaCost:2\nTypes:Creature Skeleton\nPower:1\nToughness:1\n" +

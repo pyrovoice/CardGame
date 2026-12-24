@@ -140,67 +140,12 @@ func _matches_valid_token(context: Dictionary, source_view: SourceCardView) -> b
 
 func _matches_filter(card: CardData, filter: String, player_controlled: bool, is_token: bool,
 		owner_known: bool = true, source_player_controlled: bool = false) -> bool:
-	for part: String in filter.split("+"):
-		if not _matches_filter_part(card, part.strip_edges(), player_controlled, is_token,
-				owner_known, source_player_controlled):
-			return false
-	return true
-
-func _matches_filter_part(card: CardData, part: String, player_controlled: bool,
-		is_token: bool, owner_known: bool, source_player_controlled: bool) -> bool:
-	if part.begins_with("!"):
-		if not _valid_filter_part(part.substr(1)):
-			return false
-		if not owner_known and part.trim_prefix("!") in ["Card.YouCtrl", "YouCtrl", "Card.OppCtrl", "OppCtrl"]:
-			return false
-		return not _matches_filter_part(card, part.substr(1), player_controlled, is_token,
-			owner_known, source_player_controlled)
-	if not _valid_filter_part(part):
-		return false
-	match part:
-		"Any", "Card":
-			return true
-		"Card.Self":
-			return card == source_card_data
-		"Card.Other", "Other":
-			return card != source_card_data
-		"Card.YouCtrl", "YouCtrl":
-			return owner_known and player_controlled == source_player_controlled
-		"Card.OppCtrl", "OppCtrl":
-			return owner_known and player_controlled != source_player_controlled
-		"Token":
-			return is_token
-		"NonToken":
-			return not is_token
-	if part.begins_with("Creature."):
-		return card.hasType(CardData.CardType.CREATURE) and card.hasSubtype(part.substr(9))
-	var criteria: Dictionary = GameUtility.parseCriteria(part)
-	if CardData.isValidCardTypeString(part):
-		criteria["subtypes"] = []
-		criteria["card_types"] = [part]
-	return GameUtility.matchesCardDataCriteria(card, criteria)
-
-func _valid_filter_part(part: String) -> bool:
-	if part.begins_with("!"):
-		return _valid_filter_part(part.substr(1))
-	if part in ["Any", "Card", "Card.Self", "Card.Other", "Other", "Card.YouCtrl", "YouCtrl", "Card.OppCtrl", "OppCtrl"]:
-		return true
-	for prefix: String in ["Cost.", "MinCost.", "MaxCost.", "Power.", "MinPower.", "MaxPower."]:
-		if part.begins_with(prefix):
-			var value: String = part.substr(prefix.length())
-			if value.is_valid_int() and int(value) >= 0:
-				return true
-			push_error("ReplacementEffect: invalid numeric filter " + part)
-			return false
-	if part.begins_with("Creature.") and part.length() > 9:
-		return true
-	if part.begins_with("Name<") and part.ends_with(">") and part.length() > 6:
-		return true
-	if part.is_empty() or part.contains(".") or part.contains("<") or part.contains(">"):
-		push_error("ReplacementEffect: unsupported filter criterion " + part)
-		return false
-	# Bare names are valid subtype criteria in the shared filter grammar.
-	return true
+	return card in CardFilter.select(filter, [card], source_card_data, null, {
+		"controller_is_player": source_player_controlled,
+		"candidate_controller": player_controlled,
+		"candidate_token": is_token,
+		"owner_known": owner_known,
+	})
 
 ## Validate that required parameters are present
 ## @param parameters: Dictionary - Effect parameters to validate

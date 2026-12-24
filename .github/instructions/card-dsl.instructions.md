@@ -12,7 +12,9 @@ applyTo: "Cards/**/*.txt"
 - `CardText:` must remain last; the parser treats following lines as display text.
 - Distinguish an ability's source from a selected target. A triggered or delayed ability can use its source's last-known battlefield information; selected targets must still be valid at resolution.
 - Lingering is a runtime effect, never a card type. Spells create it through `CreateDelayedEffect`; a card-shaped effect display is presentation only, not a permanent or a playable card. Keep timing and cleanup on the effect rather than the display.
-- Filters, timing, recipients, and numeric expressions can behave differently by context. Verify the relevant consumer and controller perspective rather than assuming a shared interpretation.
+- Filters share `CardFilter` across targeting, off-board selection, costs, and replacements. Controller perspective and candidate ownership remain explicit inputs; verify the relevant consumer rather than assuming player ownership.
+- Executable DSL is validated atomically: unsupported effects, fields, conditions, effect origin/destination zones, malformed costs, and missing or cyclic SVar references reject the card with a contextual error. Printed rules text is not executable validation.
+- An instruction supports one continuation and one fallback; chain SVars for successive steps instead of combining continuation aliases.
 
 ## Workflow
 
@@ -23,7 +25,7 @@ applyTo: "Cards/**/*.txt"
 
 ## Code navigation
 
-- Parsing and validation: `Game/scripts/CardLoader.gd`.
+- Parsing and validation: `Game/scripts/CardLoader.gd` and `Game/scripts/CardDslValidator.gd`. Executable effect support comes from `Shared/scripts/Abilities/EffectFactory.gd`, not the effect enum alone.
 - Filters and targeting: `Game/scripts/CardFilter.gd`, `Shared/scripts/Abilities/TargetResolver.gd`, and `Game/scripts/CardCastCoordinator.gd`.
 - Effects and numeric expressions: `Shared/scripts/Abilities/EffectFactory.gd` and the relevant implementation in `Shared/scripts/Abilities/Effects/`, including `Effect.gd` and `InstructionSequence.gd`.
 - Delayed effects and bindings: `Shared/scripts/Abilities/DelayedEffectAdapter.gd`, `Game/scripts/LingeringEffect.gd`, and `Game/scripts/LingeringEffectController.gd`.
@@ -32,6 +34,7 @@ applyTo: "Cards/**/*.txt"
 
 Engine-only configuration is not automatically supported card syntax. For delayed effects, trace the DSL through the adapter to the wrapper and nested effect, including when values are bound and when targets are revalidated.
 `CreateDelayedEffect` accepts `RemoveOnCapture$ True` or `False` (default `False`) to expire the effect when its bound location is captured.
+Its `TriggerValid$` controller criteria (`YouCtrl`, `OppCtrl`) use the lingering effect's registered controller, not the source card's owner or later controller. Death candidates use their battlefield exit snapshot.
 
 `Mode$ AttackerDeclaration` fires for fighters at the declared location on the
 first combat-button click, after opponent deployment. `StartAttack` remains a
@@ -51,3 +54,16 @@ a range is explicitly specified. Check `CardLoader.gd`, `Effect.gd`, and
 `InstructionSequence.gd` for supported syntax and behavior.
 For supported explicit targets, bind count constraints at selection and
 revalidate the selected cards at resolution.
+`SourceValidTargets` and `ValidTgts` declare separate source and recipient roles.
+Both use the same selection mechanism; the source is chosen first so recipient
+counts can depend on `Card.SourceTarget.Power`.
+
+Sacrifice costs use one normalized `Sacrifice` instruction with `target`,
+`count`, `location`, and `controller` parameters. `Sac<Self>` sacrifices the source;
+`Sac<N:Filter>` selects N matching battlefield cards controlled by the source's
+controller. `SacHere<N:Filter>` is a legacy alias that sets `location: Source`
+and `controller: Any`. Casting and activation share candidate validation,
+disjoint payment planning, and selection; `Self` is implicit rather than a prompt.
+Repeated activation `Cost$` fields are alternatives. When selected cards do not
+distinguish different payments, the player explicitly chooses one. Equivalent
+payments retain the last matching branch for subtype-based upgrades.

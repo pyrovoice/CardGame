@@ -1,6 +1,14 @@
 extends RefCounted
 class_name MatchPayment
 
+const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+
+class CastPayment:
+	var gold: int = 0
+	var sacrifices: Array[CardData] = []
+	var recycle_candidates: Array[CardData] = []
+	var recycle_count: int = 0
+
 ## Match-owned service for handling card payment logic (gold costs + additional costs)
 ## This class manages all logic related to checking if cards can be paid for and actually paying for them
 
@@ -21,65 +29,12 @@ func canPayCosts(costs: Array[Dictionary], source_card_data: CardData) -> bool:
 		costs: Array of cost dictionaries (e.g., from activation_costs or additional_costs)
 		source_card_data: The card data with the costs
 	"""
-	if not current_game:
-		return false
-	var total_gold: int = 0
-	for cost in costs:
-		var cost_type = cost.get("type", "")
-		match cost_type:
-			"SacrificeAtLocation":
-				if get_sacrifice_candidates(cost, source_card_data).size() < cost.get("count", 1):
-					return false
+	return can_pay_requirements(ActionCosts.for_activation(costs), source_card_data)
 
-			"Sacrifice":
-				var target = cost.get("target", "")
-				var count = cost.get("count", 1)
-
-				if target == "Self":
-					# Can always sacrifice self if the card is in play
-					var source_zone = current_game.game_data.get_card_zone(source_card_data)
-					var is_correct_controller_zone = GameZone.is_player_zone(source_zone) if source_card_data.playerControlled else GameZone.is_opponent_zone(source_zone)
-					if not GameZone.is_in_play(source_zone) or not is_correct_controller_zone:
-						return false
-				else:
-					# Check if there are enough valid cards to sacrifice based on the filter
-					var controller_filter = "YouCtrl" if source_card_data.playerControlled else "OppCtrl"
-
-					# Inject controller filter into each OR branch
-					var target_filter: String
-					if target == "":
-						target_filter = controller_filter
-					else:
-						# Split by "/" (OR), inject controller into each, rejoin
-						var or_branches = target.split("/")
-						var filtered_branches: Array[String] = []
-						for branch in or_branches:
-							filtered_branches.append(controller_filter + "+" + branch)
-						target_filter = "/".join(filtered_branches)
-
-					var valid_count = current_game._matches_card_filter(target_filter).size()
-					if valid_count < count:
-						print("⚠️ Not enough valid cards to sacrifice (need ", count, ", found ", valid_count, ") for filter: ", target_filter)
-						return false
-
-			"PayMana":
-				var amount = cost.get("amount", 0)
-				total_gold += amount
-				if not current_game.game_data.has_gold(total_gold, source_card_data):
-					return false
-
-			"Tap":
-				var target = cost.get("target", "")
-				# Legacy self-tap costs no longer restrict units.
-				if target != "Self":
-					print("❌ Unsupported tap target: ", target)
-					return false
-
-			_:
-				print("❌ Unknown cost type: ", cost_type)
-				return false
-
-	return true
+func can_pay_requirements(costs: ActionCosts, source: CardData) -> bool:
+	return current_game != null and costs.valid \
+		and (costs.gold == 0 or current_game.game_data.has_gold(costs.gold, source)) \
+		and sacrifice_plan(costs, source).get("success", false)
 
 func get_activation_cost_options(ability: ActivatedAbility) -> Array[Array]:
 	var options: Array[Array] = [ability.activation_costs]
@@ -95,23 +50,220 @@ func canPayAnyActivationCost(ability: ActivatedAbility, source_card_data: CardDa
 			return true
 	return false
 
+func select_activation_cost(options: Array[Array], source: CardData,
+		selections: MatchSelections.CardPlaySelections, automated: bool) -> int:
+	var requirements: Array[ActionCosts] = []
+	for option: Array in options:
+		var definitions: Array[Dictionary] = []
+		definitions.assign(option)
+		requirements.append(ActionCosts.for_activation(definitions))
+	return await choose_cost_requirements(requirements, source, selections, automated)
+
+func choose_cost_requirements(options: Array[ActionCosts], source: CardData,
+		selections: MatchSelections.CardPlaySelections, automated: bool) -> int:
+	if selections.activation_cost_option != -1:
+		var index: int = selections.activation_cost_option
+		if index < 0 or index >= options.size():
+			push_warning("MatchPayment: invalid activation cost option")
+			return -1
+		return index if pay_requirements(options[index], source, selections).get("success", false) else -1
+	var indices: Array[int] = []
+	var payments: Array[Dictionary] = []
+	var labels: Array[String] = []
+	for index: int in range(options.size() - 1, -1, -1):
+		var payment: Dictionary = pay_requirements(options[index], source, selections)
+		if not payment.get("success", false):
+			continue
+		var duplicate: bool = false
+		for existing: Dictionary in payments:
+			if existing["gold_to_pay"] == payment["gold_to_pay"] \
+					and existing["cards_to_sacrifice"].size() == payment["cards_to_sacrifice"].size():
+				duplicate = payment["cards_to_sacrifice"].all(
+					func(card: CardData) -> bool: return card in existing["cards_to_sacrifice"])
+				if duplicate:
+					break
+		if not duplicate:
+			indices.append(index)
+			payments.append(payment)
+			labels.append(options[index].label())
+	if indices.is_empty():
+		return -1
+	if automated or indices.size() == 1:
+		return indices[0]
+	var answer: Variant = await current_game.choose_payment(labels, source)
+	if not answer is int or answer < 0:
+		return -1
+	if answer >= indices.size():
+		push_warning("MatchPayment: invalid payment choice")
+		return -1
+	return indices[answer]
+
 func get_sacrifice_candidates(cost: Dictionary, source_card_data: CardData) -> Array[CardData]:
-	"""Return matching cards from both Camps and combat rows at the source's location."""
-	if not current_game:
+	if not current_game or not source_card_data:
 		return []
-	var location_index := GameZone.location_index_of(current_game.game_data.get_card_zone(source_card_data))
-	if location_index < 0:
-		return []
-	var candidate_zones: Array[GameZone.e] = GameZone.zones_at_location(location_index)
-	var in_location: Array[CardData] = []
-	for zone in candidate_zones:
-		in_location.append_array(current_game.game_data.get_cards_in_zone(zone))
-	var matching_cards := current_game._matches_card_filter(cost.get("target", "Card"))
-	var result: Array[CardData] = []
-	for card_data in in_location:
-		if card_data in matching_cards:
-			result.append(card_data)
-	return result
+	return ActionCosts.Sacrifice.new(cost).candidates(source_card_data, current_game)
+
+## Find a disjoint assignment for every sacrifice slot. Self is implicit in
+## user selections; all other slots must be selected exactly once.
+func sacrifice_plan(costs: ActionCosts, source: CardData, excluded: Array[CardData] = [],
+		selected: Array[CardData] = [], exact: bool = false) -> Dictionary:
+	if not current_game or not source or not costs or not costs.valid:
+		print("Cannot plan sacrifice payment without valid costs, a match and source")
+		return {"success": false}
+	var slots: Array = []
+	var implicit: Array[CardData] = []
+	for requirement: ActionCosts.Sacrifice in costs.sacrifices:
+		var cost: Dictionary = requirement.definition
+		var count: int = int(cost.get("count", 1))
+		if count < 0:
+			return {"success": false}
+		var candidates: Array[CardData] = requirement.candidates(source, current_game)
+		if cost.get("target", "") == "Self":
+			if count != 1 or source not in candidates or source in excluded or source in implicit:
+				return {"success": false}
+			implicit.append(source)
+		else:
+			for _i: int in range(count):
+				slots.append(candidates)
+	var chosen: Array[CardData] = selected.duplicate()
+	for card: CardData in implicit:
+		chosen.erase(card)
+	var used: Array[CardData] = excluded.duplicate()
+	used.append_array(implicit)
+	if chosen.size() > slots.size() or (exact and chosen.size() != slots.size()):
+		return {"success": false}
+	var seen: Array[CardData] = used.duplicate()
+	for card: CardData in chosen:
+		if not card or card in seen:
+			return {"success": false}
+		seen.append(card)
+	var assignment: Array[CardData] = []
+	if not _assign_sacrifice_slots(slots, 0, used, chosen, exact, assignment):
+		return {"success": false}
+	var all_cards: Array[CardData] = implicit.duplicate()
+	all_cards.append_array(assignment)
+	return {"success": true, "cards": all_cards, "selected": assignment}
+
+func _assign_sacrifice_slots(slots: Array, index: int, used: Array[CardData],
+		selected: Array[CardData], exact: bool, assignment: Array[CardData]) -> bool:
+	if index == slots.size():
+		for required: CardData in selected:
+			if required not in assignment:
+				return false
+		return true
+	for candidate: CardData in slots[index]:
+		if candidate in used or (exact and candidate not in selected):
+			continue
+		used.append(candidate)
+		assignment.append(candidate)
+		if _assign_sacrifice_slots(slots, index + 1, used, selected, exact, assignment):
+			return true
+		used.pop_back()
+		assignment.pop_back()
+	return false
+
+func collect_cast_payment(card: CardData, destination: GameZone.e,
+		mode: CardCastCoordinator.Mode, costs: ActionCosts = null) -> MatchSelections.CardPlaySelections:
+	if costs == null:
+		costs = ActionCosts.for_cast(card)
+	var selections := MatchSelections.CardPlaySelections.new()
+	var automated: bool = not card.playerControlled
+	if not costs.replacements.is_empty():
+		var pool: Array[CardData] = costs.replacements[0].candidates(card, current_game)
+		if not pool.is_empty():
+			if automated and mode == CardCastCoordinator.Mode.PAID:
+				if not _canAffordAt(card, [], destination) \
+						or not sacrifice_plan(costs, card).get("success", false):
+					for target: CardData in pool:
+						var excluded: Array[CardData] = [target]
+						if _canAffordAt(card, excluded, destination) \
+								and sacrifice_plan(costs, card, excluded).get("success", false):
+							selections.replace_target = target
+							break
+			elif not automated and not pool.is_empty():
+				var request: SelectionRequest = SelectionRequest.new().with_pool(pool).optional() \
+					.with_context("replace_for_" + card.cardName).with_casting_card(card)
+				var selected: Variant = await current_game.select_cards(request)
+				if selected == null:
+					selections.cancelled = true
+					return selections
+				if not selected.is_empty():
+					selections.set_replace_target(selected[0])
+	if not costs.sacrifices.is_empty():
+		var excluded: Array[CardData] = []
+		if selections.replace_target:
+			excluded.append(selections.replace_target)
+		var choice: Dictionary = await select_sacrifice_requirements(
+			[costs], card, excluded, automated, true)
+		if not choice.get("success", false):
+			selections.cancelled = true
+			return selections
+		selections.sacrifice_targets.assign(choice["selected"])
+	return selections
+
+## Selection counts span the feasible branches; payment revalidates the complete
+## selection against one branch, preferring the most specific matching alternative.
+func select_sacrifices(options: Array, source: CardData, excluded: Array[CardData] = [],
+		automated: bool = false, casting: bool = false) -> Dictionary:
+	var requirements: Array[ActionCosts] = []
+	for option: Array in options:
+		var definitions: Array[Dictionary] = []
+		definitions.assign(option)
+		requirements.append(ActionCosts.for_activation(definitions))
+	return await select_sacrifice_requirements(requirements, source, excluded, automated, casting)
+
+func select_sacrifice_requirements(options: Array[ActionCosts], source: CardData, excluded: Array[CardData],
+		automated: bool, casting: bool) -> Dictionary:
+	var pool: Array[CardData] = []
+	var preferred: Array[CardData] = []
+	var minimum: int = -1
+	var maximum: int = 0
+	for index: int in range(options.size() - 1, -1, -1):
+		var costs: ActionCosts = options[index]
+		# Casting gold is validated with its discounts and X, not as an activation cost.
+		if not costs.valid or (not casting and not can_pay_requirements(costs, source)):
+			continue
+		var plan: Dictionary = sacrifice_plan(costs, source, excluded)
+		if not plan.get("success", false):
+			continue
+		var option_selected: Array[CardData] = []
+		option_selected.assign(plan["selected"])
+		if minimum < 0:
+			preferred = option_selected
+			minimum = option_selected.size()
+		minimum = mini(minimum, option_selected.size())
+		maximum = maxi(maximum, option_selected.size())
+		for requirement: ActionCosts.Sacrifice in costs.sacrifices:
+			var cost: Dictionary = requirement.definition
+			if cost.get("target", "") != "Self":
+				for candidate: CardData in requirement.candidates(source, current_game):
+					var forced: Array[CardData] = [candidate]
+					var implicit_self: bool = false
+					for other: ActionCosts.Sacrifice in costs.sacrifices:
+						if other.definition.get("target", "") == "Self" and candidate == source:
+							implicit_self = true
+					if not implicit_self and candidate not in excluded and candidate not in pool \
+							and sacrifice_plan(costs, source, excluded, forced).get("success", false):
+						pool.append(candidate)
+	if minimum < 0:
+		return {"success": false}
+	if maximum == 0 or automated:
+		return {"success": true, "selected": preferred}
+	var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(maximum) \
+		.with_min_count(minimum).with_max_count(maximum) \
+		.with_description("sacrifice cost").with_context("sacrifice_for_" + source.cardName).with_source_card(source)
+	if casting:
+		request.with_casting_card(source)
+	var answer: Variant = await current_game.select_cards(request)
+	if not answer is Array:
+		return {"success": false}
+	var selected: Array[CardData] = []
+	selected.assign(answer)
+	for costs: ActionCosts in options:
+		if costs.valid and (casting or can_pay_requirements(costs, source)) \
+				and sacrifice_plan(costs, source, excluded, selected, true).get("success", false):
+			return {"success": true, "selected": selected}
+	return {"success": false}
 
 func canPayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN) -> bool:
 	"""Check if the card is castable at the given destination, or at any valid destination."""
@@ -151,17 +303,17 @@ func canPayCardAtBaseCost(card_data: CardData) -> bool:
 
 func _canPayCardForZone(card_data: CardData, zone: GameZone.e) -> bool:
 	"""Castability check for one specific destination zone (UNKNOWN = no location bonus considered)"""
-	if _canAffordAt(card_data, [], zone):
-		var cost_array = _convertAdditionalCostsToCostArray(card_data.additionalCosts, true)
-		if cost_array.is_empty() or canPayCosts(cost_array, card_data):
-			return true
+	var costs: ActionCosts = ActionCosts.for_cast(card_data)
+	if _canAffordAt(card_data, [], zone) and sacrifice_plan(costs, card_data).get("success", false):
+		return true
 
 	# Replace is an optional alternative casting method - try every valid target at this destination
 	if hasReplaceOption(card_data):
 		for cost_data in card_data.additionalCosts:
 			if cost_data.get("cost_type", "") == "Replace":
 				for target_data in getValidReplaceTargets(card_data, cost_data):
-					if _canAffordAt(card_data, [target_data], zone):
+					var excluded: Array[CardData] = [target_data]
+					if _canAffordAt(card_data, excluded, zone) and sacrifice_plan(costs, card_data, excluded).get("success", false):
 						return true
 				break
 
@@ -179,29 +331,6 @@ func _combatZonesFor(card_data: CardData) -> Array:
 		return [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3]
 	return [GameZone.e.COMBAT_OPPONENT_1, GameZone.e.COMBAT_OPPONENT_2, GameZone.e.COMBAT_OPPONENT_3]
 
-func _convertAdditionalCostsToCostArray(additional_costs: Array[Dictionary], skip_replace: bool = false) -> Array[Dictionary]:
-	"""Convert additional costs (SacrificePermanent, Replace) to unified cost array format"""
-	var costs: Array[Dictionary] = []
-
-	for cost_data in additional_costs:
-		var cost_type = cost_data.get("cost_type", "")
-
-		# Skip Replace costs if requested (they're optional alternatives)
-		if skip_replace and cost_type == "Replace":
-			continue
-
-		match cost_type:
-			"SacrificePermanent":
-				var sacrifice_cost = {
-					"type": "Sacrifice",
-					"target": cost_data.get("valid_card", "Card"),
-					"count": cost_data.get("count", 1)
-				}
-				costs.append(sacrifice_cost)
-			# Add more cost type conversions as needed
-
-	return costs
-
 func payCosts(costs: Array[Dictionary], source_card_data: CardData, pre_selections: MatchSelections.CardPlaySelections = null) -> Dictionary:
 	"""Determine what costs need to be paid - returns info for game.gd to execute
 
@@ -216,7 +345,11 @@ func payCosts(costs: Array[Dictionary], source_card_data: CardData, pre_selectio
 			- cards_to_sacrifice: Array[CardData] - cards that need to be sacrificed
 			- gold_to_pay: int - amount of gold to spend
 	"""
-	var result = {
+	return pay_requirements(ActionCosts.for_activation(costs), source_card_data, pre_selections)
+
+func pay_requirements(costs: ActionCosts, source_card_data: CardData,
+		pre_selections: MatchSelections.CardPlaySelections = null) -> Dictionary:
+	var result: Dictionary = {
 		"success": false,
 		"cards_to_sacrifice": [],
 		"gold_to_pay": 0
@@ -225,75 +358,129 @@ func payCosts(costs: Array[Dictionary], source_card_data: CardData, pre_selectio
 	if not current_game:
 		return result
 
-	for cost in costs:
-		var cost_type = cost.get("type", "")
-		match cost_type:
-			"SacrificeAtLocation":
-				var count: int = cost.get("count", 1)
-				var candidates := get_sacrifice_candidates(cost, source_card_data)
-				if pre_selections == null or pre_selections.sacrifice_targets.size() != count:
-					return result
-				for selected_card in pre_selections.sacrifice_targets:
-					if selected_card not in candidates or selected_card in result.cards_to_sacrifice:
-						return result
-					result.cards_to_sacrifice.append(selected_card)
-
-			"Sacrifice":
-				var target = cost.get("target", "")
-				var count = cost.get("count", 1)
-
-				if target == "Self":
-					print("🔥 Need to sacrifice ", source_card_data.cardName, " for cost")
-					result.cards_to_sacrifice.append(source_card_data)
-				else:
-					# Check if we have pre-selected sacrifice targets
-					if pre_selections != null and pre_selections.sacrifice_targets.size() > 0:
-						print("🎯 Using pre-selected sacrifice targets (", pre_selections.sacrifice_targets.size(), " cards)")
-						result.cards_to_sacrifice.append_array(pre_selections.sacrifice_targets)
-					else:
-						print("❌ No pre-selected sacrifice targets - game.gd should handle selection")
-						return result
-
-			"PayMana":
-				var amount = cost.get("amount", 0)
-				print("💰 Need to pay ", amount, " gold")
-				result.gold_to_pay += amount
-
-			"Tap":
-				var target = cost.get("target", "")
-				if target != "Self":
-					print("❌ Unsupported tap target: ", target)
-					return result
-
-			_:
-				print("❌ Unknown cost type: ", cost_type)
-				return result
-
+	var selection: Array[CardData] = []
+	if pre_selections:
+		selection.assign(pre_selections.sacrifice_targets)
+	var plan: Dictionary = sacrifice_plan(costs, source_card_data, [], selection, true)
+	if not plan.get("success", false) \
+			or (costs.gold != 0 and not current_game.game_data.has_gold(costs.gold, source_card_data)):
+		return result
+	result.cards_to_sacrifice = plan["cards"]
+	result.gold_to_pay = costs.gold
 	result.success = true
 	return result
 
 func canPayCardData(card_data: CardData) -> bool:
 	"""Check if player can pay for the card data's cost (gold + additional costs)"""
-	if not card_data or not current_game:
-		return false
-	if card_data.current_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card_data.is_extra_deck_slot or card_data.refresh_remaining > 0):
-		return false
-	# A positive minimum also needs the destination-aware Recycle/reduction
-	# checks. Retain the legacy data-only policy for cards without a minimum.
-	if card_data.min_x > 0:
-		return canPayCard(card_data)
+	return canPayCard(card_data)
 
-	# Check gold cost
-	if not current_game.game_data.has_gold(card_data.goldCost, card_data):
+func pay_cast(costs: ActionCosts, context: ActionCosts.Context,
+		selections: MatchSelections.CardPlaySelections, cancellation: ResolutionContext) -> OperationResult:
+	var payment: CastPayment = _plan_cast_payment(costs, context, selections)
+	if payment == null:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var events: Array[GameEventScript] = _prepare_recycle_events(
+		context, payment.recycle_candidates, payment.recycle_count, cancellation)
+	if not _pay_cast_gold(context, payment.gold):
+		return OperationResult.new(OperationResult.Status.FAILED)
+	# All choices and costs were validated before publishing X or starting payment events.
+	context.card.x_value = context.x
+	if not await _resolve_recycle_payment(events, cancellation) \
+			or not await pay_permanents(context.card, payment.sacrifices, selections.replace_target, cancellation):
+		return OperationResult.new(OperationResult.Status.CANCELLED)
+	return OperationResult.new(OperationResult.Status.COMPLETED)
+
+func _pay_cast_gold(context: ActionCosts.Context, gold: int) -> bool:
+	if context.general:
+		return current_game.opponent_ai.pay_for_general_card(context.card, context.x)
+	if not current_game.game_data.spend_gold(gold, context.card):
+		print("Failed to spend gold")
 		return false
-
-	# Check additional costs
-	if card_data.hasAdditionalCosts():
-		return canPayAdditionalCosts(card_data)
-
 	return true
 
-func tryPayCard(card_data: CardData, selected_additional_cards_data: Array[CardData] = [], destination_zone: GameZone.e = GameZone.e.UNKNOWN, x_value: int = 0) -> Dictionary:
+func _plan_cast_payment(costs: ActionCosts, context: ActionCosts.Context,
+		selections: MatchSelections.CardPlaySelections) -> CastPayment:
+	if not validate_cast_cost_selections(context.card, selections, costs):
+		print("Invalid selected casting costs")
+		return null
+	if selections.x_value < -1 or not is_valid_paid_x(context.card, context.x):
+		push_warning("Invalid X value for " + context.card.cardName)
+		return null
+	var payment := CastPayment.new()
+	var multiplier: int = costs.recycle_multiplier()
+	if multiplier > 0 and context.x > 0:
+		payment.recycle_candidates = recycle_candidates(context.card, context.destination, context.general)
+		if context.x > payment.recycle_candidates.size() / multiplier:
+			print("Not enough cards for Recycle payment")
+			return null
+		payment.recycle_count = multiplier * context.x
+	context.selected = []
+	if selections.replace_target:
+		context.selected.append(selections.replace_target)
+	if not context.general or costs.x_multiplier > 0:
+		var discount: int = costs.reduction(context)
+		var budget: int = available_gold(context)
+		if budget < 0 or context.x > costs.maximum_affordable_x(budget, discount):
+			print("Not enough gold to cast ", context.card.cardName)
+			return null
+		payment.gold = costs.gold_cost_after_reduction(context.x, discount)
+	payment.sacrifices = selections.sacrifice_targets.duplicate()
+	payment.sacrifices.append_array(context.selected)
+	return payment
+
+func _prepare_recycle_events(context: ActionCosts.Context, candidates: Array[CardData], count: int,
+		cancellation: ResolutionContext) -> Array[GameEventScript]:
+	var events: Array[GameEventScript] = []
+	if count == 0:
+		return events
+	candidates.shuffle()
+	var card: CardData = context.card
+	var owner: Effect.GameEventScript.Owner = Effect.GameEventScript.Owner.PLAYER \
+		if card.playerControlled else Effect.GameEventScript.Owner.OPPONENT
+	var graveyard: GameZone.e = GameZone.e.GRAVEYARD_PLAYER if card.playerControlled else GameZone.e.GRAVEYARD_OPPONENT
+	var payment_context: ResolutionContext = cancellation.snapshot()
+	payment_context.event_owner = owner
+	payment_context.owner_role = card.lieutenant_role
+	var parameters: Dictionary = {"eventOwner": owner, "eventOwnerRole": card.lieutenant_role,
+		"ResolutionContext": payment_context, CardAbility.SOURCE_ZONES: [current_game.game_data.get_card_zone(card)]}
+	var execution := EffectExecutionContext.new(parameters, card, current_game)
+	for candidate: CardData in candidates.slice(0, count):
+		events.append(RecycleEffect.make_recycle_event(candidate, graveyard, parameters, execution))
+	return events
+
+func _resolve_recycle_payment(events: Array[GameEventScript], cancellation: ResolutionContext) -> bool:
+	if events.is_empty():
+		return true
+	# Each initiated event pays its cost even if a replacement prevents its move.
+	current_game.event_batch_depth += 1
+	for event: GameEventScript in events:
+		await current_game.event_resolver.resolve(event, current_game, cancellation.lineage)
+		if cancellation.is_cancelled():
+			break
+	current_game.event_batch_depth -= 1
+	if cancellation.is_cancelled():
+		return false
+	await current_game.resolve_queue()
+	return not cancellation.is_cancelled()
+
+func pay_permanents(source: CardData, cards: Array[CardData], replaced: CardData,
+		cancellation: ResolutionContext) -> bool:
+	for card: CardData in cards:
+		var is_replace: bool = card == replaced
+		var destination: GameZone.e
+		if is_replace:
+			destination = GameZone.e.EXILE_PLAYER if card.playerOwned else GameZone.e.EXILE_OPPONENT
+		else:
+			destination = GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
+		# Initiating the event pays the cost even if a replacement prevents its move.
+		await current_game.execute_move_card(card, destination, GameZone.e.UNKNOWN, -1,
+			"Exile" if is_replace else "Sacrifice", source)
+		if cancellation.is_cancelled():
+			return false
+	return true
+
+func tryPayCard(card_data: CardData, selected_additional_cards_data: Array[CardData] = [], destination_zone: GameZone.e = GameZone.e.UNKNOWN, x_value: int = 0, selections: MatchSelections.CardPlaySelections = null,
+		costs: ActionCosts = null) -> Dictionary:
 	"""Calculate payment requirements for a card (gold + additional costs)
 
 	Returns Dictionary with:
@@ -309,36 +496,41 @@ func tryPayCard(card_data: CardData, selected_additional_cards_data: Array[CardD
 
 	if not card_data or not current_game:
 		return result
-	if not is_valid_paid_x(card_data, x_value):
-		push_warning("Invalid X value for " + card_data.cardName)
-		return result
-	var recycle_count: int = recycle_x_multiplier(card_data) * x_value
-	if recycle_count > 0 and recycle_count > recycle_candidates(card_data, destination_zone).size():
+	if costs == null:
+		costs = ActionCosts.for_cast(card_data)
+	if not selections:
+		selections = MatchSelections.CardPlaySelections.new()
+		selections.replace_target = findReplaceTarget(card_data, selected_additional_cards_data)
+		selections.sacrifice_targets = selected_additional_cards_data.duplicate()
+		if selections.replace_target:
+			selections.sacrifice_targets.erase(selections.replace_target)
+	var context := ActionCosts.Context.new(card_data, current_game)
+	context.destination = destination_zone
+	context.x = x_value
+	var payment: CastPayment = _plan_cast_payment(costs, context, selections)
+	if payment == null:
 		return result
 
-	# Calculate the actual gold cost (every applicable cost reduction stacks - Replace, CastDiscount, etc.)
-	var gold_cost = calculateActualCost(card_data, selected_additional_cards_data, destination_zone, x_value)
-
-	# Check if we can afford it
-	if not current_game.game_data.has_gold(gold_cost, card_data):
-		var current_gold = current_game.game_data.get_gold_pool(card_data).getValue()
-		print("❌ Not enough gold! Need: ", gold_cost, " Have: ", current_gold)
-		return result
-
-	result.gold_cost = gold_cost
-	result.cards_to_sacrifice = selected_additional_cards_data.duplicate()
+	result.gold_cost = payment.gold
+	result.cards_to_sacrifice = payment.sacrifices
 	result.success = true
 
 	return result
 
-func calculateActualCost(card_data: CardData, selected_cards_data: Array[CardData] = [], destination_zone: GameZone.e = GameZone.e.UNKNOWN, x_value: int = 0) -> int:
+func calculateActualCost(card_data: CardData, selected_cards_data: Array[CardData] = [], destination_zone: GameZone.e = GameZone.e.UNKNOWN, x_value: int = 0,
+		costs: ActionCosts = null) -> int:
 	"""Calculate the actual cost by summing every applicable cost-reduction modifier
 	(Replace, CastDiscount, and any future reduction types) so they compose additively."""
 	if not card_data:
 		return 0
 
-	return max(0, card_data.goldCost + card_data.x_cost_count * x_value \
-		- _total_cost_reduction(card_data, selected_cards_data, destination_zone))
+	if costs == null:
+		costs = ActionCosts.for_cast(card_data)
+	var context := ActionCosts.Context.new(card_data, current_game)
+	context.selected = selected_cards_data
+	context.destination = destination_zone
+	context.x = x_value
+	return costs.gold_cost(context)
 
 ## Bounds apply only to casts paying costs, never to free/admin casts.
 func is_valid_paid_x(card: CardData, x: int) -> bool:
@@ -347,33 +539,45 @@ func is_valid_paid_x(card: CardData, x: int) -> bool:
 		and (card.max_x < 0 or x <= card.max_x)
 
 ## Returns -1 when no legal paid X can be afforded (including Recycle costs).
-func maximum_affordable_x(card: CardData, budget: int, selected: Array[CardData], destination: GameZone.e, general: bool = false) -> int:
+func maximum_affordable_x(card: CardData, budget: int, selected: Array[CardData], destination: GameZone.e, general: bool = false,
+		costs: ActionCosts = null) -> int:
+	if costs == null:
+		if not card:
+			return -1
+		costs = ActionCosts.for_cast(card)
+	var context := ActionCosts.Context.new(card, current_game)
+	context.selected = selected
+	context.destination = destination
+	context.general = general
+	return maximum_affordable_value(costs, context, budget)
+
+func maximum_affordable_value(costs: ActionCosts, context: ActionCosts.Context, budget: int) -> int:
+	var card: CardData = context.card
 	if not card or card.x_cost_count <= 0:
 		return -1
-	var reduction: int = _general_cost_reduction(card) if general else _total_cost_reduction(card, selected, destination)
-	var available: int = maxi(0, budget) - card.goldCost + reduction
-	if available < 0:
+	var maximum: int = costs.maximum_affordable_x(budget, costs.reduction(context))
+	if maximum < 0:
 		return -1
-	var maximum: int = available / card.x_cost_count
 	if card.max_x >= 0:
 		maximum = mini(maximum, card.max_x)
-	var multiplier: int = recycle_x_multiplier(card)
+	var multiplier: int = costs.recycle_multiplier()
 	if multiplier > 0:
-		maximum = mini(maximum, recycle_candidates(card, destination, general).size() / multiplier)
+		maximum = mini(maximum, recycle_candidates(card, context.destination, context.general).size() / multiplier)
 	return maximum if maximum >= card.min_x else -1
 
-func recycle_x_multiplier(card: CardData) -> int:
+func available_gold(context: ActionCosts.Context) -> int:
+	if not context.general:
+		return current_game.game_data.get_gold_pool(context.card).getValue()
 	var total: int = 0
-	for cost: Dictionary in card.additionalCosts:
-		if cost.get("cost_type", "") == "Recycle":
-			total += int(cost.get("x_multiplier", 0))
+	for lieutenant: LieutenantData in current_game.game_data.lieutenant_datas:
+		total += maxi(0, lieutenant.gold.getValue())
 	return total
 
+func recycle_x_multiplier(card: CardData) -> int:
+	return ActionCosts.for_cast(card).recycle_multiplier()
+
 func has_recycle_cost(card: CardData) -> bool:
-	for cost: Dictionary in card.additionalCosts:
-		if cost.get("cost_type", "") == "Recycle":
-			return true
-	return false
+	return not ActionCosts.for_cast(card).recycling.is_empty()
 
 func recycle_candidates(card: CardData, destination: GameZone.e, general: bool = false) -> Array[CardData]:
 	var result: Array[CardData] = []
@@ -397,42 +601,25 @@ func recycle_candidates(card: CardData, destination: GameZone.e, general: bool =
 
 ## Validate selected non-Recycle costs before any part of a Recycle payment.
 func validate_recycle_cast_selections(card: CardData, selections: MatchSelections.CardPlaySelections) -> bool:
+	return validate_cast_cost_selections(card, selections)
+
+func validate_cast_cost_selections(card: CardData, selections: MatchSelections.CardPlaySelections,
+		costs: ActionCosts = null) -> bool:
+	if not current_game or not card or not selections:
+		return false
+	if costs == null:
+		costs = ActionCosts.for_cast(card)
+	if not costs.valid:
+		return false
+	var excluded: Array[CardData] = []
 	if selections.replace_target:
-		if not hasReplaceOption(card) or not isValidReplaceTarget(card, selections.replace_target) \
+		if costs.replacements.is_empty() \
+				or selections.replace_target not in costs.replacements[0].candidates(card, current_game) \
 				or selections.replace_target.playerControlled != card.playerControlled \
 				or not GameZone.is_in_play(current_game.game_data.get_card_zone(selections.replace_target)):
 			return false
-	var requirements: Array[Dictionary] = []
-	for cost: Dictionary in card.additionalCosts:
-		if cost.get("cost_type", "") != "SacrificePermanent":
-			continue
-		var needed: int = int(cost.get("count", 1))
-		var filter: String = cost.get("valid_card", "Card")
-		if needed < 0:
-			return false
-		for _index: int in range(needed):
-			requirements.append({"valid_card": filter})
-	if requirements.size() != selections.sacrifice_targets.size():
-		return false
-	var unique: Array[CardData] = []
-	for selected: CardData in selections.sacrifice_targets:
-		if not selected or selected in unique or selected == selections.replace_target \
-				or not GameZone.is_in_play(current_game.game_data.get_card_zone(selected)) \
-				or selected.playerControlled != card.playerControlled:
-			return false
-		unique.append(selected)
-	return _match_sacrifice_requirements(requirements, unique, 0)
-
-func _match_sacrifice_requirements(requirements: Array[Dictionary], candidates: Array[CardData], index: int) -> bool:
-	if index == requirements.size():
-		return true
-	for candidate: CardData in candidates:
-		if GameUtility.card_data_matches_requirement(candidate, requirements[index]):
-			var remaining: Array[CardData] = candidates.duplicate()
-			remaining.erase(candidate)
-			if _match_sacrifice_requirements(requirements, remaining, index + 1):
-				return true
-	return false
+		excluded.append(selections.replace_target)
+	return sacrifice_plan(costs, card, excluded, selections.sacrifice_targets, true).get("success", false)
 
 ## General payments retain their existing printed-cost policy except for the
 ## explicit, controller-wide fight-win reduction.
@@ -440,58 +627,21 @@ func calculate_general_cost(card: CardData, x_value: int) -> int:
 	return maxi(0, card.goldCost + card.x_cost_count * x_value - _general_cost_reduction(card))
 
 func _general_cost_reduction(card: CardData) -> int:
-	var total: int = 0
-	for cost: Dictionary in card.additionalCosts:
-		if current_game and cost.get("cost_type", "") == "CostReduction" \
-				and cost.get("amount_formula", "") == "FightsWonThisTurn":
-			total += current_game.game_data.fights_won_this_turn(card.playerControlled)
-	return total
+	if not current_game:
+		return 0
+	var context := ActionCosts.Context.new(card, current_game)
+	context.general = true
+	return ActionCosts.for_cast(card).reduction(context)
 
-func _total_cost_reduction(card: CardData, selected: Array[CardData], destination: GameZone.e) -> int:
-	var total: int = 0
-	for cost: Dictionary in card.additionalCosts:
-		total += _calculateCostReduction(cost, card, selected, destination)
-	return total
-
-func _calculateCostReduction(cost_data: Dictionary, card_data: CardData, selected_cards_data: Array[CardData], destination_zone: GameZone.e) -> int:
-	"""How much a single additional-cost entry reduces this card's gold cost, or 0 if inapplicable"""
-	match cost_data.get("cost_type", ""):
-		"Replace":
-			var replace_target = findReplaceTarget(card_data, selected_cards_data)
-			if not replace_target:
-				return 0
-			return _calculateReplaceReduction(cost_data, replace_target)
-		"CastDiscount":
-			return _calculateCastDiscountReduction(cost_data, card_data, destination_zone)
-		"CostReduction":
-			if current_game and cost_data.get("amount_formula", "") == "FightsWonThisTurn":
-				return current_game.game_data.fights_won_this_turn(card_data.playerControlled)
-			return 0
-		_:
-			return 0
-
-func _calculateReplaceReduction(cost_data: Dictionary, replacement_target_data: CardData) -> int:
-	var reduction = replacement_target_data.goldCost
-	var valid_card_alt_filter = cost_data.get("valid_card_alt", "")
-	if valid_card_alt_filter != "":
-		var single_target: Array[CardData] = [replacement_target_data]
-		if _get_matching_cards_in_pool(valid_card_alt_filter, single_target).size() > 0:
-			reduction += cost_data.get("add_reduction", 0)
-	return reduction
+func _calculateReplaceReduction(cost_data: Dictionary, replacement_target_data: CardData, source: CardData) -> int:
+	return ActionCosts.Replace.new(cost_data).amount_for(replacement_target_data, source)
 
 func _calculateCastDiscountReduction(cost_data: Dictionary, card_data: CardData, destination_zone: GameZone.e) -> int:
-	if GameZone.location_index_of(destination_zone) < 0:
+	if not current_game:
 		return 0
-	if not current_game or not _location_has_no_friendly_creatures(destination_zone, card_data):
-		return 0
-	return int(cost_data.get("amount", 1))
-
-func _location_has_no_friendly_creatures(zone: GameZone.e, card_data: CardData) -> bool:
-	for location_zone: GameZone.e in GameZone.zones_at_location(GameZone.location_index_of(zone)):
-		for creature: CardData in current_game.game_data.get_cards_in_zone(location_zone):
-			if creature.playerControlled == card_data.playerControlled and creature.hasType(CardData.CardType.CREATURE):
-				return false
-	return true
+	var context := ActionCosts.Context.new(card_data, current_game)
+	context.destination = destination_zone
+	return ActionCosts.EmptyLocationDiscount.new(int(cost_data.get("amount", 1))).reduction(context)
 
 func hasCastDiscount(card_data: CardData) -> bool:
 	"""Whether this card has a CastDiscount additional cost (used to decide whether to check combat zones)"""
@@ -525,18 +675,6 @@ func findReplaceTarget(card_data: CardData, selected_cards_data: Array[CardData]
 
 	return null
 
-func _get_matching_cards_in_pool(filter: String, card_pool: Array[CardData]) -> Array[CardData]:
-	"""Filter a specific card pool using game's global card filter matcher."""
-	var matching_cards: Array[CardData] = []
-	if not current_game or card_pool.is_empty():
-		return matching_cards
-
-	for card_data in current_game._matches_card_filter(filter):
-		if card_data in card_pool:
-			matching_cards.append(card_data)
-
-	return matching_cards
-
 func isValidReplaceTarget(card: CardData, replace_target_data: CardData) -> bool:
 	"""Check if a specific card is a valid Replace target for the given card"""
 	if not card or not replace_target_data:
@@ -545,168 +683,18 @@ func isValidReplaceTarget(card: CardData, replace_target_data: CardData) -> bool
 	# Check if card has Replace option and validate the target directly
 	for cost_data in card.additionalCosts:
 		if cost_data.get("cost_type", "") == "Replace":
-			var single_target: Array[CardData] = [replace_target_data]
-
-			# Check primary valid targets
-			var valid_card_filter = cost_data.get("valid_card", "")
-			if valid_card_filter != "" and _get_matching_cards_in_pool(valid_card_filter, single_target).size() > 0:
-				return true
-
-			# Check alternative valid targets
-			var valid_card_alt_filter = cost_data.get("valid_card_alt", "")
-			if valid_card_alt_filter != "" and _get_matching_cards_in_pool(valid_card_alt_filter, single_target).size() > 0:
-				return true
-
-			break
+			return replace_target_data in getValidReplaceTargets(card, cost_data)
 
 	return false
 
 func canPayAdditionalCosts(cardData: CardData) -> bool:
-	var additional_costs = cardData.additionalCosts
-	for i in range(additional_costs.size()):
-		var cost_data = additional_costs[i]
-		var can_pay = canPaySingleAdditionalCost(cost_data, cardData.playerControlled)
-		if not can_pay:
-			return false
-
-	return true
+	return canPayNonReplaceAdditionalCosts(cardData)
 
 func canPayNonReplaceAdditionalCosts(cardData: CardData) -> bool:
 	"""Check if player can pay additional costs, excluding Replace costs which are optional alternatives"""
-	var additional_costs = cardData.additionalCosts
-	for i in range(additional_costs.size()):
-		var cost_data = additional_costs[i]
-		var cost_type = cost_data.get("cost_type", "")
-
-		# Skip Replace costs - they're optional alternatives, not required costs
-		if cost_type == "Replace":
-			continue
-
-		var can_pay = canPaySingleAdditionalCost(cost_data, cardData.playerControlled)
-		if not can_pay:
-			return false
-
-	return true
-
-func canPaySingleAdditionalCost(cost_data: Dictionary, playerSide = true) -> bool:
-	"""Check if player can pay a single additional cost"""
-	var cost_type = cost_data.get("cost_type", "")
-
-	match cost_type:
-		"SacrificePermanent":
-			return canSacrificePermanents(cost_data, playerSide)
-		"Replace":
-			return canUseReplace(cost_data, playerSide)
-		"CastDiscount", "CostReduction", "Recycle":
-			return true
-		_:
-			print("  Unknown additional cost type: ", cost_type)
-			return false
-
-func canSacrificePermanents(cost_data: Dictionary, playerSide = true) -> bool:
-	"""Check if player can sacrifice the required permanents"""
-	# Defensive check: ensure this method is called with the correct cost type
-	if cost_data.get("cost_type", "") != "SacrificePermanent":
-		print("    ERROR: canSacrificePermanents called with wrong cost_type: ", cost_data.get("cost_type", ""))
+	if not cardData or not current_game:
 		return false
-
-	if not current_game:
-		print("    ERROR: current_game is null")
-		return false
-
-	var required_count = cost_data.get("count", 1)
-	var valid_card_filter = cost_data.get("valid_card", "Card")
-
-	# Get all cards the player controls from GameData
-	var available_cards_data: Array[CardData] = []
-	if playerSide:
-		available_cards_data = current_game.game_data.get_player_controlled_cards()
-	else:
-		available_cards_data = current_game.game_data.get_opponent_controlled_cards()
-
-	# Count valid cards
-	return _get_matching_cards_in_pool(valid_card_filter, available_cards_data).size() >= required_count
-
-func canUseReplace(cost_data: Dictionary, playerSide = true) -> bool:
-	"""Check if player can use Replace (has valid targets for replacement)"""
-	# Defensive check: ensure this method is called with the correct cost type
-	if cost_data.get("cost_type", "") != "Replace":
-		print("    ERROR: canUseReplace called with wrong cost_type: ", cost_data.get("cost_type", ""))
-		return false
-
-	if not current_game:
-		print("    ERROR: current_game is null")
-		return false
-
-	# Get all cards the player controls from GameData
-	var available_cards_data: Array[CardData] = []
-	if playerSide:
-		available_cards_data = current_game.game_data.get_player_controlled_cards()
-	else:
-		available_cards_data = current_game.game_data.get_opponent_controlled_cards()
-
-	# Check primary valid targets
-	var valid_card_filter = cost_data.get("valid_card", "")
-	if valid_card_filter != "" and _get_matching_cards_in_pool(valid_card_filter, available_cards_data).size() > 0:
-		return true
-
-	# Check alternative valid targets
-	var valid_card_alt_filter = cost_data.get("valid_card_alt", "")
-	if valid_card_alt_filter != "" and _get_matching_cards_in_pool(valid_card_alt_filter, available_cards_data).size() > 0:
-		return true
-
-	# No valid targets found
-	return false
-
-func payAdditionalCosts(additional_costs: Array[Dictionary], selected_cards_data: Array[CardData] = []) -> Array[CardData]:
-	"""Determine which cards need to be sacrificed for additional costs
-
-	Returns Array[CardData] of cards to sacrifice (game.gd handles actual movement)
-	"""
-	var cards_to_sacrifice: Array[CardData] = []
-
-	# selected_cards_data is assumed to contain cards for a single cost type flow:
-	# either Replace targets or SacrificePermanent targets, never both.
-	for cost_data in additional_costs:
-		var cost_type = cost_data.get("cost_type", "")
-		if cost_type == "Replace":
-			for card_data in selected_cards_data:
-				if card_data and card_data not in cards_to_sacrifice:
-					cards_to_sacrifice.append(card_data)
-		elif cost_type == "SacrificePermanent":
-			var sacrifice_cards = getSacrificeCards(cost_data, selected_cards_data)
-			cards_to_sacrifice.append_array(sacrifice_cards)
-
-	return cards_to_sacrifice
-
-func getSacrificeCards(cost_data: Dictionary, selected_cards_data: Array[CardData]) -> Array[CardData]:
-	"""Get cards to sacrifice from selected cards"""
-	var result: Array[CardData] = []
-	var required_count = cost_data.get("count", 1)
-
-	for card_data in selected_cards_data:
-		result.append(card_data)
-		if result.size() >= required_count:
-			break
-
-	return result
-
-func findReplaceTargetsInCards(selected_cards_data: Array[CardData]) -> Array[CardData]:
-	"""Find Replace targets among selected cards (used when we don't have the casting card context)"""
-	var replace_targets: Array[CardData] = []
-
-	# Look for cards that could be Replace targets
-	# This is a heuristic since we don't have the casting card context here
-	for card_data in selected_cards_data:
-		if card_data:
-			# Check if this card has the typical characteristics of a Replace target
-			# (creature, reasonable cost, player controlled)
-			if (card_data.hasType(CardData.CardType.CREATURE) and
-				card_data.playerControlled and
-				card_data.goldCost <= 5): # Reasonable cost range
-				replace_targets.append(card_data)
-
-	return replace_targets
+	return sacrifice_plan(ActionCosts.for_cast(cardData), cardData).get("success", false)
 
 func isCardCastable(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN) -> bool:
 	"""Check if a card can be cast (affordable including additional costs)"""
@@ -731,7 +719,7 @@ func hasReplaceOption(card_data: CardData) -> bool:
 
 	for cost_data in card_data.additionalCosts:
 		if cost_data.get("cost_type", "") == "Replace":
-			return canUseReplace(cost_data, card_data.playerControlled)
+			return not getValidReplaceTargets(card_data, cost_data).is_empty()
 
 	return false
 
@@ -744,64 +732,11 @@ func canMeetCastingConditions(card_data: CardData, destination_zone: GameZone.e 
 	if not card_data or not current_game:
 		return false
 
-	if not card_data.hasCastingConditions():
-		return true  # No conditions means always satisfied
-
-	# Check each condition - ALL must be met
-	for condition in card_data.getCastingConditions():
-		if condition.begins_with("InPlayCount"):
-			if not _meets_in_play_count_condition(condition, card_data):
-				return false
-			continue
-		if condition.begins_with("LocationDanger>=") or condition.begins_with("LocationCount>=") or condition.begins_with("LocationCount<="):
-			if not _meets_location_casting_condition(condition, card_data, destination_zone):
-				return false
-			continue
-		var matching_cards = current_game._matches_card_filter(condition)
-		if matching_cards.is_empty():
-			return false  # Condition not met
-
-	return true  # All conditions met
-
-func _meets_in_play_count_condition(condition: String, card_data: CardData) -> bool:
-	const PREFIX: String = "InPlayCount<="
-	if not condition.begins_with(PREFIX):
-		push_warning("Invalid in-play count casting condition: " + condition)
-		return false
-	var parts: PackedStringArray = condition.substr(PREFIX.length()).split(":", true, 1)
-	if parts.size() != 2 or not parts[0].is_valid_int() or int(parts[0]) < 0 or not CardFilter.is_valid(parts[1]):
-		push_warning("Invalid in-play count casting condition: " + condition)
-		return false
-	var pool: Array[CardData] = current_game.game_data.get_cards_in_play()
-	pool.erase(card_data)
-	return CardFilter.select(parts[1], pool, card_data).size() <= int(parts[0])
-
-func _meets_location_casting_condition(condition: String, card_data: CardData, destination_zone: GameZone.e) -> bool:
-	var location_index: int = GameZone.location_index_of(destination_zone)
-	if location_index < 0:
-		location_index = card_data.last_battlefield_location
-	if location_index < 0 or location_index >= current_game.game_data.combatLocationDatas.size():
-		return false
-	var location: CombatLocationData = current_game.game_data.get_combat_location(location_index)
-	var danger_prefix: String = "LocationDanger>="
-	if condition.begins_with(danger_prefix):
-		var threshold_text: String = condition.substr(danger_prefix.length())
-		if not threshold_text.is_valid_int():
-			push_warning("Invalid location casting condition: " + condition)
+	for text: String in card_data.getCastingConditions():
+		var condition: ActionCondition = ActionCondition.parse(text)
+		if condition == null or not condition.is_met(card_data, current_game, destination_zone):
 			return false
-		return location.get_total_danger() >= int(threshold_text)
-	var at_most: bool = condition.begins_with("LocationCount<=")
-	var prefix: String = "LocationCount<=" if at_most else "LocationCount>="
-	var count_parts: PackedStringArray = condition.trim_prefix(prefix).split(":", at_most, 1)
-	if count_parts.size() != 2 or not count_parts[0].is_valid_int() or count_parts[1].is_empty() \
-			or (at_most and (int(count_parts[0]) < 0 or not CardFilter.is_valid(count_parts[1]))):
-		push_warning("Invalid location casting condition: " + condition)
-		return false
-	var cards: Array[CardData] = []
-	for zone: GameZone.e in GameZone.zones_at_location(location_index):
-		cards.append_array(current_game.game_data.get_cards_in_zone(zone))
-	var count: int = CardFilter.select(count_parts[1], cards, card_data).size()
-	return count <= int(count_parts[0]) if at_most else count >= int(count_parts[0])
+	return true
 
 func calculateReplaceCost(card_data: CardData, replacement_target_data: CardData) -> int:
 	"""Calculate the final cost when using Replace with the given target (Replace reduction only,
@@ -811,37 +746,13 @@ func calculateReplaceCost(card_data: CardData, replacement_target_data: CardData
 
 	for cost_data in card_data.additionalCosts:
 		if cost_data.get("cost_type", "") == "Replace":
-			var reduction = _calculateReplaceReduction(cost_data, replacement_target_data)
+			var reduction = _calculateReplaceReduction(cost_data, replacement_target_data, card_data)
 			return max(0, card_data.goldCost - reduction)
 
 	return card_data.goldCost
 
 func getValidReplaceTargets(card_data: CardData, replace_cost_data: Dictionary) -> Array[CardData]:
 	"""Get all valid targets for Replace mechanic using provided Replace cost data"""
-	var valid_targets: Array[CardData] = []
-
 	if not card_data or not current_game:
-		return valid_targets
-
-	# Query game_data for controlled cards
-	var available_cards_data: Array[CardData] = []
-	if card_data.playerControlled:
-		available_cards_data = current_game.game_data.get_player_controlled_cards()
-	else:
-		available_cards_data = current_game.game_data.get_opponent_controlled_cards()
-
-	# Add primary valid targets using unified filter
-	var valid_card_filter = replace_cost_data.get("valid_card", "")
-	if valid_card_filter != "":
-		var primary_targets = _get_matching_cards_in_pool(valid_card_filter, available_cards_data)
-		valid_targets.append_array(primary_targets)
-
-	# Add alternative valid targets using unified filter
-	var valid_card_alt_filter = replace_cost_data.get("valid_card_alt", "")
-	if valid_card_alt_filter != "":
-		var alt_targets = _get_matching_cards_in_pool(valid_card_alt_filter, available_cards_data)
-		for target in alt_targets:
-			if target not in valid_targets:
-				valid_targets.append(target)
-
-	return valid_targets
+		return []
+	return ActionCosts.Replace.new(replace_cost_data).candidates(card_data, current_game)

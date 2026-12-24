@@ -88,6 +88,12 @@ func expected_source_zones() -> Array:
 		return source_zones.duplicate()
 	return super.expected_source_zones()
 
+func _trigger_filter_evaluation() -> Dictionary:
+	return {
+		"controller_is_player": controller == Effect.GameEventScript.Owner.PLAYER,
+		"owner_known": controller in [Effect.GameEventScript.Owner.PLAYER, Effect.GameEventScript.Owner.OPPONENT],
+	}
+
 static func from_configuration(source: CardData, configuration: Dictionary) -> LingeringEffect:
 	var ability: LingeringEffect = LingeringEffect.new(source)
 	for key: String in configuration:
@@ -358,7 +364,9 @@ static func bind_resolution_values(parameters: Dictionary, source: CardData, gam
 static func binding_value_matches(parameter: String, value: Variant) -> bool:
 	if parameter in ["Amount", "NumCard", "NumCards", "Num", "NumDamage", "PowerBonus", "ToughnessBonus"]:
 		return value is int
-	if parameter in ["TokenScript", "Types", "KW", "Duration"]:
+	if parameter == "Duration":
+		return (value is String or value is StringName) and value in Effect.DURATIONS
+	if parameter in ["TokenScript", "Types", "KW"]:
 		return value is String or value is StringName
 	return true
 

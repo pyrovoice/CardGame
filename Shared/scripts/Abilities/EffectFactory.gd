@@ -1,98 +1,49 @@
 extends RefCounted
 class_name EffectFactory
 
-## Factory class to create Effect instances based on EffectType
+const IMPLEMENTATIONS: Dictionary = {
+	EffectType.Type.DEAL_DAMAGE: preload("res://Shared/scripts/Abilities/Effects/DealDamageEffect.gd"),
+	EffectType.Type.REDIRECT_DAMAGE: preload("res://Shared/scripts/Abilities/Effects/RedirectDamageEffect.gd"),
+	EffectType.Type.DESTROY: preload("res://Shared/scripts/Abilities/Effects/DestroyEffect.gd"),
+	EffectType.Type.HEAL: preload("res://Shared/scripts/Abilities/Effects/HealGameEffect.gd"),
+	EffectType.Type.PUMP: preload("res://Shared/scripts/Abilities/Effects/PumpEffect.gd"),
+	EffectType.Type.WEAKEN: preload("res://Shared/scripts/Abilities/Effects/WeakenEffect.gd"),
+	EffectType.Type.ADD_KEYWORD: preload("res://Shared/scripts/Abilities/Effects/AddKeywordEffect.gd"),
+	EffectType.Type.CREATE_TOKEN: preload("res://Shared/scripts/Abilities/Effects/CreateTokenEffect.gd"),
+	EffectType.Type.CREATE_CARD: preload("res://Shared/scripts/Abilities/Effects/CreateCardEffect.gd"),
+	EffectType.Type.CAST: preload("res://Shared/scripts/Abilities/Effects/CastEffect.gd"),
+	EffectType.Type.CREATE_DELAYED_EFFECT: preload("res://Shared/scripts/Abilities/Effects/CreateDelayedEffectEffect.gd"),
+	EffectType.Type.DRAW: preload("res://Shared/scripts/Abilities/Effects/DrawCardEffect.gd"),
+	EffectType.Type.ADD_TYPE: preload("res://Shared/scripts/Abilities/Effects/AddTypeEffect.gd"),
+	EffectType.Type.CHANGE_ART: preload("res://Shared/scripts/Abilities/Effects/ChangeArtEffect.gd"),
+	EffectType.Type.MOVE_CARD: preload("res://Shared/scripts/Abilities/Effects/MoveCardEffect.gd"),
+	EffectType.Type.SWITCH_POSITIONS: preload("res://Shared/scripts/Abilities/Effects/SwitchPositionsEffect.gd"),
+	EffectType.Type.SACRIFICE: preload("res://Shared/scripts/Abilities/Effects/SacrificeEffect.gd"),
+	EffectType.Type.REMOVE_CARD_FROM_PLAY: preload("res://Shared/scripts/Abilities/Effects/RemoveCardFromPlayEffect.gd"),
+	EffectType.Type.ADD_GOLD: preload("res://Shared/scripts/Abilities/Effects/AddGoldEffect.gd"),
+	EffectType.Type.LOSE_GOLD: preload("res://Shared/scripts/Abilities/Effects/LoseGoldEffect.gd"),
+	EffectType.Type.REFRESH_COMBAT: preload("res://Shared/scripts/Abilities/Effects/RefreshCombatEffect.gd"),
+	EffectType.Type.DRAFT: preload("res://Shared/scripts/Abilities/Effects/DraftEffect.gd"),
+	EffectType.Type.RECYCLE: preload("res://Shared/scripts/Abilities/Effects/RecycleEffect.gd"),
+	EffectType.Type.CHANNEL: preload("res://Shared/scripts/Abilities/Effects/ChannelEffect.gd"),
+	EffectType.Type.REDUCE_COST: preload("res://Shared/scripts/Abilities/Effects/ReduceCostEffect.gd"),
+	EffectType.Type.RELIC_DURABILITY_TICK: preload("res://Shared/scripts/Abilities/Effects/RelicDurabilityEffect.gd"),
+}
+const GENERIC_EFFECTS: Array[EffectType.Type] = [
+	EffectType.Type.RECYCLE_CARD, EffectType.Type.COUNTDOWN_TICK, EffectType.Type.RAISE_COUNTDOWN,
+]
+
+static func supports(effect_type: EffectType.Type) -> bool:
+	return IMPLEMENTATIONS.has(effect_type) or effect_type in GENERIC_EFFECTS
 
 static func create_effect(effect_type: EffectType.Type) -> Effect:
-	"""Create an Effect instance based on the effect type enum"""
-	match effect_type:
-		EffectType.Type.DEAL_DAMAGE:
-			return DealDamageEffect.new()
-
-		EffectType.Type.REDIRECT_DAMAGE:
-			return RedirectDamageEffect.new()
-
-		EffectType.Type.DESTROY:
-			return DestroyEffect.new()
-		
-		EffectType.Type.HEAL:
-			return HealGameEffect.new()
-		
-		EffectType.Type.PUMP:
-			return PumpEffect.new()
-
-		EffectType.Type.WEAKEN:
-			return WeakenEffect.new()
-		
-		EffectType.Type.ADD_KEYWORD:
-			return AddKeywordEffect.new()
-		
-		EffectType.Type.CREATE_TOKEN:
-			return CreateTokenEffect.new()
-		
-		EffectType.Type.CREATE_CARD:
-			return CreateCardEffect.new()
-		
-		EffectType.Type.CAST:
-			return CastEffect.new()
-		
-		EffectType.Type.CREATE_DELAYED_EFFECT:
-			return CreateDelayedEffectEffect.new()
-		
-		EffectType.Type.DRAW:
-			return DrawCardEffect.new()
-		
-		EffectType.Type.ADD_TYPE:
-			return AddTypeEffect.new()
-		EffectType.Type.CHANGE_ART:
-			return preload("res://Shared/scripts/Abilities/Effects/ChangeArtEffect.gd").new()
-		
-		EffectType.Type.MOVE_CARD:
-			return MoveCardEffect.new()
-		
-		EffectType.Type.SWITCH_POSITIONS:
-			return SwitchPositionsEffect.new()
-		
-		EffectType.Type.SACRIFICE:
-			return SacrificeEffect.new()
-		
-		EffectType.Type.REMOVE_CARD_FROM_PLAY:
-			return RemoveCardFromPlayEffect.new()
-	
-		EffectType.Type.ADD_GOLD:
-			return AddGoldEffect.new()
-		EffectType.Type.LOSE_GOLD:
-			return preload("res://Shared/scripts/Abilities/Effects/LoseGoldEffect.gd").new()
-		EffectType.Type.REFRESH_COMBAT:
-			return preload("res://Shared/scripts/Abilities/Effects/RefreshCombatEffect.gd").new()
-		
-		EffectType.Type.DRAFT:
-			return DraftEffect.new()
-		
-		EffectType.Type.RECYCLE:
-			return RecycleEffect.new()
-
-		EffectType.Type.CHANNEL:
-			return ChannelEffect.new()
-
-		EffectType.Type.RECYCLE_CARD:
-			return Effect.new(effect_type)
-		
-		EffectType.Type.REDUCE_COST:
-			return ReduceCostEffect.new()
-		
-		EffectType.Type.RELIC_DURABILITY_TICK:
-			return RelicDurabilityEffect.new()
-		
-		EffectType.Type.COUNTDOWN_TICK:
-			return Effect.new(effect_type)
-
-		EffectType.Type.RAISE_COUNTDOWN:
-			return Effect.new(effect_type)
-		
-		_:
-			push_error("Unknown effect type: " + str(effect_type))
-			return null
+	if effect_type in GENERIC_EFFECTS:
+		return Effect.new(effect_type)
+	if IMPLEMENTATIONS.has(effect_type):
+		var implementation: GDScript = IMPLEMENTATIONS[effect_type]
+		return implementation.new()
+	push_error("Unknown effect type: " + str(effect_type))
+	return null
 
 static func execute_effect(effect_type: EffectType.Type, parameters: Dictionary, source_card_data: CardData, host: Object) -> OperationResult:
 	var game_context: MatchRuntime = MatchContext.from_host(host)

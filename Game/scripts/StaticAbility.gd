@@ -158,15 +158,11 @@ func stat_bonus(stat: String) -> int:
 	var owner: CardData = get_owner()
 	if not game or not owner or not GameZone.is_combat_zone(owner.current_zone):
 		return 0
-	var count: int = 0
+	var pool: Array[CardData] = []
 	for card: CardData in game.game_data.get_cards_in_zone(owner.current_zone):
-		if card == owner or card.playerControlled != owner.playerControlled:
-			continue
-		for filter: String in effect_parameters["CountValid"].split("/"):
-			if GameUtility.matchesCardDataCriteria(card, GameUtility.parseCriteria(filter)):
-				count += 1
-				break
-	return count * int(effect_parameters[parameter])
+		if card != owner and card.playerControlled == owner.playerControlled:
+			pool.append(card)
+	return CardFilter.select(effect_parameters["CountValid"], pool, owner).size() * int(effect_parameters[parameter])
 
 ## Conversion methods for backward compatibility
 

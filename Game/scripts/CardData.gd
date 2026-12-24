@@ -49,7 +49,7 @@ var power_x_coefficient: int = 1
 var toughness_x_coefficient: int = 1
 var power: int:
 	get:
-		return _apply_modification_layers("power", x_value * power_x_coefficient if power_is_x else _power)
+		return power_for_x(x_value)
 	set(value):
 		_power = value
 var toughness: int:
@@ -126,6 +126,9 @@ var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 var damage: int = 0  # Damage dealt to this card this turn
 var is_facedown: bool = true  # Whether the card is face-down
 var _original_stats: Dictionary[String, int] = {}
+
+func power_for_x(value: int) -> int:
+	return _apply_modification_layers("power", value * power_x_coefficient if power_is_x else _power)
 
 func _init() -> void:
 	# Intrinsic, lifetime-bound binding also applies to unbound cards and fresh copies.
