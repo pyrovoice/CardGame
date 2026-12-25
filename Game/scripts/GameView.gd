@@ -403,6 +403,14 @@ func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferr
 		var playback: CardAnimator.Playback = pending.get("playback")
 		if playback:
 			_cancel_departed_hand_draw.call_deferred(card, playback)
+	elif added and deferred_draw and not headless and zone in [GameZone.e.HAND_PLAYER, GameZone.e.HAND_COMMANDER]:
+		_pending_hand_draws[card] = {
+			"zone": zone, "revision": card.zone_revision, "prepared": false,
+			"scope": (get_parent() as Game).interactions.cancellation_scope()
+		}
+		var view: Card = get_card_view(card)
+		if zone == GameZone.e.HAND_COMMANDER and is_instance_valid(view):
+			view.conceal_draw()
 	if zone not in LIEUTENANT_HAND_ZONES:
 		return
 	if not added:
@@ -443,7 +451,7 @@ func _on_draw_cancellation_changed() -> void:
 	for card: CardData in _pending_hand_draws.keys():
 		var pending: Dictionary = _pending_hand_draws[card]
 		var scope: InteractionCoordinator.CancellationScope = pending["scope"]
-		if scope.is_cancelled():
+		if scope.is_cancelled() and pending.get("prepared", false):
 			_settle_pending_hand_draw(card)
 	for card: CardData in _pending_lieutenant_draws.keys():
 		var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
@@ -455,7 +463,11 @@ func _on_draw_cancellation_changed() -> void:
 
 func _on_game_reset() -> void:
 	for card: CardData in _pending_hand_draws.keys():
-		_settle_pending_hand_draw(card)
+		var pending: Dictionary = _pending_hand_draws[card]
+		if pending.get("prepared", false):
+			_settle_pending_hand_draw(card)
+		else:
+			pending["settle_when_prepared"] = true
 	_cancel_all_lieutenant_draws()
 	for zone: GameZone.e in LIEUTENANT_HAND_ZONES:
 		_sync_lieutenant_hand_count(zone)
@@ -471,16 +483,19 @@ func _cancel_lieutenant_draw(card: CardData) -> void:
 		return
 	var pending: Dictionary = _pending_lieutenant_draws[card]
 	_pending_lieutenant_draws.erase(card)
-	var playback: CardAnimator.Playback = pending.get("playback")
-	if playback:
-		if playback.tween and playback.tween.is_valid():
-			playback.tween.kill()
-	var icon: MeshInstance3D = pending.get("icon")
-	if is_instance_valid(icon):
-		icon.queue_free()
 	_sync_lieutenant_hand_count(pending["zone"])
+	var playback: CardAnimator.Playback = pending.get("playback")
+	var icon: MeshInstance3D = pending.get("icon")
 	if playback:
-		playback.call_deferred("finish", CardAnimator.Playback.Status.CANCELLED)
+		var completion: CardAnimator.Playback = CardAnimator.fast_forward_tween(playback.tween)
+		completion.settled.connect(func() -> void:
+			if completion.status != CardAnimator.Playback.Status.COMPLETED:
+				push_error("GameView: unable to finish a lieutenant draw animation")
+				playback.finish(CardAnimator.Playback.Status.REJECTED)
+			if is_instance_valid(icon):
+				icon.queue_free(), CONNECT_ONE_SHOT)
+	elif is_instance_valid(icon):
+		icon.queue_free()
 
 func _settle_pending_hand_draw(card: CardData) -> void:
 	var pending: Dictionary = _pending_hand_draws.get(card, {})
@@ -488,11 +503,13 @@ func _settle_pending_hand_draw(card: CardData) -> void:
 	var playback: CardAnimator.Playback = pending.get("playback")
 	var view: Card = get_card_view(card)
 	if playback and is_instance_valid(view) and view.getAnimator().current_animation == playback:
-		view.getAnimator().cancel_animation()
+		if not await view.getAnimator().cancel_animation().wait():
+			push_error("GameView: unable to finish a pending hand draw")
+			return
 	if pending.is_empty() or card.zone_revision != pending["revision"] or card.current_zone != pending["zone"]:
 		return
 	var hand: CardHand = get_zone_container(pending["zone"]) as CardHand
-	if not is_instance_valid(view) or not hand:
+	if not is_instance_valid(view) or get_card_view(card) != view or not hand:
 		push_error("GameView: cannot settle a pending draw without its card view and hand")
 		return
 	if view.get_parent() != hand:
@@ -949,6 +966,20 @@ func _get_or_create_card_for_zone_move(card_data: CardData, origin: GameZone.e =
 			card.global_position = anchor.global_position
 	return card
 
+func finish_card_animations(card: Card) -> bool:
+	var animator: CardAnimator = card.getAnimator()
+	while true:
+		var completion: CardAnimator.Playback = animator.cancel_animation()
+		if not await completion.wait():
+			if is_instance_valid(card) and not card.is_queued_for_deletion():
+				push_error("GameView: unable to finish animations before moving a card")
+			return false
+		if not is_instance_valid(card) or card.is_queued_for_deletion():
+			return false
+		if animator._pending_playbacks().is_empty():
+			return true
+	return false
+
 func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: float = 0.5, local_target_offset: Vector3 = Vector3.INF, turn_face_up: bool = true, make_small_before_move: bool = false, delay: float = 0.0, emerge: bool = false) -> void:
 	if headless:
 		return
@@ -968,7 +999,7 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 		if GameZone.is_camp_zone(target_zone):
 			var combat_zone = get_zone_container(target_zone) as CombatZone
 
-			if turn_face_up:
+			if turn_face_up and card_data.current_zone == target_zone:
 				card.setFlip(true)
 			if make_small_before_move:
 				card.getAnimator().make_small()
@@ -987,7 +1018,8 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 				var positions: Dictionary[Card, Vector3] = target_node.get_card_positions(null, incoming_cards)
 				final_local_target = Vector3(positions[card].x, 0, 0)
 
-	if turn_face_up and (target_zone == GameZone.e.HAND_PLAYER or GameZone.is_in_play(target_zone)):
+	if turn_face_up and card_data.current_zone == target_zone \
+			and (target_zone == GameZone.e.HAND_PLAYER or GameZone.is_in_play(target_zone)):
 		card.setFlip(true)
 
 	if make_small_before_move:
@@ -1006,19 +1038,19 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 			final_local_target.z = 0.0
 	card.card_representation.global_position = visual_start
 	var revision: int = card_data.zone_revision
-	var tween = card.getAnimator().move_to_position(final_local_target, duration, delay,
+	var animator: CardAnimator = card.getAnimator()
+	var tween: CardAnimator.Playback = animator.move_to_position(final_local_target, duration, delay,
 			emerge, _is_visible_container_zone(target_zone))
 	if target_node is CardHand:
 		_refresh_hand_layout(target_node)
 	if not await tween.wait():
 		if _is_visible_container_zone(target_zone) and card_data.zone_revision == revision \
 				and is_instance_valid(card) and card.get_parent() == target_node:
-			destroy_card_view(card_data)
+			await _destroy_container_view_when_idle(card_data, card, target_node, target_zone, revision)
 		elif target_node is CardHand and card_data.zone_revision == revision \
 				and card_data.current_zone == target_zone and is_instance_valid(card) \
 				and not card.is_queued_for_deletion() and card.get_parent() == target_node \
 				and get_card_view(card_data) == card:
-			var animator: CardAnimator = card.getAnimator()
 			if is_instance_valid(animator) and not animator.current_animation and not animator.is_being_dragged():
 				var positions: Dictionary[Card, Vector3] = target_node.get_card_positions()
 				if positions.has(card):
@@ -1028,8 +1060,19 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 		return
 	
 	# If moving to a container zone, destroy the temporary Card 3D object after animation
-	if _is_visible_container_zone(target_zone) and card_data.zone_revision == revision and is_instance_valid(card):
-		destroy_card_view(card_data)
+	if _is_visible_container_zone(target_zone):
+		await _destroy_container_view_when_idle(card_data, card, target_node, target_zone, revision)
+
+func _destroy_container_view_when_idle(card_data: CardData, card: Card, target_node: Node,
+		target_zone: GameZone.e, revision: int) -> void:
+	while card_data.zone_revision == revision and card_data.current_zone == target_zone \
+			and is_instance_valid(card) and not card.is_queued_for_deletion() \
+			and card.get_parent() == target_node and get_card_view(card_data) == card:
+		var current: CardAnimator.Playback = card.getAnimator().current_animation
+		if not current:
+			destroy_card_view(card_data)
+			return
+		await current.wait()
 
 func get_zone_container(zone: GameZone.e) -> Node:
 	match zone:
@@ -1079,7 +1122,7 @@ func _deck_zone_for_hand(hand_zone: GameZone.e) -> GameZone.e:
 		_: return GameZone.e.DECK_OPPONENT
 
 ## Animate card from deck to hand (complete flow)
-func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e, extra_duration: float = 0.0) -> void:
+func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e) -> void:
 	"""Complete deck-to-hand animation: creates card view, animates draw, arranges hand"""
 	if headless:
 		return
@@ -1088,6 +1131,8 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e, extra_dura
 	if not card:
 		push_error("GameView.animate_deck_to_hand: No view exists for card")
 		return
+	if dest_zone != GameZone.e.HAND_PLAYER:
+		card.conceal_draw()
 	
 	# Get destination hand container
 	var dest_hand = get_zone_container(dest_zone)
@@ -1099,9 +1144,6 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e, extra_dura
 	var deck_container = get_zone_container(_deck_zone_for_hand(dest_zone)) as Deck
 	var origin_pos = deck_container.global_position
 	
-	# Set card properties
-	if dest_zone == GameZone.e.HAND_PLAYER:
-		card.setFlip(true)
 	card.global_position = origin_pos
 	
 	# Create draw animation
@@ -1112,8 +1154,8 @@ func animate_deck_to_hand(card_data: CardData, dest_zone: GameZone.e, extra_dura
 		draw_position,
 		dest_hand.global_position,
 		0.0,
-		card_data.playerControlled and card_data.is_facedown,
-		extra_duration
+		card_data.playerControlled and card_data.is_facedown and card_data.current_zone == dest_zone,
+		dest_zone == GameZone.e.HAND_PLAYER
 	)
 	
 	# Reparent to destination hand
@@ -1180,7 +1222,11 @@ func destroy_card_view(card_data: CardData) -> void:
 	if not card:
 		return
 	_unregister_card_view(card_data, card)
-	card.queue_free()
+	card.hide()
+	if not await card.getAnimator().cancel_animation().wait():
+		push_error("GameView: unable to finish animations before destroying the card view")
+	if is_instance_valid(card):
+		card.queue_free()
 
 ## Channel a card view (visual feedback for channeling)
 func channel_card_view(card_data: CardData) -> void:
@@ -1420,12 +1466,16 @@ func set_player_card_hover(card: Card, hovered: bool) -> void:
 func animate_card_selection_preparation(card: Card) -> bool:
 	if headless:
 		return true
+	var data: CardData = card.cardData
+	var revision: int = data.zone_revision
 	var game: Game = get_parent() as Game
 	var session: InteractionCoordinator.Session = game.interactions.current() if game else null
 	if session and session.kind == InteractionCoordinator.Kind.SELECTION \
 			and (card.get_layout_container() is CardHand or card.get_layout_container() is GridContainer3D):
 		card.overflow_clip_exempt = true
 	var completed: bool = await card.getAnimator().move_to_position(SELECTION_POSITION, 0.3).wait()
+	completed = completed and is_instance_valid(card) and get_card_view(data) == card \
+			and data.zone_revision == revision
 	if not completed and is_instance_valid(card):
 		card.overflow_clip_exempt = false
 	return completed
@@ -1448,7 +1498,12 @@ func _restore_selection_presentation(card_ref: WeakRef, original_parent: Node, o
 	if not is_instance_valid(original_parent) \
 			or not card.is_inside_tree() or card.get_parent() != original_parent or card.cardData.current_zone != original_zone:
 		return
-	card.getAnimator().cancel_animation()
+	if not await card.getAnimator().cancel_animation().wait():
+		push_error("GameView: unable to finish the selection animation")
+		return
+	if not is_instance_valid(card) or not is_instance_valid(original_parent) \
+			or not card.is_inside_tree() or card.get_parent() != original_parent or card.cardData.current_zone != original_zone:
+		return
 	card.position = original_position
 	card.card_representation.position = Vector3.ZERO
 	var grid: GridContainer3D = GridContainer3D.grid_for_card(card)
@@ -1462,7 +1517,13 @@ func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone:
 			or not card.is_inside_tree() or not original_parent.is_inside_tree() \
 			or card.get_parent() != get_parent() or card.cardData.current_zone != original_zone:
 		return
-	card.getAnimator().cancel_animation()
+	if not await card.getAnimator().cancel_animation().wait():
+		push_error("GameView: unable to finish the cast animation")
+		return
+	if not is_instance_valid(card) or not is_instance_valid(original_parent) \
+			or not card.is_inside_tree() or not original_parent.is_inside_tree() \
+			or card.get_parent() != get_parent() or card.cardData.current_zone != original_zone:
+		return
 	if original_zone == GameZone.e.EXTRA_DECK_PLAYER and card.cardData.is_extra_deck_slot \
 			and (original_parent == extra_hand or extra_hand.visible):
 		var current_view: Card = get_card_view(card.cardData)
@@ -1487,6 +1548,13 @@ func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone:
 func animate_casting_preparation(card: Card, is_facedown: bool, emerge: bool = false) -> bool:
 	if headless:
 		return true
+	var data: CardData = card.cardData
+	var revision: int = data.zone_revision
+	var game: Game = get_parent() as Game
+	var session: InteractionCoordinator.Session = game.interactions.current()
+	if not await finish_card_animations(card) or data.zone_revision != revision \
+			or get_card_view(data) != card or (session and not session.is_open):
+		return false
 	if card.get_parent() == player_hand:
 		player_hand.reveal_card_for_presentation(card)
 	GameUtility.reparentCardWithoutMovingRepresentation(card, get_parent())
@@ -1508,7 +1576,8 @@ func show_floating_text(position: Vector3, text: String, color: Color, game_node
 	
 	AnimationsManagerAL.show_floating_text(game_node, position, text, color)
 
-func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: GameZone.e,
+		scope: InteractionCoordinator.CancellationScope = null) -> void:
 	if headless:
 		return
 	if card_data.current_zone != destination:
@@ -1526,25 +1595,39 @@ func prepare_drawn_card(card_data: CardData, origin: GameZone.e, destination: Ga
 	if not hand or not source_deck:
 		push_error("GameView: invalid deck-to-hand presentation zones")
 		return
+	var pending: Dictionary = _pending_hand_draws.get(card_data, {})
+	if pending.is_empty() or pending["revision"] != card_data.zone_revision:
+		if not scope:
+			scope = (get_parent() as Game).interactions.cancellation_scope()
+		pending = {"zone": destination, "revision": card_data.zone_revision, "scope": scope, "prepared": false}
+		_pending_hand_draws[card_data] = pending
 	var card_view: Card = get_card_view(card_data)
 	if not is_instance_valid(card_view):
 		card_view = create_card_view(card_data, GameZone.e.UNKNOWN)
 		if not card_view:
 			return
+		if destination != GameZone.e.HAND_PLAYER:
+			card_view.conceal_draw()
 		add_child(card_view)
 	else:
-		card_view.getAnimator().cancel_animation()
+		if destination != GameZone.e.HAND_PLAYER:
+			card_view.conceal_draw()
+		var revision: int = card_data.zone_revision
+		if not await card_view.getAnimator().cancel_animation().wait():
+			push_error("GameView: unable to finish the previous animation before preparing a draw")
+			return
+		if not is_instance_valid(card_view) or card_data.zone_revision != revision \
+				or card_data.current_zone != destination or get_card_view(card_data) != card_view:
+			return
 		if card_view.get_parent() != self:
 			GameUtility.reparentWithoutMoving(card_view, self)
 	card_view.global_position = source_deck.global_position
 	card_view.card_representation.position = Vector3.ZERO
-	_pending_hand_draws[card_data] = {
-		"zone": destination, "revision": card_data.zone_revision,
-		"scope": (get_parent() as Game).interactions.cancellation_scope()
-	}
+	pending["prepared"] = true
 	source_deck.update_size()
-	if (_pending_hand_draws[card_data]["scope"] as InteractionCoordinator.CancellationScope).is_cancelled():
-		_settle_pending_hand_draw(card_data)
+	if pending.get("settle_when_prepared", false) \
+			or (pending["scope"] as InteractionCoordinator.CancellationScope).is_cancelled():
+		await _settle_pending_hand_draw(card_data)
 
 func begin_combat() -> void:
 	if _collecting_combat:
@@ -1938,15 +2021,13 @@ func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: 
 		zone.add_child(icon)
 		icon.transform = zone.global_transform.affine_inverse() * source.cover.global_transform
 		icon.position = zone.to_local(source.cover.to_global(Vector3(0.0, 0.005, 0.0)))
-		var start: Vector3 = icon.position
-		var lifted_start: Vector3 = zone.to_local(icon.global_position + CardAnimator.CONTAINER_LIFT)
 		var target: Vector3 = zone.to_local(anchor.global_position)
 		var lifted_target: Vector3 = zone.to_local(anchor.global_position + CardAnimator.CONTAINER_LIFT)
 		var original_scale: Vector3 = icon.scale
 		var target_transform: Transform3D = zone.global_transform.affine_inverse() * anchor.global_transform
 		var target_rotation: Vector3 = target_transform.basis.get_euler()
 		var scale_icon: Callable = CardAnimator.set_container_visual_scale.bind(icon, original_scale, icon.visible)
-		CardAnimator.set_container_visual_scale(0.0, icon, original_scale, icon.visible)
+		icon.hide()
 		var playback := CardAnimator.Playback.new()
 		var tween: Tween = create_tween()
 		tween.set_speed_scale(CardAnimator.ANIMATION_SPEED)
@@ -1955,9 +2036,7 @@ func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: 
 		if delay > 0.0:
 			tween.tween_interval(delay)
 		tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		tween.tween_property(icon, "position", lifted_start, CardAnimator.CONTAINER_STAGE_DURATION).from(start)
-		tween.parallel().tween_method(scale_icon, 0.0, 1.0, CardAnimator.CONTAINER_STAGE_DURATION)
-		tween.tween_interval(CardAnimator.CONTAINER_STAGE_DURATION)
+		tween.tween_callback(icon.show)
 		tween.tween_property(icon, "position", lifted_target, CardAnimator.CONTAINER_STAGE_DURATION)
 		tween.parallel().tween_property(icon, "rotation", target_rotation, CardAnimator.CONTAINER_STAGE_DURATION)
 		tween.tween_property(icon, "position", target, CardAnimator.CONTAINER_STAGE_DURATION)
@@ -1970,7 +2049,7 @@ func _start_lieutenant_draw_animations(entries: Array[Dictionary], destination: 
 
 func _finish_lieutenant_draw(card: CardData, revision: int, playback: CardAnimator.Playback) -> void:
 	var pending: Dictionary = _pending_lieutenant_draws.get(card, {})
-	if not pending.is_empty() and pending["revision"] == revision:
+	if not pending.is_empty() and pending["revision"] == revision and pending.get("playback") == playback:
 		_pending_lieutenant_draws.erase(card)
 		var icon: MeshInstance3D = pending.get("icon")
 		if is_instance_valid(icon):
@@ -1985,7 +2064,6 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 
 	var card_views: Array[Card] = []
 	var deck_positions: Array[Vector3] = []
-	var extra_durations: Array[float] = []
 	var source_decks: Array[Deck] = []
 
 	for data: Dictionary in entries:
@@ -2000,10 +2078,11 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 			if not card_view:
 				continue
 			add_child(card_view)
+		if not is_player:
+			card_view.conceal_draw()
 		card_view.global_position = source_deck.global_position
 		card_views.append(card_view)
 		deck_positions.append(source_deck.global_position)
-		extra_durations.append(container_movement_duration(data["origin_zone"], data["destination_zone"]))
 		if source_deck not in source_decks:
 			source_decks.append(source_deck)
 	
@@ -2028,7 +2107,7 @@ func _start_draw_animations(entries: Array[Dictionary], hand: CardHand, is_playe
 			final_positions[i],
 			i * 0.1,
 			is_player and card_view.cardData.is_facedown,
-			extra_durations[i]
+			is_player
 		)
 		animations.append(tween)
 	

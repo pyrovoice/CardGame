@@ -43,5 +43,9 @@ static func release_view(card: Card) -> void:
 	if is_instance_valid(card):
 		card.collision_layer = 0
 		card.hide()
-		card.getAnimator().cancel_animation()
-		card.queue_free()
+		var completion: CardAnimator.Playback = card.getAnimator().cancel_animation()
+		var completed: bool = await completion.wait()
+		if not completed and is_instance_valid(card) and not card.is_queued_for_deletion():
+			push_error("CardPresentation: unable to finish animations before releasing the view")
+		if is_instance_valid(card):
+			card.queue_free()

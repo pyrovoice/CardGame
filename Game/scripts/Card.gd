@@ -31,6 +31,8 @@ var hand_group_hidden: bool = false
 var hand_presentation_count: int = 0
 var overflow_clip_exempt: bool = false
 var _movement_face_up: bool = false
+var _draw_visibility_revision: int = -1
+var _draw_concealed: bool = false
 var _hand_group_collision_layer: int = 0
 var _hand_group_ray_pickable: bool = true
 var _hand_group_was_visible: bool = true
@@ -41,6 +43,8 @@ var _refresh_label: Label3D
 
 var cardData: CardData
 var objectID
+
+signal display_visibility_changed
 
 static var objectUUID = -1
 static func getNextID():
@@ -188,6 +192,15 @@ func set_movement_face_up(value: bool) -> void:
 	if is_node_ready():
 		updateDisplay()
 
+func conceal_draw() -> void:
+	if _draw_visibility_revision == cardData.zone_revision:
+		return
+	_draw_visibility_revision = cardData.zone_revision
+	_draw_concealed = true
+	if is_node_ready():
+		updateDisplay()
+	display_visibility_changed.emit()
+
 func updateDisplay():
 	if not cardData:
 		print("  - ❌ ERROR: No cardData, returning early")
@@ -210,7 +223,7 @@ func updateDisplay():
 	# Show/hide face-up vs face-down state
 	card_cover.hide()
 	card_2d.hide()
-	if cardData.is_facedown and not _movement_face_up:
+	if not is_display_face_up():
 		card_cover.show()
 	else:
 		card_2d.show()
@@ -234,7 +247,7 @@ func _render_texture_once() -> void:
 	sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _update_badges() -> void:
-	var face_up: bool = not cardData.is_facedown or _movement_face_up
+	var face_up: bool = is_display_face_up()
 	var in_hand: bool = GameZone.is_hand_zone(cardData.current_zone)
 	var in_play: bool = GameZone.is_in_play(cardData.current_zone)
 	_refresh_badge.visible = face_up and cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER \
@@ -327,6 +340,11 @@ func highlight(_enabled: bool):
 
 func _on_card_data_changed():
 	"""Called when CardData types or subtypes change"""
+	var zone: GameZone.e = cardData.current_zone
+	if _draw_concealed and zone != GameZone.e.UNKNOWN \
+			and not GameZone.is_deck_zone(zone) \
+			and not (GameZone.is_hand_zone(zone) and zone != GameZone.e.HAND_PLAYER):
+		_draw_concealed = false
 	if is_node_ready():
 		updateDisplay()
 
@@ -369,9 +387,13 @@ func update_highlight_mesh_size(card_height: float):
 	highlight_mesh.scale = Vector3(1.0, scale_factor, 1.0)
 
 func setFlip(facingUp: bool):
+	_draw_concealed = false
 	cardData.is_facedown = !facingUp
 	cardData.dirty_data.emit()
 	updateDisplay()
+
+func is_display_face_up() -> bool:
+	return not _draw_concealed and (not cardData.is_facedown or _movement_face_up)
 
 func setPositionWithoutMovingRepresentation(newPos: Vector3, isGlobal = false):
 	var representationPosBefore = card_representation.global_position

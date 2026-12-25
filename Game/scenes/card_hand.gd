@@ -79,7 +79,8 @@ func _watch_gameplay_settlement(playback: CardAnimator.Playback, card: Card) -> 
 		playback.settled.connect(callback, CONNECT_ONE_SHOT | CONNECT_DEFERRED)
 
 func _on_gameplay_settled(playback: CardAnimator.Playback, card_ref: WeakRef) -> void:
-	if playback.status == CardAnimator.Playback.Status.CANCELLED and is_inside_tree():
+	if (playback.status == CardAnimator.Playback.Status.CANCELLED or playback.interruption_requested) \
+			and is_inside_tree():
 		var card: Card = card_ref.get_ref() as Card
 		if not is_instance_valid(card) or card.get_parent() != self:
 			return

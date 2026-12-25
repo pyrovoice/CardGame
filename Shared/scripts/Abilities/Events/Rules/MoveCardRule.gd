@@ -95,7 +95,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
 				if lieutenant.hand_zone == destination:
 					card.lieutenant_role = lieutenant.role
-			game_context.presentation.prepare_drawn_card(card, origin, destination)
+			await game_context.presentation.prepare_drawn_card(card, origin, destination)
 			applied_data["deck_to_hand"] = true
 		if deck_to_hand and event.parameters.get("DrawMovement", false) and event.parameters.get("Cause", "") != "Search":
 			applied_data["draw"] = true

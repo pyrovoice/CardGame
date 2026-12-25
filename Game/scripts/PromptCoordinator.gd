@@ -149,7 +149,8 @@ func _layout_trigger_stack() -> void:
 			_pending_trigger_animations[identity] = card.getAnimator().present_cast_position(target)
 		elif _trigger_stack_targets[identity] != target:
 			var animation: CardAnimator.Playback = _pending_trigger_animations.get(identity)
-			if animation and animation.status == CardAnimator.Playback.Status.RUNNING:
+			if animation and animation.status == CardAnimator.Playback.Status.RUNNING \
+					and not animation.timeline_finished:
 				_pending_trigger_animations[identity] = card.getAnimator().present_cast_position(target)
 			else:
 				card.position = target

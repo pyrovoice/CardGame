@@ -18,6 +18,7 @@ const KEYWORD_GAP_ENLARGED = 5
 var card_in_popup: Card2D = null
 var _card_back: TextureRect
 var _inspected_card: CardData
+var _inspected_view: WeakRef
 var _popup_revision: int = 0
 
 var current_tween: Tween = null
@@ -68,8 +69,10 @@ func show_card_popup(card: Card, popup_position: Vector2 = Vector2.ZERO, display
 	card_in_popup.add_child(_card_back)
 	_card_back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_inspected_card = card.cardData
+	_inspected_view = weakref(card)
 	_inspected_card.dirty_data.connect(_refresh_inspected_card)
 	_inspected_card.command_state_changed.connect(_refresh_inspected_card)
+	card.display_visibility_changed.connect(_refresh_inspected_card)
 	_refresh_inspected_card()
 	
 	# Scale the card for display mode
@@ -107,7 +110,7 @@ func show_card_popup(card: Card, popup_position: Vector2 = Vector2.ZERO, display
 func _refresh_inspected_card() -> void:
 	_popup_revision += 1
 	clear_keyword_panels()
-	var hidden: bool = _inspected_card.is_facedown
+	var hidden: bool = _popup_card_is_hidden()
 	card_in_popup.background.visible = not hidden
 	_card_back.visible = hidden
 	if hidden:
@@ -118,8 +121,13 @@ func _refresh_inspected_card() -> void:
 
 func _show_current_keywords(revision: int) -> void:
 	if revision == _popup_revision and is_instance_valid(card_in_popup) \
-			and _inspected_card != null and not _inspected_card.is_facedown:
+			and not _popup_card_is_hidden():
 		create_keyword_panels(_inspected_card)
+
+func _popup_card_is_hidden() -> bool:
+	var card: Card = _inspected_view.get_ref() as Card if _inspected_view else null
+	return not _inspected_card or not is_instance_valid(card) \
+			or _inspected_card.is_facedown or not card.is_display_face_up()
 
 func clear_popup_card():
 	_popup_revision += 1
@@ -127,6 +135,10 @@ func clear_popup_card():
 		_inspected_card.dirty_data.disconnect(_refresh_inspected_card)
 		_inspected_card.command_state_changed.disconnect(_refresh_inspected_card)
 		_inspected_card = null
+	var view: Card = _inspected_view.get_ref() as Card if _inspected_view else null
+	if is_instance_valid(view) and view.display_visibility_changed.is_connected(_refresh_inspected_card):
+		view.display_visibility_changed.disconnect(_refresh_inspected_card)
+	_inspected_view = null
 	if current_tween and current_tween.is_valid():
 		current_tween.kill()
 	clear_keyword_panels()
@@ -141,7 +153,7 @@ func create_keyword_panels(card_data: CardData):
 	# Clear any existing panels first
 	clear_keyword_panels()
 	
-	if not card_data or card_data != _inspected_card or card_data.is_facedown:
+	if not card_data or card_data != _inspected_card or _popup_card_is_hidden():
 		return
 	
 	# Parse keywords from the card text

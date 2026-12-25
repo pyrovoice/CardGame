@@ -278,16 +278,31 @@ func test_stack_relayout_does_not_reanimate_arrived_triggers() -> bool:
 	var third_arrival: CardAnimator.Playback = third.getAnimator().current_animation
 	third_arrival.tween.set_speed_scale(1.0)
 	third_arrival.tween.pause()
+	third.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if playback != third_arrival:
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause())
 	game.prompts.reorder_queued_trigger(first_id)
-	if not assert_test_true(first.getAnimator().current_animation == null
-			and second.getAnimator().current_animation == null
+	if not assert_test_true(first.getAnimator().current_animation == first_arrival
+			and second.getAnimator().current_animation == second_arrival
 			and first.position.is_equal_approx(game.prompts._queue_stack_position(2))
 			and second.position.is_equal_approx(game.prompts._queue_stack_position(0)),
 			"Arrived triggers must move to their new slots without another animation"):
 		return false
+	if not assert_test_true(await first_arrival.wait() and await second_arrival.wait(),
+			"Arrived triggers must settle without being restarted"):
+		return false
 	var retargeted: CardAnimator.Playback = third.getAnimator().current_animation
 	if not assert_test_true(retargeted != third_arrival and retargeted != null,
 			"An arrival still in flight must follow its changed stack slot"):
+		return false
+	for _attempt: int in range(120):
+		if retargeted.configured or retargeted.status != CardAnimator.Playback.Status.RUNNING:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(retargeted.configured and retargeted.tween != null
+			and third_arrival.status == CardAnimator.Playback.Status.COMPLETED,
+			"The retargeted arrival must start after its predecessor finishes"):
 		return false
 	retargeted.tween.set_speed_scale(1.0)
 	retargeted.tween.pause()
@@ -327,7 +342,15 @@ func test_resolved_trigger_fades_in_half_a_second() -> bool:
 			"The resolved ability must be half faded after 0.25 seconds"):
 		return false
 	fade.custom_step(0.26)
-	return assert_test_true(display.is_queued_for_deletion(),
+	if not assert_test_true(is_zero_approx(float(material.get_shader_parameter("opacity")))
+			and not game.prompts._trigger_cards.has(identity) and not display.visible,
+			"The fade must finish at 0.5 seconds and immediately hide and unregister the ability"):
+		return false
+	for _attempt: int in range(120):
+		if not is_instance_valid(display) or display.is_queued_for_deletion():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(not is_instance_valid(display) or display.is_queued_for_deletion(),
 			"The resolved ability must be released after 0.5 seconds")
 
 func test_trigger_presentation_shutdown_during_animation() -> bool:
@@ -738,24 +761,52 @@ func test_queued_trigger_discard_and_clear_release_views() -> bool:
 	if not assert_test_true(is_instance_valid(first) and is_instance_valid(second) and first != second,
 			"Both grouped firings must have distinct pending cards"):
 		return false
+	var animation: CardAnimator.Playback = second.getAnimator().current_animation
+	if not assert_test_true(animation != null and animation.tween != null,
+			"The second group must have a configured arrival"):
+		return false
+	animation.tween.pause()
+	second.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.pause())
 	game.trigger_queue.discard_resolvable(entries[0])
 	if not assert_test_true(game.prompts._trigger_cards.get(first_id) == first
 			and not first.is_queued_for_deletion(),
 			"Discarding one member must retain its group's card"):
 		return false
 	game.trigger_queue.discard_resolvable(entries[1])
-	if not assert_test_true(first.is_queued_for_deletion() and game.prompts._trigger_cards.get(second_id) == second,
+	for _attempt: int in range(120):
+		if not is_instance_valid(first) or first.is_queued_for_deletion():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true((not is_instance_valid(first) or first.is_queued_for_deletion())
+			and not game.prompts._trigger_cards.has(first_id)
+			and is_instance_valid(second) and not second.is_queued_for_deletion()
+			and game.prompts._trigger_cards.get(second_id) == second,
 			"Discarding the final member must release only its own card"):
 		return false
-	var animation: CardAnimator.Playback = second.getAnimator().current_animation
-	animation.tween.pause()
+	animation = second.getAnimator().current_animation
+	if not assert_test_not_null(animation, "The remaining card must retain its in-flight arrival"):
+		return false
+	for _attempt: int in range(120):
+		if animation.configured or animation.status != CardAnimator.Playback.Status.RUNNING:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(animation.configured and animation.tween != null
+			and animation.status == CardAnimator.Playback.Status.RUNNING,
+			"The remaining card's arrival must be paused before queue clear"):
+		return false
 	game.trigger_queue.clear()
-	if not assert_test_true(second.is_queued_for_deletion()
-			and animation.status == CardAnimator.Playback.Status.CANCELLED
+	for _attempt: int in range(120):
+		if (not is_instance_valid(second) or second.is_queued_for_deletion()) \
+				and animation.status != CardAnimator.Playback.Status.RUNNING:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true((not is_instance_valid(second) or second.is_queued_for_deletion())
+			and animation.status == CardAnimator.Playback.Status.COMPLETED
 			and game.prompts._trigger_cards.is_empty() and game.prompts._pending_trigger_order.is_empty()
 			and game.prompts._trigger_stack_order.is_empty()
 			and game.prompts._resolving_stack_triggers.is_empty(),
-			"Queue clear must cancel pending animations and release every snapshot"):
+			"Queue clear must finish pending animations and release every snapshot"):
 		return false
 	await game.get_tree().process_frame
 	return assert_test_true(_trigger_display() == null and game.trigger_queue.size() == 0,
@@ -788,7 +839,7 @@ func test_queued_trigger_clear_releases_animation_waiter() -> bool:
 		if not completed.is_empty():
 			break
 		await game.get_tree().process_frame
-	return assert_test_true(completed == [true] and animation.status == CardAnimator.Playback.Status.CANCELLED
+	return assert_test_true(completed == [true] and animation.status == CardAnimator.Playback.Status.COMPLETED
 			and game.game_data.player_gold.value == before and not game.interactions.is_busy()
 			and _trigger_display() == null,
 			"Clear must release the animation waiter without applying the popped effect")
@@ -4214,17 +4265,30 @@ func test_hand_layout_interrupting_rest_keeps_rest_destination() -> bool:
 	var animator: CardAnimator = card.getAnimator()
 	card.card_representation.position = Vector3(0.4, 0.1, 0.0)
 	var rest: CardAnimator.Playback = animator.go_to_rest()
+	if not assert_test_true(await rest.wait_until_configured(), "Rest must be configured before stepping"):
+		return false
 	rest.tween.pause()
 	rest.tween.custom_step(0.001)
 	if not assert_test_true(not card.card_representation.position.is_zero_approx(),
 			"Rest must still be in flight before layout interrupts it"):
 		return false
 	var layout: CardAnimator.Playback = animator.slide_to_position(card.position + Vector3(0.6, 0.0, 0.0))
+	if not assert_test_true(await layout.wait_until_configured(), "Layout must start after rest is interrupted"):
+		return false
+	if not assert_test_equal(rest.status, CardAnimator.Playback.Status.CANCELLED, "Interrupting rest must cancel it without fast-forwarding"):
+		return false
 	layout.tween.pause()
 	layout.tween.custom_step(0.001)
+	var first_layout: CardAnimator.Playback = layout
 	layout = animator.slide_to_position(card.position + Vector3(0.6, 0.0, 0.0))
+	if not assert_test_true(await layout.wait_until_configured(), "Retargeted layout must be configured"):
+		return false
+	if not assert_test_equal(first_layout.status, CardAnimator.Playback.Status.COMPLETED, "The first layout must finish before its successor starts"):
+		return false
 	layout.tween.pause()
 	layout.tween.custom_step(1.0)
+	if not assert_test_true(await layout.wait(), "Retargeted layout must finish"):
+		return false
 	return assert_test_true(card.card_representation.position.is_zero_approx(),
 			"Retargeted layout interrupting rest must still settle the representation at its slot")
 
@@ -5346,7 +5410,6 @@ func test_token_view_settles_from_casting_position() -> bool:
 			"The token representation must begin at the queue stack"):
 		return false
 	await animator.current_animation.wait()
-	await animator.size_tween.finished
 	return assert_test_true(token_view.card_representation.position.is_zero_approx()
 			and (token_view.card_representation.mesh as PlaneMesh).size.is_equal_approx(CardAnimator.CARD_MESH_SIZE_SMALL),
 			"The token must settle into its slot and shrink like other permanents")
@@ -5574,7 +5637,7 @@ func _verify_graveyard_batch(capture: bool, cancel: bool = false) -> bool:
 		return false
 	for index: int in range(cards.size()):
 		if not assert_test_equal(playbacks[cards[index]].status,
-				CardAnimator.Playback.Status.CANCELLED if cancel else CardAnimator.Playback.Status.COMPLETED,
+				CardAnimator.Playback.Status.COMPLETED,
 				"Every graveyard playback must settle with the correct status"):
 			return false
 		if not assert_test_true(not is_instance_valid(views[index]) or views[index].is_queued_for_deletion(),
@@ -5757,6 +5820,10 @@ func test_movement_batch_serializes_repeated_card_and_preserves_single_moves() -
 		paused.append(playback))
 	game.runtime.presentation.begin_movement_batch()
 	await game.execute_move_card(card, GameZone.e.COMBAT_PLAYER_1)
+	for attempt: int in range(120):
+		if not paused.is_empty():
+			break
+		await game.get_tree().process_frame
 	var moved: Array[bool] = []
 	_move_card_for_batch_test(card, GameZone.e.LOCATION_1_PLAYER_CAMP, moved)
 	if not assert_test_true(paused.size() == 1 and moved.is_empty(), "A repeated card move must wait instead of replacing its first animation"):
@@ -5783,6 +5850,10 @@ func test_movement_batch_serializes_repeated_card_and_preserves_single_moves() -
 		return false
 	moved.clear()
 	_move_card_for_batch_test(card, GameZone.e.COMBAT_PLAYER_1, moved)
+	for attempt: int in range(120):
+		if paused.size() >= 3:
+			break
+		await game.get_tree().process_frame
 	if not assert_test_true(paused.size() == 3 and moved.is_empty(), "Outside a batch, individual movement must still wait for its animation"):
 		return false
 	paused[2].tween.play()
@@ -5802,6 +5873,10 @@ func test_movement_batch_flushes_before_choice_prompt() -> bool:
 			paused.append(playback), CONNECT_ONE_SHOT)
 	game.runtime.presentation.begin_movement_batch()
 	await game.execute_move_card(card, GameZone.e.COMBAT_PLAYER_1)
+	for attempt: int in range(120):
+		if not paused.is_empty():
+			break
+		await game.get_tree().process_frame
 	var choices: Array = []
 	_wait_runtime_bridge_choice(choices)
 	if not assert_test_true(paused.size() == 1 and not game.game_view.card_choice_picker.visible, "Choices must not open over unfinished pooled movements"):
@@ -5829,6 +5904,10 @@ func test_movement_batch_teardown_releases_pending_followup() -> bool:
 	var game_ref: WeakRef = weakref(game)
 	presentation.begin_movement_batch()
 	await game.execute_move_card(card, GameZone.e.COMBAT_PLAYER_1)
+	for attempt: int in range(120):
+		if not paused.is_empty():
+			break
+		await game.get_tree().process_frame
 	var results: Array[bool] = []
 	_move_card_for_batch_test(card, GameZone.e.LOCATION_1_PLAYER_CAMP, results)
 	if not assert_test_true(paused.size() == 1 and results.is_empty(), "Followup must actually be waiting for pooled presentation"):
@@ -6298,6 +6377,10 @@ func test_managed_selection_restores_source_and_releases_commands() -> bool:
 		return false
 	if not assert_test_true(game.can_player_issue_commands(), "An ability/effect selection must not leave the command gate locked"):
 		return false
+	for _frame: int in range(120):
+		if card.position == position_before and card.card_representation.position.is_zero_approx():
+			break
+		await test_runner.get_tree().process_frame
 	if not assert_test_equal(card.position, position_before, "Selection preview must restore the source's layout position"):
 		return false
 	return assert_test_true(card.card_representation.position.is_zero_approx(), "Selection cleanup restores the source's visual position")
@@ -6310,6 +6393,10 @@ func test_managed_cast_cancellation_during_preparation_restores_hand() -> bool:
 	setPlayerGold(5)
 	var completed: Array = []
 	_play_card_for_view_test(source, GameZone.e.LOCATION_1_PLAYER_CAMP, completed)
+	for _frame: int in range(120):
+		if game.game_view.get_card_view(source).get_parent() == game.game_view.get_parent():
+			break
+		await game.get_tree().process_frame
 	if not assert_test_equal([probe.preparations, game.game_view.get_card_view(source).get_parent()],
 			[[source], game.game_view.get_parent()], "Cancellation must interrupt actual cast preparation"):
 		game.cancelSelection()
@@ -6334,11 +6421,19 @@ func test_managed_cast_cleanup_does_not_restore_forcibly_moved_card() -> bool:
 	setPlayerGold(5)
 	var completed: Array = []
 	_play_card_for_view_test(source, GameZone.e.LOCATION_1_PLAYER_CAMP, completed)
+	for _frame: int in range(120):
+		if game.game_view.get_card_view(source).get_parent() == game.game_view.get_parent():
+			break
+		await game.get_tree().process_frame
 	if not assert_test_equal([probe.preparations, game.game_view.get_card_view(source).get_parent()],
 			[[source], game.game_view.get_parent()], "Forced movement must supersede actual cast preparation"):
 		game.cancelSelection()
 		return false
 	await game.execute_move_card(source, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	for _frame: int in range(120):
+		if not game.interactions.is_busy():
+			break
+		await test_runner.get_tree().process_frame
 	if not assert_test_true(game.game_view.get_card_view(source).get_parent() == game.game_view.combat_zones[1].ally_camp.card_views
 			and GridContainer3D.grid_for_card(game.game_view.get_card_view(source)) == game.game_view.combat_zones[1].ally_camp,
 			"Cancelled cast must not restore a newer forced move"):
@@ -6367,6 +6462,10 @@ func test_managed_cast_failed_payment_restores_hand() -> bool:
 		await test_runner.get_tree().process_frame
 	if not assert_test_equal(results, [false], "Insufficient gold must reject the selected spell"):
 		return false
+	for _frame: int in range(120):
+		if game.game_view.get_card_view(source).get_parent() == game.game_view.player_hand:
+			break
+		await test_runner.get_tree().process_frame
 	if not assert_test_equal(game.game_view.get_card_view(source).get_parent(), game.game_view.player_hand, "Payment failure must restore the cast preview"):
 		return false
 	return assert_test_true(game.can_player_issue_commands(), "Payment failure cannot leave player input restricted")
@@ -7554,9 +7653,15 @@ func test_cosmetic_rest_is_idle_interruptible_and_nonblocking() -> bool:
 	var animator: CardAnimator = card.getAnimator()
 	for attempt: int in range(3):
 		var hover: CardAnimator.Playback = animator.lift_and_scale()
+		if not assert_test_true(await hover.wait_until_configured(), "Hover must be configured before stepping"):
+			return false
 		hover.tween.pause()
 		hover.tween.custom_step(0.003)
 		var rest: CardAnimator.Playback = animator.go_to_rest()
+		if not assert_test_true(await rest.wait_until_configured(), "Rest must start after hover finishes"):
+			return false
+		if not assert_test_equal(hover.status, CardAnimator.Playback.Status.COMPLETED, "Hover must finish before rest starts"):
+			return false
 		rest.tween.pause()
 		if not assert_test_true(animator.current_state == CardAnimator.AnimationState.IDLE and game.game_view.can_start_player_card_movement(card) and not game.game_view.has_blocking_presentation(), "Returning to rest must remain idle, interactive and nonblocking"):
 			return false
@@ -7564,13 +7669,19 @@ func test_cosmetic_rest_is_idle_interruptible_and_nonblocking() -> bool:
 		if not assert_test_equal(next_hover.status, CardAnimator.Playback.Status.RUNNING, "Hover must immediately interrupt a cosmetic return"):
 			return false
 		await next_hover.wait()
+		if not assert_test_equal(rest.status, CardAnimator.Playback.Status.CANCELLED, "Hover must cancel cosmetic rest rather than finish it"):
+			return false
 	var rest: CardAnimator.Playback = animator.go_to_rest()
+	if not assert_test_true(await rest.wait_until_configured(), "Rest must be configured before dragging"):
+		return false
 	rest.tween.pause()
 	animator.start_drag()
 	if not assert_test_true(animator.is_being_dragged() and rest.status == CardAnimator.Playback.Status.CANCELLED, "Dragging must immediately cancel cosmetic rest"):
 		return false
 	animator.end_drag(false)
 	var gameplay: CardAnimator.Playback = animator.move_to_position(card.position, 0.5)
+	if not assert_test_true(await gameplay.wait_until_configured(), "Gameplay must be configured after rest cancellation"):
+		return false
 	gameplay.tween.pause()
 	var rejected: CardAnimator.Playback = animator.go_to_rest()
 	if not assert_test_true(rejected.status == CardAnimator.Playback.Status.REJECTED and animator.current_animation == gameplay, "Late cosmetic rest must never overwrite active gameplay movement"):
@@ -7725,27 +7836,19 @@ func test_lieutenant_grouped_draw_icons_increment_on_each_arrival() -> bool:
 	var start: Vector3 = icons[0].global_position
 	playbacks[0].tween.custom_step(0.2)
 	playbacks[1].tween.custom_step(0.2)
-	if not assert_test_true(label.text == str(before) and icons[0].global_position.y > start.y
-			and icons[0].global_transform.basis.orthonormalized().is_equal_approx(source.cover.global_transform.basis.orthonormalized())
-			and icons[0].scale.length() > 0.0,
-			"An emerging icon must rise with its source cover orientation"):
+	if not assert_test_true(label.text == str(before) and icons[0].visible and icons[1].visible
+			and icons[0].global_position.distance_to(start) > icons[1].global_position.distance_to(start)
+			and icons[1].global_position.distance_to(start) > 0.0,
+			"Draw icons must travel directly from the deck with their existing stagger"):
 		return false
 	playbacks[0].tween.custom_step(0.21)
 	playbacks[1].tween.custom_step(0.21)
-	if not assert_test_true(icons[0].global_position.is_equal_approx(start + CardAnimator.CONTAINER_LIFT)
-			and icons[1].global_position.y < start.y + CardAnimator.CONTAINER_LIFT.y
-			and label.text == str(before),
-			"The first icon must pause while the staggered icon is still emerging"):
+	if not assert_test_true(label.text == str(before)
+			and first_mat.albedo_color.a < 1.0 and is_equal_approx(second_mat.albedo_color.a, 1.0),
+			"The first icon must enter its hand while the staggered icon is still travelling"):
 		return false
-	playbacks[0].tween.custom_step(0.49)
-	playbacks[1].tween.custom_step(0.49)
-	if not assert_test_true(icons[0].global_position.distance_to(start + CardAnimator.CONTAINER_LIFT) > 0.01
-			and icons[1].global_position.distance_to(start + CardAnimator.CONTAINER_LIFT) < 0.01
-			and label.text == str(before),
-			"The first icon must travel while the second is paused"):
-		return false
-	playbacks[0].tween.custom_step(0.69)
-	playbacks[1].tween.custom_step(0.69)
+	playbacks[0].tween.custom_step(0.38)
+	playbacks[1].tween.custom_step(0.38)
 	if not assert_test_true(label.text == str(before) and playbacks[0].status == CardAnimator.Playback.Status.RUNNING
 			and first_mat.albedo_color.a < 0.1 and second_mat.albedo_color.a > 0.0,
 			"Both icons must remain pending as they enter the destination"):
@@ -7793,7 +7896,7 @@ func test_lieutenant_draw_removal_redraw_revision_and_reset() -> bool:
 		return false
 	game.game_data.move_card(card, deck)
 	await game.get_tree().process_frame
-	if not assert_test_true(not view._pending_lieutenant_draws.has(card) and old_playback.status == CardAnimator.Playback.Status.CANCELLED and not is_instance_valid(old_icon) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "Removing a pending card must cancel and free its icon without incrementing the hand"):
+	if not assert_test_true(not view._pending_lieutenant_draws.has(card) and old_playback.status == CardAnimator.Playback.Status.COMPLETED and not is_instance_valid(old_icon) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before), "Removing a pending card must finish and free its icon without incrementing the hand"):
 		return false
 	game.game_data.move_card(card, hand, -1, -1, true)
 	var new_revision: int = card.zone_revision
@@ -7822,7 +7925,7 @@ func test_lieutenant_draw_removal_redraw_revision_and_reset() -> bool:
 		return false
 	game.game_data.reset_game()
 	await game.get_tree().process_frame
-	if not assert_test_true(old_done == [true] and new_done == [true] and old_playback.status == CardAnimator.Playback.Status.CANCELLED and new_playback.status == CardAnimator.Playback.Status.CANCELLED, "Removal and reset must cancel both icon playbacks"):
+	if not assert_test_true(old_done == [true] and new_done == [true] and old_playback.status == CardAnimator.Playback.Status.COMPLETED and new_playback.status == CardAnimator.Playback.Status.COMPLETED, "Removal and reset must finish both icon playbacks"):
 		return false
 	return assert_test_true(view._pending_lieutenant_draws.is_empty() and not is_instance_valid(old_icon) and not is_instance_valid(new_icon) and view.combat_zones[1].lieutenant_hand_count_label.text == str(before + 1), "Reset must free icons and resync to the actual model")
 
@@ -7853,7 +7956,7 @@ func test_lieutenant_draw_interaction_cancellation_releases_waiter() -> bool:
 	playback.tween.pause()
 	game.interactions.cancel_current()
 	await game.get_tree().process_frame
-	return assert_test_true(done == [true] and not game.interactions.is_busy() and playback.status == CardAnimator.Playback.Status.CANCELLED and not is_instance_valid(icon) and game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[2].lieutenant_hand_count_label.text == str(before + 1), "Cancelling the held interaction must release its waiter, remove the icon and count the model card")
+	return assert_test_true(done == [true] and not game.interactions.is_busy() and playback.status == CardAnimator.Playback.Status.COMPLETED and not is_instance_valid(icon) and game.game_view._pending_lieutenant_draws.is_empty() and game.game_view.combat_zones[2].lieutenant_hand_count_label.text == str(before + 1), "Cancelling the held interaction must finish the animation, release its waiter, remove the icon and count the model card")
 
 func test_lieutenant_replaced_draw_creates_no_ghost_icon() -> bool:
 	var deck: GameZone.e = GameZone.e.DECK_AGGRO
@@ -8956,9 +9059,9 @@ func _verify_unblocked_strike(player_side: bool, cancel: bool) -> bool:
 			if not done.is_empty():
 				break
 			await game.get_tree().process_frame
-		return assert_test_true(done == [true] and playback.status == CardAnimator.Playback.Status.CANCELLED
+		return assert_test_true(done == [true] and playback.status == CardAnimator.Playback.Status.COMPLETED
 				and not game.game_view.has_blocking_presentation() and not game.playerControlLock.isLocked(),
-				"Shutdown must cancel an unblocked strike and release its waiters")
+				"Shutdown must finish an unblocked strike and release its waiters")
 	playback.tween.custom_step(0.31)
 	for _attempt: int in range(120):
 		if not done.is_empty():
@@ -9172,6 +9275,40 @@ func test_cancelled_container_exit_settles_at_committed_hand() -> bool:
 			and card.card_representation.position.is_zero_approx(),
 			"Cancellation must leave the committed card visible in its hand slot")
 
+func test_container_cleanup_waits_for_replacement_animation() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var card: Card = game.game_view.get_card_view(data)
+	var animator: CardAnimator = card.getAnimator()
+	var arrivals: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if animator._current_animation_name == "move_to_position":
+			playback.tween.pause()
+			arrivals.append(playback))
+	var done: Array[bool] = []
+	_move_card_for_batch_test(data, GameZone.e.GRAVEYARD_PLAYER, done)
+	for _attempt: int in range(120):
+		if not arrivals.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_equal(arrivals.size(), 1, "The graveyard movement must start before replacement"):
+		return false
+	var replacement: CardAnimator.Playback = animator.hold_presentation()
+	if not assert_test_true(await replacement.wait_until_configured(), "Replacement must start after the graveyard movement finishes"):
+		return false
+	replacement.tween.pause()
+	if not assert_test_true(arrivals[0].status == CardAnimator.Playback.Status.COMPLETED
+			and is_instance_valid(card) and not card.is_queued_for_deletion()
+			and animator.current_animation == replacement and done.is_empty(),
+			"Finishing the old movement must not destroy a card owned by a newer animation"):
+		return false
+	replacement.tween.custom_step(1.0)
+	for _attempt: int in range(120):
+		if not done.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(done == [true] and (not is_instance_valid(card) or card.is_queued_for_deletion()),
+			"Container cleanup must run after the replacement finishes")
+
 class _HandTransferReplacementObserver extends ReplacementEffect:
 	var targets_seen: Array[CardData] = []
 	var candidates: Array[CardData] = []
@@ -9264,9 +9401,9 @@ func _verify_hand_transfer_visual_batch(cancel: bool) -> bool:
 		return assert_test_true(done == [true] and probe._pending_movements.is_empty()
 				and probe._movement_batch_depth == 0
 				and playbacks.all(func(playback: CardAnimator.Playback) -> bool:
-					return playback.status == CardAnimator.Playback.Status.CANCELLED)
+					return playback.status == CardAnimator.Playback.Status.COMPLETED)
 				and not game.playerControlLock.isLocked(),
-				"Shutdown must cancel every transfer and release the batch and combat waiters")
+				"Shutdown must finish every transfer and release the batch and combat waiters")
 	var starts: Array[Vector3] = []
 	for data: CardData in ordered_cards:
 		starts.append(views[data].card_representation.global_position)
@@ -9298,14 +9435,26 @@ func _verify_hand_transfer_visual_batch(cancel: bool) -> bool:
 		return false
 	for playback: CardAnimator.Playback in playbacks:
 		playback.tween.custom_step(0.02)
-	if not assert_test_true(done.is_empty() and playbacks[0].status == CardAnimator.Playback.Status.COMPLETED
+	var first_arrival: Array[bool] = []
+	_wait_for_playback(playbacks[0], first_arrival)
+	for _attempt: int in range(120):
+		if not first_arrival.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(first_arrival == [true] and done.is_empty() and playbacks[0].status == CardAnimator.Playback.Status.COMPLETED
 			and playbacks[1].status == CardAnimator.Playback.Status.RUNNING
 			and playbacks[2].status == CardAnimator.Playback.Status.RUNNING,
 			"The first arrival must not release the two staggered flights"):
 		return false
 	for index: int in [1, 2]:
 		playbacks[index].tween.custom_step(0.1)
-	if not assert_test_true(done.is_empty() and playbacks[1].status == CardAnimator.Playback.Status.COMPLETED
+	var second_arrival: Array[bool] = []
+	_wait_for_playback(playbacks[1], second_arrival)
+	for _attempt: int in range(120):
+		if not second_arrival.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(second_arrival == [true] and done.is_empty() and playbacks[1].status == CardAnimator.Playback.Status.COMPLETED
 			and playbacks[2].status == CardAnimator.Playback.Status.RUNNING,
 			"The second arrival must still wait for the last flight"):
 		return false
@@ -9686,6 +9835,812 @@ func _play_card_for_view_test(card: CardData, destination: GameZone.e, completed
 	await game.tryPlayCard(card, destination)
 	completed.append(true)
 
+func _verify_player_draw_center_preview(initially_facedown: bool) -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Draw reveal fixture\nTypes:Creature\nPower:1\nToughness:1")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	game.runtime.event_batch_depth += 1
+	await game.runtime.drawCard(1, true, "Combat")
+	var card: Card = game.game_view.get_card_view(drawn)
+	if not assert_test_true(is_instance_valid(card), "A prepared player draw must have a view"):
+		return false
+	card.setFlip(not initially_facedown)
+	var animator: CardAnimator = card.getAnimator()
+	var arrivals: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if animator._current_animation_name == "draw_card":
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause()
+			arrivals.append(playback))
+	game.runtime.event_batch_depth -= 1
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	for _frame: int in range(120):
+		if not arrivals.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_equal(arrivals.size(), 1, "The draw must start one animation"):
+		return false
+	var playback: CardAnimator.Playback = arrivals[0]
+	if not assert_test_equal(drawn.is_facedown, initially_facedown, "Draw must preserve its initial face state before the preview"):
+		return false
+	var draw_start: Vector3 = card.card_representation.global_position
+	var initial_size: Vector2 = card.card_representation.mesh.size
+	playback.tween.custom_step(0.01)
+	var size_tween: Tween = animator.size_tween
+	if not assert_test_not_null(size_tween, "The drawn card must grow during its movement"):
+		return false
+	size_tween.pause()
+	size_tween.set_speed_scale(1.0)
+	size_tween.custom_step(0.05)
+	playback.tween.custom_step(0.09)
+	if not assert_test_true(card.card_representation.visible
+			and card.card_representation.mesh.size.x > initial_size.x
+			and card.card_representation.mesh.size.x < CardAnimator.CARD_MESH_SIZE_BIG.x
+			and not card.card_representation.global_position.is_equal_approx(draw_start),
+			"The draw must grow while travelling immediately, without emerging from the deck"):
+		return false
+	size_tween.custom_step(0.06)
+	playback.tween.custom_step(0.31)
+	if not assert_test_true(card.card_representation.global_position.is_equal_approx(Vector3(0, 2, 1))
+			and not card.is_small and drawn.is_facedown == initially_facedown and completed.is_empty(),
+			"The full-sized drawn card must travel to the center before entering the hand"):
+		return false
+	if initially_facedown:
+		animator._flip_tween.pause()
+		animator._flip_tween.custom_step(0.41)
+	playback.tween.custom_step(0.15)
+	if not assert_test_true(not drawn.is_facedown and not card.is_small
+			and card.card_representation.global_position.is_equal_approx(Vector3(0, 2, 1))
+			and completed.is_empty(), "The revealed card must pause at the center"):
+		return false
+	playback.tween.custom_step(0.16)
+	playback.tween.custom_step(0.16)
+	for _attempt: int in range(120):
+		if not completed.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(completed == [true] and drawn.current_zone == GameZone.e.HAND_PLAYER
+			and card.card_representation.position.is_zero_approx(),
+			"The draw must finish in the hand after the center reveal")
+
+func test_player_draw_reveals_at_center_before_entering_hand() -> bool:
+	return await _verify_player_draw_center_preview(true)
+
+func test_face_up_player_draw_previews_at_center() -> bool:
+	return await _verify_player_draw_center_preview(false)
+
+func test_staggered_draw_starts_hidden_then_travels_without_emerging() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var card: Card = game.game_view.get_card_view(data)
+	var animator: CardAnimator = card.getAnimator()
+	var start: Vector3 = card.global_position + Vector3(3, 0, 0)
+	var playback: CardAnimator.Playback = animator.draw_card(start, Vector3(0, 2, 1),
+			card.global_position, 0.3, false, true)
+	if not assert_test_true(await playback.wait_until_configured(), "The staggered draw must be configured"):
+		return false
+	playback.tween.pause()
+	playback.tween.set_speed_scale(1.0)
+	var scale: Vector3 = card.card_representation.scale
+	var initial_size: Vector2 = card.card_representation.mesh.size
+	playback.tween.custom_step(0.15)
+	if not assert_test_true(not card.card_representation.visible
+			and card.card_representation.global_position.is_equal_approx(start)
+			and card.card_representation.mesh.size.is_equal_approx(initial_size),
+			"A staggered draw must stay hidden at the deck until its delay ends"):
+		return false
+	playback.tween.custom_step(0.2)
+	var size_tween: Tween = animator.size_tween
+	if not assert_test_not_null(size_tween, "The delayed draw must grow when travel begins"):
+		return false
+	size_tween.pause()
+	size_tween.set_speed_scale(1.0)
+	size_tween.custom_step(0.05)
+	if not assert_test_true(card.card_representation.visible
+			and card.card_representation.scale.is_equal_approx(scale)
+			and card.card_representation.mesh.size.x > initial_size.x
+			and card.card_representation.mesh.size.x < CardAnimator.CARD_MESH_SIZE_BIG.x
+			and not card.card_representation.global_position.is_equal_approx(start),
+			"The delayed card must grow while travelling without emerging from the deck"):
+		return false
+	return assert_test_true(await animator.cancel_animation().wait(),
+			"The staggered draw must still finish when interrupted")
+
+func test_opponent_draw_remains_hidden_without_center_preview() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_COMMANDER, false)
+	var card: Card = game.game_view.get_card_view(data)
+	card.setFlip(false)
+	var entries: Array[Dictionary] = [{
+		"target": data,
+		"origin_zone": GameZone.e.DECK_COMMANDER,
+		"destination_zone": GameZone.e.HAND_COMMANDER
+	}]
+	var playbacks: Array[CardAnimator.Playback] = game.game_view._start_draw_animations(
+			entries, game.game_view.commander_hand, false)
+	if not assert_test_equal(playbacks.size(), 1, "The opponent draw must start one animation"):
+		return false
+	var playback: CardAnimator.Playback = playbacks[0]
+	if not assert_test_true(await playback.wait_until_configured(), "Opponent draw must be configured before stepping"):
+		return false
+	playback.tween.pause()
+	playback.tween.set_speed_scale(1.0)
+	playback.tween.custom_step(1.21)
+	if not assert_test_true(await playback.wait(), "Opponent draw must finish"):
+		return false
+	return assert_test_true(playback.status == CardAnimator.Playback.Status.COMPLETED
+			and data.is_facedown and card.card_representation.position.is_zero_approx(),
+			"The opponent draw must remain face down and travel directly to its hand")
+
+func test_interrupted_player_draw_does_not_reveal_card_moved_to_deck() -> bool:
+	var other_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var other: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await _wait_for_view_playback_configured(other), "Independent animation must start"):
+		return false
+	other.tween.pause()
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Stale draw reveal fixture\nTypes:Creature\nPower:1\nToughness:1")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_PLAYER, true)
+	game.runtime.event_batch_depth += 1
+	await game.runtime.drawCard(1, true, "Combat")
+	var card: Card = game.game_view.get_card_view(drawn)
+	if not assert_test_not_null(card, "The draw must prepare a card view"):
+		return false
+	card.setFlip(false)
+	var animator: CardAnimator = card.getAnimator()
+	var starts: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if animator._current_animation_name == "draw_card":
+			playback.tween.pause()
+			starts.append(playback))
+	game.runtime.event_batch_depth -= 1
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	for _frame: int in range(120):
+		if not starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(starts.size() == 1 and drawn.is_facedown
+			and card.card_cover.visible and not card.card_2d.visible and completed.is_empty(),
+			"A face-down draw must be paused before its reveal"):
+		return false
+	if not assert_test_true(game.game_data.move_card(drawn, GameZone.e.DECK_PLAYER) >= 0
+			and drawn.current_zone == GameZone.e.DECK_PLAYER and drawn.is_facedown,
+			"The model card must move back to the hidden deck before the draw is interrupted"):
+		return false
+	if not assert_test_true(await _wait_for_view_playback_completion(starts[0]),
+			"The superseded draw must settle"):
+		return false
+	for _frame: int in range(120):
+		if not completed.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(completed == [true] and drawn.current_zone == GameZone.e.DECK_PLAYER
+			and drawn.is_facedown and card.card_cover.visible and not card.card_2d.visible
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"Finishing the stale draw must not reveal the hidden card or wait for another card"):
+		return false
+	return assert_test_true(await _wait_for_view_playback_completion(other_animator.cancel_animation()),
+			"The independent animation must settle during cleanup")
+
+func test_face_up_opponent_draw_is_visually_hidden_without_mutating_data() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_COMMANDER, false)
+	var card: Card = game.game_view.get_card_view(data)
+	data.text_box = "Haste."
+	var other_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var other: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await _wait_for_view_playback_configured(other), "Independent animation must start"):
+		return false
+	other.tween.pause()
+	card.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(not popup._card_back.visible and not popup.keyword_panels.is_empty(),
+			"An explicitly revealed opponent card must initially show its front and keywords"):
+		return false
+	var animator: CardAnimator = card.getAnimator()
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if animator._current_animation_name == "draw_card":
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause())
+	var entries: Array[Dictionary] = [{
+		"target": data,
+		"origin_zone": GameZone.e.DECK_COMMANDER,
+		"destination_zone": GameZone.e.HAND_COMMANDER
+	}]
+	var playbacks: Array[CardAnimator.Playback] = game.game_view._start_draw_animations(
+			entries, game.game_view.commander_hand, false)
+	if not assert_test_equal(playbacks.size(), 1, "The opponent draw must start one animation"):
+		return false
+	var playback: CardAnimator.Playback = playbacks[0]
+	if not assert_test_true(await _wait_for_view_playback_configured(playback), "Opponent draw must be configured"):
+		return false
+	if not assert_test_true(not data.is_facedown and card.card_cover.visible and not card.card_2d.visible
+			and card.card_representation.global_position.is_equal_approx(game.game_view.deck_opponent.global_position),
+			"The opponent draw must show the card back at the deck without changing stored face state"):
+		return false
+	await game.get_tree().create_timer(0.4).timeout
+	var popup_hidden: bool = popup._card_back.visible and not popup.card_in_popup.background.visible \
+			and popup.card_in_popup.cardData == null and popup.keyword_panels.is_empty()
+	if not assert_test_true(popup_hidden and not data.is_facedown,
+			"Inspecting the opponent draw must show its back without disclosing keywords or changing its face state"):
+		return false
+	playback.tween.custom_step(0.2)
+	if not assert_test_true(not data.is_facedown and card.card_cover.visible and not card.card_2d.visible
+			and not card.card_representation.global_position.is_equal_approx(Vector3(0, 2, 1)),
+			"The in-flight opponent card must remain hidden without visiting the center preview"):
+		return false
+	animator.size_tween.pause()
+	animator.size_tween.set_speed_scale(1.0)
+	animator.size_tween.custom_step(0.11)
+	for _frame: int in range(120):
+		if not animator._size_lane.active and animator._size_lane.pending.is_empty():
+			break
+		await game.get_tree().process_frame
+	playback.tween.custom_step(0.21)
+	animator.size_tween.pause()
+	animator.size_tween.set_speed_scale(1.0)
+	animator.size_tween.custom_step(0.05)
+	playback.tween.custom_step(0.05)
+	if not assert_test_true(playback.status == CardAnimator.Playback.Status.RUNNING
+			and card.card_representation.mesh.size.x < CardAnimator.CARD_MESH_SIZE_BIG.x
+			and card.card_representation.mesh.size.x > CardAnimator.CARD_MESH_SIZE_SMALL.x,
+			"The opponent card must shrink smoothly after reaching its hand"):
+		return false
+	animator.size_tween.custom_step(0.11)
+	playback.tween.custom_step(0.11)
+	if not assert_test_true(await _wait_for_view_playback_completion(playback), "Opponent draw must settle"):
+		return false
+	if not assert_test_true(not data.is_facedown and card.card_cover.visible and not card.card_2d.visible
+			and card.get_parent() == game.game_view.commander_hand
+			and card.card_representation.position.is_zero_approx()
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"The card must arrive hidden without changing stored face state or waiting for another card"):
+		return false
+	card.setFlip(true)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(not card.card_cover.visible and card.card_2d.visible
+			and not popup._card_back.visible and popup.card_in_popup.cardData == data
+			and not popup.keyword_panels.is_empty(),
+			"An explicit reveal must clear draw concealment on the card and its open popup"):
+		return false
+	popup.hide_popup()
+	return assert_test_true(await _wait_for_view_playback_completion(other_animator.cancel_animation()),
+			"The independent animation must settle during cleanup")
+
+func test_opponent_draw_concealment_survives_hidden_deck_transition() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Opponent draw privacy fixture\nTypes:Creature\nPower:1\nToughness:10\nCardText:Haste.")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_OPPONENT, false)
+	drawn.is_facedown = false
+	var provider: CardData = game.runtime.createCardData(template, GameZone.e.GRAVEYARD_PLAYER, true)
+	var owner_change := _FirstDrawOwnerChange.new(provider, {"EventType": EffectType.Type.DRAW}, {})
+	game.runtime.replacements.register_replacement_effect(owner_change)
+	game.runtime.event_batch_depth += 1
+	var result: Dictionary = await game.runtime.drawCard(1, true, "Combat")
+	game.runtime.replacements.unregister_replacement_effect(owner_change)
+	if not assert_test_true(result.get("cards", []) == [drawn]
+			and drawn.current_zone == GameZone.e.HAND_COMMANDER,
+			"The test-owned opponent card must complete a real draw into the opponent hand"):
+		return false
+	var card: Card = game.game_view.get_card_view(drawn)
+	if not assert_test_not_null(card, "The deferred opponent draw must prepare its UNKNOWN-zone view"):
+		return false
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(drawn.is_facedown == false and card.card_cover.visible
+			and not card.card_2d.visible and popup._card_back.visible
+			and popup.card_in_popup.cardData == null and popup.keyword_panels.is_empty(),
+			"A face-up opponent draw and its open popup must both remain concealed"):
+		return false
+	var deck_move_starts: Array[CardAnimator.Playback] = []
+	card.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		deck_move_starts.append(playback), CONNECT_ONE_SHOT)
+	var deck_move: Array[bool] = []
+	_move_card_for_batch_test(drawn, GameZone.e.DECK_OPPONENT, deck_move)
+	for _frame: int in range(120):
+		if not deck_move_starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(deck_move_starts.size() == 1
+			and drawn.current_zone == GameZone.e.DECK_OPPONENT
+			and card.get_parent() == game.game_view.deck_opponent,
+			"The actual prepared draw view must travel from UNKNOWN into the hidden deck"):
+		return false
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(drawn.is_facedown == false and card.card_cover.visible
+			and not card.card_2d.visible and popup._card_back.visible
+			and popup.card_in_popup.cardData == null and popup.keyword_panels.is_empty(),
+			"Transitioning the face-up draw into a hidden deck must not disclose it in the view or popup"):
+		return false
+	deck_move_starts[0].tween.custom_step(2.0)
+	for _frame: int in range(120):
+		if not deck_move.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(deck_move == [true] and game.game_view.get_card_view(drawn) == null,
+			"The hidden-deck movement must finish and release its temporary view"):
+		return false
+	popup.hide_popup()
+	var public_view: Card = game.game_view._get_or_create_card_for_zone_move(
+		drawn, GameZone.e.DECK_OPPONENT)
+	if not assert_test_not_null(public_view, "A later public movement must create its own view"):
+		return false
+	var public_starts: Array[CardAnimator.Playback] = []
+	public_view.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		public_starts.append(playback), CONNECT_ONE_SHOT)
+	var public_move: Array[bool] = []
+	_move_card_for_batch_test(drawn, GameZone.e.GRAVEYARD_OPPONENT, public_move)
+	for _frame: int in range(120):
+		if not public_starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(public_starts.size() == 1 and public_view.card_2d.visible
+			and not public_view.card_cover.visible and public_view.is_display_face_up(),
+			"A later public movement must use its normal face-up presentation"):
+		return false
+	popup.show_card_popup(public_view)
+	public_view.setFlip(true)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(not popup._card_back.visible
+			and popup.card_in_popup.cardData == drawn and not popup.keyword_panels.is_empty(),
+			"Explicitly revealing the publicly moving card must restore its popup face and keywords"):
+		return false
+	public_starts[0].tween.custom_step(2.0)
+	for _frame: int in range(120):
+		if not public_move.is_empty():
+			break
+		await game.get_tree().process_frame
+	popup.hide_popup()
+	game.runtime.event_batch_depth -= 1
+	return assert_test_true(public_move == [true] and drawn.current_zone == GameZone.e.GRAVEYARD_OPPONENT,
+			"The later public movement must settle normally")
+
+func test_explicit_reveal_before_deferred_opponent_draw_is_preserved() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Explicit opponent reveal fixture\nTypes:Creature\nPower:1\nToughness:10\nCardText:Haste.")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_OPPONENT, false)
+	drawn.is_facedown = false
+	var provider: CardData = game.runtime.createCardData(template, GameZone.e.GRAVEYARD_PLAYER, true)
+	var owner_change := _FirstDrawOwnerChange.new(provider, {"EventType": EffectType.Type.DRAW}, {})
+	game.runtime.replacements.register_replacement_effect(owner_change)
+	game.runtime.event_batch_depth += 1
+	var result: Dictionary = await game.runtime.drawCard(1, true, "Combat")
+	game.runtime.replacements.unregister_replacement_effect(owner_change)
+	var card: Card = game.game_view.get_card_view(drawn)
+	if not assert_test_true(result.get("cards", []) == [drawn] and is_instance_valid(card),
+			"The opponent draw must be prepared before its deferred presentation starts"):
+		return false
+	card.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(card.card_2d.visible and not card.card_cover.visible
+			and not popup._card_back.visible and popup.card_in_popup.cardData == drawn
+			and not popup.keyword_panels.is_empty(),
+			"An explicit reveal after draw preparation must display the card and popup"):
+		return false
+	var starts: Array[CardAnimator.Playback] = []
+	card.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if card.getAnimator()._current_animation_name == "draw_card":
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause()
+			starts.append(playback))
+	game.runtime.event_batch_depth -= 1
+	var completed: Array[bool] = []
+	_start_trigger_drain(completed)
+	for _frame: int in range(120):
+		if not starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(starts.size() == 1 and not drawn.is_facedown
+			and card.card_2d.visible and not card.card_cover.visible
+			and not popup._card_back.visible and popup.card_in_popup.cardData == drawn
+			and not popup.keyword_panels.is_empty(),
+			"Starting the deferred draw must not overwrite an explicit reveal on the card or popup"):
+		return false
+	starts[0].tween.custom_step(3.0)
+	for _frame: int in range(120):
+		if not completed.is_empty():
+			break
+		await game.get_tree().process_frame
+	popup.hide_popup()
+	return assert_test_true(completed == [true],
+			"The explicitly revealed opponent draw must finish normally")
+
+func _run_cancellable_view_move(_session: InteractionCoordinator.Session, card: CardData,
+		origin: GameZone.e, destination: GameZone.e, completed: Array[bool]) -> void:
+	if game.game_data.move_card(card, destination) < 0:
+		completed.append(false)
+		return
+	await game.runtime.presentation.move_card(card, origin, destination, -1)
+	completed.append(true)
+
+func _start_cancellable_view_move(card: CardData, origin: GameZone.e, destination: GameZone.e,
+		completed: Array[bool]) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_run_cancellable_view_move.bind(card, origin, destination, completed))
+
+func test_cancelled_move_waiting_for_predecessor_does_not_start_normally() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Cancelled queued movement fixture\nTypes:Creature\nPower:1\nToughness:10")
+	var data: CardData = game.runtime.createCardData(
+		template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(data)
+	var animator: CardAnimator = card.getAnimator()
+	var predecessor: CardAnimator.Playback = animator.move_to_position(Vector3(0.7, 0.1, 0.2), 5.0)
+	if not assert_test_true(await _wait_for_view_playback_configured(predecessor),
+			"The direct animator predecessor must configure before the cancellable move"):
+		return false
+	predecessor.tween.pause()
+	var starts: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		starts.append(playback))
+	var presentation: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	if not assert_test_false(presentation._pending_movements.has(data),
+			"The direct animator predecessor must not be a presentation movement entry"):
+		return false
+	var other_data: CardData = game.runtime.createCardData(
+		template, GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var other: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await _wait_for_view_playback_configured(other),
+			"The unrelated card animation must start independently"):
+		return false
+	other.tween.pause()
+	var cancelled_move: Array[bool] = []
+	var origin: GameZone.e = data.current_zone
+	_start_cancellable_view_move(data, origin, GameZone.e.HAND_PLAYER, cancelled_move)
+	if not assert_test_true(data.current_zone == GameZone.e.HAND_PLAYER
+			and presentation._pending_movements.has(data)
+			and predecessor.status == CardAnimator.Playback.Status.RUNNING
+			and predecessor.interruption_requested and cancelled_move.is_empty(),
+			"The committed movement must be inside finish_card_animations while its direct predecessor is pending"):
+		return false
+	game.interactions.cancel_current()
+	for _frame: int in range(120):
+		if not cancelled_move.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(cancelled_move == [true] and starts.size() == 1
+			and starts[0].status == CardAnimator.Playback.Status.COMPLETED
+			and predecessor.status == CardAnimator.Playback.Status.COMPLETED
+			and not presentation._pending_movements.has(data)
+			and card.get_parent() == game.game_view.player_hand
+			and card.card_representation.position.is_zero_approx()
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"Cancellation must finish the committed successor at its destination without interrupting another card"):
+		return false
+	return assert_test_true(await _wait_for_view_playback_completion(other_animator.cancel_animation()),
+			"The unrelated card animation must settle during cleanup")
+
+func _start_scene_move_for_view_test(card: CardData, origin: GameZone.e,
+		destination: GameZone.e, completed: Array[bool]) -> void:
+	await game.runtime.presentation.move_card(card, origin, destination, -1)
+	completed.append(true)
+
+func _start_draw_preparation_for_view_test(card: CardData, origin: GameZone.e,
+		destination: GameZone.e, completed: Array[bool]) -> void:
+	await game.runtime.presentation.prepare_drawn_card(card, origin, destination)
+	completed.append(true)
+
+func test_redraw_waits_for_movement_into_deck_and_uses_actual_endpoint() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Concurrent redraw fixture\nTypes:Creature\nPower:1\nToughness:10")
+	var drawn: CardData = game.runtime.createCardData(
+		template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(drawn)
+	var origin: GameZone.e = drawn.current_zone
+	var origin_parent: Node = card.get_parent()
+	var animator: CardAnimator = card.getAnimator()
+	var predecessor: CardAnimator.Playback = animator.move_to_position(Vector3(0.6, 0.1, 0.2), 5.0)
+	if not assert_test_true(await _wait_for_view_playback_configured(predecessor),
+			"The direct predecessor must be configured before the deck movement"):
+		return false
+	predecessor.tween.pause()
+	var movement_starts: Array[CardAnimator.Playback] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if playback == predecessor:
+			return
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		movement_starts.append(playback))
+	var presentation: GameScenePresentation = game.runtime.presentation as GameScenePresentation
+	var movement_result: Array[bool] = []
+	if not assert_test_true(game.game_data.move_card(drawn, GameZone.e.DECK_PLAYER) >= 0,
+			"The model must commit the deck entry before its view movement starts"):
+		return false
+	_start_scene_move_for_view_test(drawn, origin, GameZone.e.DECK_PLAYER, movement_result)
+	if not assert_test_true(presentation._pending_movements.has(drawn)
+			and predecessor.status == CardAnimator.Playback.Status.RUNNING
+			and predecessor.interruption_requested and card.get_parent() == origin_parent,
+			"The deck move must be awaiting the direct predecessor at its pre-reparent barrier"):
+		return false
+	if not assert_test_true(game.game_data.move_card(drawn, GameZone.e.HAND_PLAYER) >= 0,
+			"The concurrent redraw must commit its hand destination while the deck move is waiting"):
+		return false
+	var draw_prepared: Array[bool] = []
+	_start_draw_preparation_for_view_test(
+		drawn, GameZone.e.DECK_PLAYER, GameZone.e.HAND_PLAYER, draw_prepared)
+	if not assert_test_true(drawn.current_zone == GameZone.e.HAND_PLAYER
+			and predecessor.status == CardAnimator.Playback.Status.RUNNING
+			and card.get_parent() == origin_parent and movement_result.is_empty()
+			and draw_prepared.is_empty(),
+			"Redraw preparation must remain pending without reparenting while the same predecessor is pending"):
+		return false
+	var deck: Deck = game.game_view.deck
+	var deck_endpoint: Vector3 = deck.global_position
+	for _frame: int in range(120):
+		if not movement_starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(movement_starts.size() == 1
+			and predecessor.status == CardAnimator.Playback.Status.COMPLETED
+			and card.get_parent() == deck and movement_result.is_empty()
+			and draw_prepared.is_empty(),
+			"The movement may reparent only after its predecessor settles, while redraw remains blocked"):
+		return false
+	var movement: CardAnimator.Playback = movement_starts[0]
+	var movement_position: Vector3 = card.card_representation.global_position
+	if not assert_test_true(not movement_position.is_equal_approx(deck_endpoint),
+			"The in-flight deck movement must remain short of its actual endpoint"):
+		return false
+	var movement_end_parents: Array[Node] = []
+	var movement_end_positions: Array[Vector3] = []
+	movement.tween.finished.connect(func() -> void:
+		movement_end_parents.append(card.get_parent())
+		movement_end_positions.append(card.card_representation.global_position),
+		CONNECT_ONE_SHOT)
+	for _frame: int in range(4):
+		await game.get_tree().process_frame
+	if not assert_test_true(card.get_parent() == deck
+			and card.card_representation.global_position.is_equal_approx(movement_position)
+			and movement.status == CardAnimator.Playback.Status.RUNNING
+			and movement_result.is_empty() and draw_prepared.is_empty(),
+			"The concurrent redraw must not reparent while the deck movement itself is still running"):
+		return false
+	movement.tween.custom_step(2.0)
+	for _frame: int in range(120):
+		if not movement_result.is_empty() and not draw_prepared.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(movement_result == [true] and draw_prepared == [true]
+			and movement_end_parents == [deck] and movement_end_positions.size() == 1
+			and movement_end_positions[0].is_equal_approx(deck_endpoint),
+			"The deck movement must finish at the real endpoint in its deck parent before redraw preparation"):
+		return false
+	if not assert_test_true(game.game_view.get_card_view(drawn) == card
+			and card.get_parent() == game.game_view
+			and card.card_representation.global_position.is_equal_approx(deck_endpoint)
+			and not presentation._pending_movements.has(drawn),
+			"Redraw preparation may reparent only after the completed deck movement preserves its endpoint"):
+		return false
+	return true
+
+func test_deferred_opponent_redraw_is_concealed_at_zone_commit() -> bool:
+	game.game_data.get_cards_in_zone(GameZone.e.DECK_OPPONENT).clear()
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Commit-time opponent conceal fixture\nTypes:Creature\nPower:1\nToughness:10\nCardText:Haste.")
+	var drawn: CardData = game.runtime.createCardData(template, GameZone.e.DECK_OPPONENT, false)
+	drawn.is_facedown = false
+	var view: Card = game.game_view.create_card_view(drawn, GameZone.e.UNKNOWN)
+	game.game_view.add_child(view)
+	view.global_position = game.game_view.deck_opponent.global_position
+	view.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(view)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_true(view.card_2d.visible and not view.card_cover.visible
+			and not popup._card_back.visible and popup.card_in_popup.cardData == drawn
+			and not popup.keyword_panels.is_empty(),
+			"The existing opponent-deck view and popup must be face-up before the deferred redraw"):
+		return false
+	var commit_states: Array[Dictionary] = []
+	var on_zone_changed: Callable = func(zone: GameZone.e, card: CardData, added: bool,
+			deferred_draw: bool) -> void:
+		if zone != GameZone.e.HAND_COMMANDER or card != drawn or not added:
+			return
+		commit_states.append({
+			"deferred": deferred_draw,
+			"zone": card.current_zone,
+			"cover": view.card_cover.visible,
+			"front": view.card_2d.visible,
+			"popup_back": popup._card_back.visible,
+			"popup_data": popup.card_in_popup.cardData,
+			"keywords": popup.keyword_panels.size(),
+		})
+	game.game_data.zone_card_changed.connect(on_zone_changed)
+	var moved: Array[bool] = []
+	_move_card_for_batch_test(drawn, GameZone.e.HAND_COMMANDER, moved)
+	for _frame: int in range(240):
+		if not commit_states.is_empty() and not moved.is_empty():
+			break
+		await game.get_tree().process_frame
+	game.game_data.zone_card_changed.disconnect(on_zone_changed)
+	popup.hide_popup()
+	if not assert_test_equal(commit_states.size(), 1,
+			"The actual deferred opponent redraw must publish one hand-zone commit"):
+		return false
+	var at_commit: Dictionary = commit_states[0]
+	if not assert_test_true(at_commit["deferred"] and at_commit["zone"] == GameZone.e.HAND_COMMANDER
+			and at_commit["cover"] and not at_commit["front"] and at_commit["popup_back"]
+			and at_commit["popup_data"] == null and at_commit["keywords"] == 0,
+			"The existing face-up view and open popup must already be concealed synchronously at deferred commit"):
+		return false
+	var queue_done: Array[bool] = []
+	_start_trigger_drain(queue_done)
+	for _frame: int in range(300):
+		if not queue_done.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(moved == [true] and queue_done == [true]
+			and drawn.current_zone == GameZone.e.HAND_COMMANDER,
+			"The concealed deferred redraw must complete its normal hand presentation")
+
+func _run_scoped_deck_entry(_session: InteractionCoordinator.Session, card: CardData,
+		origin: GameZone.e, completed: Array[bool]) -> void:
+	completed.append(await game.runtime.execute_move_card(
+		card, GameZone.e.DECK_OPPONENT, origin))
+
+func _start_scoped_deck_entry(card: CardData, origin: GameZone.e,
+		completed: Array[bool]) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_run_scoped_deck_entry.bind(card, origin, completed), card)
+
+func _run_scoped_opponent_redraw(_session: InteractionCoordinator.Session, card: CardData,
+		completed: Array[bool]) -> void:
+	completed.append(await game.runtime.execute_move_card(
+		card, GameZone.e.HAND_COMMANDER, GameZone.e.DECK_OPPONENT, -1, "Draw"))
+
+func _start_scoped_opponent_redraw(parent: InteractionCoordinator.Session, card: CardData,
+		completed: Array[bool]) -> void:
+	await game.interactions.run(InteractionCoordinator.Kind.ABILITY,
+		_run_scoped_opponent_redraw.bind(card, completed), card, parent)
+
+func test_cancelled_deferred_redraw_settles_after_other_scope_movement() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Cross-scope redraw fixture\nTypes:Creature\nPower:1\nToughness:10")
+	var drawn: CardData = game.runtime.createCardData(
+		template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	drawn.is_facedown = true
+	var view: Card = game.game_view.get_card_view(drawn)
+	var origin: GameZone.e = drawn.current_zone
+	var movement_starts: Array[CardAnimator.Playback] = []
+	var animator: CardAnimator = view.getAnimator()
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if animator._current_animation_name == "move_to_position":
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause()
+			movement_starts.append(playback))
+	var other_data: CardData = game.runtime.createCardData(
+		template, GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var unrelated: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await _wait_for_view_playback_configured(unrelated),
+			"Unrelated work must be running before the nested redraw is cancelled"):
+		return false
+	unrelated.tween.pause()
+	var predecessor_result: Array[bool] = []
+	_start_scoped_deck_entry(drawn, origin, predecessor_result)
+	for _frame: int in range(120):
+		if not movement_starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(movement_starts.size() == 1
+			and drawn.current_zone == GameZone.e.DECK_OPPONENT
+			and view.get_parent() == game.game_view.deck_opponent
+			and movement_starts[0].status == CardAnimator.Playback.Status.RUNNING,
+			"The parent interaction must own a paused, committed movement into the opponent deck"):
+		return false
+	var parent_session: InteractionCoordinator.Session = game.interactions.current()
+	var redraw_result: Array[bool] = []
+	_start_scoped_opponent_redraw(parent_session, drawn, redraw_result)
+	var redraw_session: InteractionCoordinator.Session = game.interactions.current()
+	for _frame: int in range(120):
+		if drawn.current_zone == GameZone.e.HAND_COMMANDER \
+				and game.game_view._pending_hand_draws.has(drawn):
+			break
+		await game.get_tree().process_frame
+	var pending_draw: Dictionary = game.game_view._pending_hand_draws.get(drawn, {})
+	if not assert_test_true(redraw_session != null and redraw_session != parent_session
+			and redraw_session.parent == parent_session
+			and drawn.current_zone == GameZone.e.HAND_COMMANDER
+			and pending_draw.get("scope") == redraw_session.cancellation
+			and view.get_parent() == game.game_view.deck_opponent
+			and movement_starts[0].status == CardAnimator.Playback.Status.RUNNING
+			and redraw_result.is_empty(),
+			"The child draw scope must commit its own intent while waiting on the other scope's movement"):
+		return false
+	game.interactions.cancel_current()
+	for _frame: int in range(4):
+		await game.get_tree().process_frame
+	if not assert_test_true(game.interactions.current() == parent_session
+			and view.get_parent() == game.game_view.deck_opponent
+			and movement_starts[0].status == CardAnimator.Playback.Status.RUNNING
+			and unrelated.status == CardAnimator.Playback.Status.RUNNING,
+			"Cancelling only the redraw scope must defer settlement without interrupting either predecessor or unrelated work"):
+		return false
+	movement_starts[0].tween.custom_step(2.0)
+	for _frame: int in range(240):
+		if not predecessor_result.is_empty() and view.get_parent() == game.game_view.commander_hand:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(predecessor_result == [true]
+			and movement_starts[0].status == CardAnimator.Playback.Status.COMPLETED
+			and drawn.current_zone == GameZone.e.HAND_COMMANDER
+			and view.get_parent() == game.game_view.commander_hand
+			and game.game_view.get_card_view(drawn) == view
+			and view.card_representation.position.is_zero_approx()
+			and not game.game_view._pending_hand_draws.has(drawn)
+			and unrelated.status == CardAnimator.Playback.Status.RUNNING,
+			"The cancelled committed redraw must settle into its hand after the predecessor completes"):
+		return false
+	return assert_test_true(await _wait_for_view_playback_completion(
+		other_animator.cancel_animation()),
+		"Unrelated work must settle only during test cleanup")
+
+func test_reset_defers_unprepared_draw_until_preceding_move_finishes() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Reset redraw fixture\nTypes:Creature\nPower:1\nToughness:10")
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(data)
+	var origin: GameZone.e = data.current_zone
+	var starts: Array[CardAnimator.Playback] = []
+	card.getAnimator().gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		playback.tween.set_speed_scale(1.0)
+		playback.tween.pause()
+		starts.append(playback))
+	if not assert_test_true(game.game_data.move_card(data, GameZone.e.DECK_PLAYER) >= 0,
+			"The deck movement must be committed"):
+		return false
+	var moved: Array[bool] = []
+	_start_scene_move_for_view_test(data, origin, GameZone.e.DECK_PLAYER, moved)
+	for _frame: int in range(120):
+		if not starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(starts.size() == 1 and card.get_parent() == game.game_view.deck,
+			"The deck movement must start before the redraw"):
+		return false
+	if not assert_test_true(game.game_data.move_card(data, GameZone.e.HAND_PLAYER, -1, -1, true) >= 0,
+			"The deferred redraw must be committed"):
+		return false
+	var prepared: Array[bool] = []
+	_start_draw_preparation_for_view_test(data, GameZone.e.DECK_PLAYER, GameZone.e.HAND_PLAYER, prepared)
+	var position_before: Vector3 = card.card_representation.global_position
+	game.game_data.reset_game()
+	if not assert_test_true(card.get_parent() == game.game_view.deck
+			and card.card_representation.global_position.is_equal_approx(position_before)
+			and starts[0].status == CardAnimator.Playback.Status.RUNNING
+			and prepared.is_empty() and game.game_view._pending_hand_draws.has(data),
+			"Reset must not reparent an unprepared draw while its predecessor is running"):
+		return false
+	starts[0].tween.custom_step(2.0)
+	for _frame: int in range(120):
+		if not prepared.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(moved == [true] and prepared == [true]
+			and card.get_parent() == game.game_view.player_hand
+			and card.card_representation.position.is_zero_approx()
+			and not game.game_view._pending_hand_draws.has(data),
+			"Reset must settle the draw into its hand after the preceding movement completes")
+
 func test_combat_draw_waits_at_deck_until_draw_presentation() -> bool:
 	game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).clear()
 	var template: CardData = CardLoaderAL.parse_card_data(
@@ -9716,6 +10671,10 @@ func test_combat_draw_waits_at_deck_until_draw_presentation() -> bool:
 	game.runtime.event_batch_depth -= 1
 	var completed: Array[bool] = []
 	_start_trigger_drain(completed)
+	for _frame: int in range(120):
+		if not arrivals.is_empty():
+			break
+		await game.get_tree().process_frame
 	animator.gameplay_started.disconnect(on_started)
 	if not assert_test_true(arrivals.size() == 1 and card.get_parent() == game.game_view.player_hand
 			and card.card_representation.global_position.is_equal_approx(deck_position)
@@ -9915,18 +10874,172 @@ func test_lower_priority_animation_does_not_create_tween() -> bool:
 func _wait_for_playback(playback: CardAnimator.Playback, results: Array[bool]) -> void:
 	results.append(await playback.wait())
 
-func test_replaced_animation_resumes_cancelled_waiters() -> bool:
+func _wait_for_view_playback_configured(playback: CardAnimator.Playback) -> bool:
+	for _frame: int in range(120):
+		if playback.configured or playback.status != CardAnimator.Playback.Status.RUNNING:
+			break
+		await game.get_tree().process_frame
+	return playback.configured and playback.tween != null and playback.tween.is_valid() \
+			and playback.status == CardAnimator.Playback.Status.RUNNING
+
+func _wait_for_view_playback_completion(playback: CardAnimator.Playback) -> bool:
+	var results: Array[bool] = []
+	_wait_for_playback(playback, results)
+	for _frame: int in range(120):
+		if not results.is_empty():
+			break
+		await game.get_tree().process_frame
+	return results == [true] and playback.status == CardAnimator.Playback.Status.COMPLETED
+
+func test_zone_move_waits_for_old_animation_in_original_parent_space() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var card: Card = game.game_view.get_card_view(data)
+	var other_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var other: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await _wait_for_view_playback_configured(other), "Independent animation must start"):
+		return false
+	other.tween.pause()
+	var animator: CardAnimator = card.getAnimator()
+	if not assert_test_true(await _wait_for_view_playback_completion(animator.cancel_animation()),
+			"The original card layout must settle before the old movement"):
+		return false
+	var old_parent: Node3D = card.get_parent() as Node3D
+	var old_target: Vector3 = card.position + Vector3(0.7, 0.0, 0.2)
+	var expected_world: Vector3 = old_parent.to_global(old_target)
+	var original: CardAnimator.Playback = animator.move_to_position(old_target, 2.0)
+	if not assert_test_true(await _wait_for_view_playback_configured(original), "Old movement must start"):
+		return false
+	original.tween.pause()
+	original.tween.set_speed_scale(1.0)
+	original.tween.custom_step(0.1)
+	if not assert_test_true(not card.card_representation.global_position.is_equal_approx(expected_world),
+			"The old movement must still be in flight before the zone move"):
+		return false
+	var starts: Array[CardAnimator.Playback] = []
+	var start_positions: Array[Vector3] = []
+	var start_parents: Array[Node] = []
+	var old_statuses: Array[int] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if playback != original:
+			playback.tween.set_speed_scale(1.0)
+			playback.tween.pause()
+			starts.append(playback)
+			start_positions.append(card.card_representation.global_position)
+			start_parents.append(card.get_parent())
+			old_statuses.append(original.status))
+	var moved: Array[bool] = []
+	_move_card_for_batch_test(data, GameZone.e.HAND_PLAYER, moved)
+	for _frame: int in range(120):
+		if not starts.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(starts.size() == 1 and old_statuses == [CardAnimator.Playback.Status.COMPLETED]
+			and start_parents == [game.game_view.player_hand] and old_parent != game.game_view.player_hand
+			and start_positions[0].is_equal_approx(expected_world)
+			and data.current_zone == GameZone.e.HAND_PLAYER and moved.is_empty()
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"The old endpoint in its original parent space must be reached before the reparented move starts"):
+		return false
+	starts[0].tween.custom_step(1.0)
+	for _frame: int in range(120):
+		if not moved.is_empty():
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(moved == [true] and card.get_parent() == game.game_view.player_hand
+			and card.card_representation.position.is_zero_approx()
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"The new zone movement must finish at its hand slot without waiting for another card"):
+		return false
+	return assert_test_true(await _wait_for_view_playback_completion(other_animator.cancel_animation()),
+			"The independent animation must settle during cleanup")
+
+func test_interrupted_strike_callback_precedes_successor_start() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var card: Card = game.game_view.get_card_view(data)
+	var other_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_3_PLAYER_CAMP)
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var other: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await _wait_for_view_playback_configured(other), "Independent animation must start"):
+		return false
+	other.tween.pause()
+	var animator: CardAnimator = card.getAnimator()
+	if not assert_test_true(await _wait_for_view_playback_completion(animator.cancel_animation()),
+			"The attacker layout must settle before the strike"):
+		return false
+	var origin: Vector3 = card.card_representation.global_position
+	var order: Array[String] = []
+	var callback_positions: Array[Vector3] = []
+	var strike: CardAnimator.Playback = animator.animate_combat_strike_to(origin + Vector3(1, 0, 0), func() -> void:
+		order.append("strike callback")
+		callback_positions.append(card.card_representation.global_position))
+	if not assert_test_true(await _wait_for_view_playback_configured(strike), "Strike must start"):
+		return false
+	strike.tween.pause()
+	strike.tween.set_speed_scale(1.0)
+	strike.tween.custom_step(0.1)
+	if not assert_test_true(not card.card_representation.global_position.is_equal_approx(origin),
+			"The strike must be in flight before interruption"):
+		return false
+	var successor_starts: Array[CardAnimator.Playback] = []
+	var successor_positions: Array[Vector3] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if playback != strike:
+			playback.tween.pause()
+			order.append("successor start")
+			successor_positions.append(card.card_representation.global_position)
+			successor_starts.append(playback))
+	var successor: CardAnimator.Playback = animator.hold_presentation()
+	for _frame: int in range(120):
+		if not successor_starts.is_empty() and order.size() >= 2:
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(successor_starts == [successor]
+			and order == ["strike callback", "successor start"]
+			and strike.status == CardAnimator.Playback.Status.COMPLETED
+			and callback_positions.size() == 1 and callback_positions[0].is_equal_approx(origin)
+			and successor_positions.size() == 1 and successor_positions[0].is_equal_approx(origin)
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"The completed strike must return to its origin and invoke its callback before the successor starts"):
+		return false
+	successor.tween.custom_step(1.0)
+	if not assert_test_true(await _wait_for_view_playback_completion(successor)
+			and order == ["strike callback", "successor start"]
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"The successor must finish without waiting for the unrelated paused card"):
+		return false
+	return assert_test_true(await _wait_for_view_playback_completion(other_animator.cancel_animation()),
+			"The independent animation must settle during cleanup")
+
+func test_replaced_animation_finishes_and_resumes_waiters() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var animator: CardAnimator = game.game_view.get_card_view(card_data).getAnimator()
+	var card: Card = game.game_view.get_card_view(card_data)
+	var animator: CardAnimator = card.getAnimator()
 	var original: CardAnimator.Playback = animator.move_to_position(Vector3(1, 0.1, 0), 1.0)
+	if not assert_test_true(await original.wait_until_configured(), "Original animation must be configured"):
+		return false
+	original.tween.pause()
 	var results: Array[bool] = []
 	_wait_for_playback(original, results)
+	var successor_starts: Array[bool] = []
+	animator.gameplay_started.connect(func(playback: CardAnimator.Playback) -> void:
+		if playback != original:
+			successor_starts.append(original.status == CardAnimator.Playback.Status.COMPLETED
+					and card.card_representation.global_position.is_equal_approx(
+						(card.get_parent() as Node3D).to_global(Vector3(1, 0.1, 0)))))
 	var replacement: CardAnimator.Playback = animator.move_to_position(Vector3(2, 0.1, 0), 1.0)
-	replacement.tween.pause()
-	await test_runner.get_tree().process_frame
-	if not assert_test_equal(results, [false], "Replacing an animation should resume its waiter with cancellation"):
+	if not assert_test_true(await replacement.wait_until_configured(), "Replacement must be configured"):
 		return false
-	if not assert_test_equal(original.status, CardAnimator.Playback.Status.CANCELLED, "Original animation must report cancellation"):
+	replacement.tween.pause()
+	if not assert_test_equal(successor_starts, [true], "The predecessor must reach its destination before the successor starts"):
+		return false
+	for _attempt: int in range(120):
+		if not results.is_empty():
+			break
+		await test_runner.get_tree().process_frame
+	if not assert_test_equal(results, [true], "Replacing an animation should resume its waiter after completion"):
+		return false
+	if not assert_test_equal(original.status, CardAnimator.Playback.Status.COMPLETED, "Original animation must report completion"):
 		return false
 	if not assert_test_equal(animator.current_animation, replacement, "Old completion must not clear the replacement"):
 		return false
@@ -9937,14 +11050,75 @@ func test_replaced_animation_resumes_cancelled_waiters() -> bool:
 		return false
 	return assert_test_true(await replacement.wait(), "Waiting on an already completed animation should return immediately")
 
-func test_card_removal_cancels_animation_waiters() -> bool:
+func test_card_removal_finishes_animation_waiters() -> bool:
 	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	var card: Card = game.game_view.get_card_view(card_data)
 	var playback: CardAnimator.Playback = card.getAnimator().move_to_position(Vector3.ZERO, 5.0)
+	if not assert_test_true(await playback.wait_until_configured(), "Animation must be configured before removal"):
+		return false
+	playback.tween.pause()
+	var results: Array[bool] = []
+	_wait_for_playback(playback, results)
+	game.game_view.destroy_card_view(card_data)
+	if not assert_test_true(is_instance_valid(card) and not card.is_queued_for_deletion() and results.is_empty(),
+			"Safe destruction must wait for the animation before freeing its target"):
+		return false
+	for _attempt: int in range(120):
+		if not results.is_empty() and (not is_instance_valid(card) or card.is_queued_for_deletion()):
+			break
+		await test_runner.get_tree().process_frame
+	return assert_test_true(results == [true] and playback.status == CardAnimator.Playback.Status.COMPLETED
+			and (not is_instance_valid(card) or card.is_queued_for_deletion()),
+			"Safe destruction must finish the animation and release its waiter before deleting the card")
+
+func test_direct_card_free_rejects_animation_waiters() -> bool:
+	var card_data: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var card: Card = game.game_view.get_card_view(card_data)
+	var playback: CardAnimator.Playback = card.getAnimator().move_to_position(Vector3.ZERO, 5.0)
+	if not assert_test_true(await playback.wait_until_configured(), "Animation must be configured before direct free"):
+		return false
+	playback.tween.pause()
 	var results: Array[bool] = []
 	_wait_for_playback(playback, results)
 	card.free()
-	return assert_test_equal(results, [false], "Deleting a card must cancel its active animation and release waiters")
+	for _attempt: int in range(120):
+		if not results.is_empty():
+			break
+		await test_runner.get_tree().process_frame
+	return assert_test_true(results == [false] and playback.status == CardAnimator.Playback.Status.REJECTED,
+			"Direct synchronous free must reject the animation and eventually release its waiter")
+
+func test_finishing_draw_completes_flip_and_size() -> bool:
+	var data: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
+	var card: Card = game.game_view.get_card_view(data)
+	var other_data: CardData = createTestCard("Independent animation")
+	var other_animator: CardAnimator = game.game_view.get_card_view(other_data).getAnimator()
+	var other: CardAnimator.Playback = other_animator.hold_presentation()
+	if not assert_test_true(await other.wait_until_configured(), "Independent animation must be configured"):
+		return false
+	other.tween.pause()
+	card.setFlip(false)
+	var animator: CardAnimator = card.getAnimator()
+	var destination: Vector3 = card.global_position
+	var playback: CardAnimator.Playback = animator.draw_card(
+			destination + Vector3(3, 0, 0), Vector3(0, 2, 1), destination, 0.0, true)
+	if not assert_test_true(await playback.wait_until_configured(), "Draw must be configured before interruption"):
+		return false
+	playback.tween.pause()
+	var completion: CardAnimator.Playback = animator.cancel_animation()
+	if not assert_test_true(await completion.wait(), "Draw interruption must finish all its animation lanes"):
+		return false
+	if not assert_test_true(playback.status == CardAnimator.Playback.Status.COMPLETED
+			and not data.is_facedown and card.is_small
+			and card.card_representation.global_position.is_equal_approx(destination)
+			and other.status == CardAnimator.Playback.Status.RUNNING,
+			"Finishing a draw must complete its movement, flip and size change"):
+		return false
+	if not assert_test_true(await other_animator.cancel_animation().wait(), "Independent animation must finish during cleanup"):
+		return false
+	return assert_test_true(card.card_representation.rotation_degrees.is_zero_approx()
+			and card.card_representation.mesh.size.is_equal_approx(CardAnimator.CARD_MESH_SIZE_SMALL),
+			"The completed draw must not leave an auxiliary tween or partial visual state")
 
 func test_grid_reorganizes_remaining_card_after_move() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
@@ -10035,6 +11209,8 @@ func test_hand_layout_moves_other_cards_while_one_is_drawing() -> bool:
 	var other: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
 	var card: Card = game.game_view.get_card_view(busy)
 	var active: CardAnimator.Playback = card.getAnimator().draw_card(card.global_position, Vector3(0, 2, 1), card.global_position)
+	if not assert_test_true(await active.wait_until_configured(), "Draw must be configured before layout changes"):
+		return false
 	active.tween.pause()
 	var original: Vector3 = card.position
 	await game.execute_move_card(first, GameZone.e.GRAVEYARD_PLAYER)
