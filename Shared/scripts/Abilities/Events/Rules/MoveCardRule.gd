@@ -79,10 +79,19 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		return []
 	var deck_to_hand: bool = GameZone.is_deck_zone(origin) and GameZone.is_hand_zone(destination)
 	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
-	if await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1),
-			deck_to_hand, event.parameters.get("AllowedCombatColumns"), event.eventOwner,
-			compartment_source, ResolutionContext.from_parameters(event.parameters),
-			event.parameters.get("CombatReturn", false), combat_end_context):
+	var columns: Variant = event.parameters.get("AllowedCombatColumns")
+	var movement_context: ResolutionContext = ResolutionContext.from_parameters(event.parameters)
+	if columns is Dictionary and columns.get("PlayerAssignment", false):
+		movement_context = movement_context.snapshot()
+		# Benches are distinct moves: keep enclosing recursion guards, but let
+		# replacements applied to this advance inspect each bench independently.
+		movement_context.lineage.assign(inherited_lineage)
+	var moved: bool = await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1),
+			deck_to_hand, columns, event.eventOwner, compartment_source, movement_context,
+			event.parameters.get("CombatReturn", false), combat_end_context)
+	if columns is Dictionary:
+		additional_records.append_array(columns.get("BenchRecords", []))
+	if moved:
 		if event.parameters.get("TrackExile", false) \
 				and destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT] \
 				and game_context.game_data.get_card_zone(card) == destination \
@@ -90,6 +99,8 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			game_context.game_data.track_exiled_card(card, event.source)
 		applied_data = {"origin_zone": origin, "destination_zone": destination,
 			"target": card}
+		if columns is Dictionary and columns.get("PlayerAssignmentCommitted", false):
+			applied_data["player_assignment_column"] = columns["SelectedColumn"]
 		if deck_to_hand:
 			applied_data["zone_revision"] = card.zone_revision
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
@@ -109,4 +120,6 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	application_succeeded = false
 	if ResolutionContext.from_parameters(event.parameters).is_cancelled() or game_context.is_gameplay_cancelled():
 		failure_status = OperationResult.Status.CANCELLED
+	elif columns is Dictionary and columns.has("BenchFailureStatus"):
+		failure_status = columns["BenchFailureStatus"]
 	return []

@@ -65,7 +65,18 @@ var _combat_playbacks: Array[CardAnimator.Playback] = []
 var _combat_presentation_exiting: bool = false
 var _card_views: Dictionary[int, WeakRef] = {}
 var _movement_reveal_callbacks: Dictionary[CardData, Callable] = {}
-var _opponent_formation_snapshot: Array = []
+class FormationDraft extends RefCounted:
+	var player_columns: Dictionary = {}
+	var opponent_columns: Dictionary = {}
+	var revision: Variant
+	var player_creatures: Array[CardData] = []
+	var opponent_creatures: Array[CardData] = []
+	var pending: bool = false
+	var command: PlayerCommand
+
+var _formation_drafts: Dictionary[int, FormationDraft] = {}
+var _end_turn_drafts_pending: bool = false
+var _end_turn_command: PlayerCommand
 var _formation_previews_ready: bool = false
 var _opponent_camp_windows: Dictionary[GridContainer3D, VisualOverflowWindow] = {}
 var _pending_hand_draws: Dictionary[CardData, Dictionary] = {}
@@ -90,55 +101,213 @@ func _process(delta: float) -> void:
 			or game.runtime.resolution.is_checking_state or game.runtime.resolution.is_resolving_triggers \
 			or has_blocking_presentation():
 		return
-	# Read authoritative formations, not effect notifications: even direct model
-	# edits and size changes without dirty_data are reflected at the next idle frame.
-	var snapshot: Array = []
 	for index: int in range(combat_zones.size()):
 		var location: CombatLocationData = game.game_data.get_combat_location(index)
-		var view: CombatZone = combat_zones[index]
-		snapshot.append([location.isCombatStarted, location.isCombatResolved.value,
-			view.opponent_side.transform, view.opponent_camp.transform])
-		for zone: GameZone.e in [GameZone.combat_zone_for(index, false), GameZone.camp_zone_for(index, false)]:
-			var formation: Array = []
-			for card: CardData in game.game_data.get_cards_in_zone(zone):
-				formation.append([card.get_instance_id(), card.get_combat_size()])
-			snapshot.append(formation)
-		var fighters: Array[int] = []
-		for card: CardData in game.runtime.combat.get_opponent_combat_formation(index):
-			fighters.append(card.get_instance_id())
-		snapshot.append(fighters)
-	if snapshot == _opponent_formation_snapshot:
-		return
-	_opponent_formation_snapshot = snapshot
-	for index: int in range(combat_zones.size()):
-		var view: CombatZone = combat_zones[index]
-		if not game.game_data.get_combat_location(index).isCombatStarted:
-			_refresh_grid_layout(view.opponent_side)
-		_refresh_grid_layout(view.opponent_camp)
+		if not location.isCombatStarted and not location.isCombatResolved.value:
+			var draft: FormationDraft = get_formation_draft(index)
+			if not draft.pending and not _end_turn_drafts_pending:
+				var snapshot: Dictionary = game.runtime.combat.get_declaration_snapshot(index)
+				if snapshot.get("revision") != draft.revision:
+					refresh_formation_draft(index)
+		project_formation(index)
 
-func _opponent_preview_position(card: CardData, index: int) -> Vector3:
-	var data: GameData = (get_parent() as Game).game_data
-	var location: CombatLocationData = data.get_combat_location(index)
-	if location.isCombatStarted or location.isCombatResolved.value:
-		return Vector3.INF
-	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
-	if card.current_zone != camp:
-		return Vector3.INF
-	var column: int = 0
-	for existing: CardData in data.get_cards_in_zone(GameZone.combat_zone_for(index, false)):
-		var existing_column: int = data.get_combat_column(existing)
-		if existing_column < 0:
-			existing_column = column
-		column = maxi(column, existing_column + existing.get_combat_size())
-	for existing: CardData in (get_parent() as Game).runtime.combat.get_opponent_combat_formation(index):
-		if existing == card:
-			var view: CombatZone = combat_zones[index]
-			var target := Vector3((column + (card.get_combat_size() - 1) / 2.0) * view.opponent_side.spacing,
-				0.1, 0.0 if view.opponent_side.overflow_window else
-				(column / view.opponent_side.grid_size_x) * view.opponent_side.spacing)
-			return view.opponent_camp.to_local(view.opponent_side.to_global(target))
-		column += existing.get_combat_size()
-	return Vector3.INF
+func get_formation_draft(index: int) -> FormationDraft:
+	if not _formation_drafts.has(index):
+		refresh_formation_draft(index)
+	return _formation_drafts[index]
+
+func refresh_formation_draft(index: int) -> void:
+	var game: Game = get_parent() as Game
+	var snapshot: Dictionary = game.runtime.combat.get_declaration_snapshot(index)
+	var draft := FormationDraft.new()
+	draft.revision = snapshot.get("revision")
+	draft.player_creatures.assign(snapshot.get("player_creatures", []))
+	draft.opponent_creatures.assign(snapshot.get("opponent_creatures", []))
+	draft.opponent_columns = snapshot.get("opponent_columns", {}).duplicate()
+	_formation_drafts[index] = draft
+	if is_instance_valid(game.player_control) and is_instance_valid(game.player_control.dragged_card) \
+			and GameZone.location_index_of(game.player_control.dragged_card.cardData.current_zone) == index:
+		game.player_control.cancel_player_drag()
+
+func _on_draft_invalidated(index: int) -> void:
+	if index < 0 or index >= combat_zones.size():
+		return
+	var draft: FormationDraft = _formation_drafts.get(index)
+	if draft and (draft.pending or _end_turn_drafts_pending):
+		return  # The submitted revision must remain intact until its result arrives.
+	refresh_formation_draft(index)
+	project_formation(index)
+
+func can_edit_formation(index: int) -> bool:
+	if index < 0 or index >= combat_zones.size() or _end_turn_drafts_pending:
+		return false
+	var game: Game = get_parent() as Game
+	var location: CombatLocationData = game.game_data.get_combat_location(index)
+	return not location.isCombatStarted and not location.isCombatResolved.value \
+		and location.combat_available and not get_formation_draft(index).pending \
+		and game.can_player_issue_commands()
+
+func can_draft_card(card: CardData) -> bool:
+	if not is_instance_valid(card) or not GameZone.is_battlefield_zone(card.current_zone) \
+			or not card.hasType(CardData.CardType.CREATURE) \
+			or card not in (get_parent() as Game).game_data.get_cards_in_zone(card.current_zone):
+		return false
+	var index: int = GameZone.location_index_of(card.current_zone)
+	if not can_edit_formation(index):
+		return false
+	var draft: FormationDraft = get_formation_draft(index)
+	return card in draft.player_creatures if card.playerControlled else card in draft.opponent_creatures
+
+func _formation_columns(index: int, player_side: bool) -> Dictionary:
+	var game: Game = get_parent() as Game
+	var location: CombatLocationData = game.game_data.get_combat_location(index)
+	if location.isCombatStarted:
+		return game.runtime.combat.get_combatants(index, player_side)
+	if location.isCombatResolved.value:
+		return {}
+	var draft: FormationDraft = get_formation_draft(index)
+	return draft.player_columns if player_side else draft.opponent_columns
+
+func _formation_column(card: CardData, index: int, player_side: bool) -> int:
+	return int(_formation_columns(index, player_side).get(card, -1))
+
+func is_drafted_player(card: CardData) -> bool:
+	var index: int = GameZone.location_index_of(card.current_zone)
+	return index >= 0 and get_formation_draft(index).player_columns.has(card)
+
+func get_draft_placement_columns(card: CardData, index: int) -> Array[int]:
+	var columns: Array[int] = []
+	if not can_draft_card(card) or not card.playerControlled \
+			or GameZone.location_index_of(card.current_zone) != index:
+		return columns
+	var draft: FormationDraft = get_formation_draft(index)
+	var end: int = 0
+	for row: Dictionary in [draft.player_columns, draft.opponent_columns]:
+		for fighter: CardData in row:
+			end = maxi(end, int(row[fighter]) + fighter.get_combat_size())
+	for column: int in range(end + 1):
+		columns.append(column)
+	return columns
+
+func is_draft_placement_unopposed(card: CardData, index: int, column: int) -> bool:
+	for opponent: CardData in get_formation_draft(index).opponent_columns:
+		var other_column: int = get_formation_draft(index).opponent_columns[opponent]
+		if column < other_column + opponent.get_combat_size() \
+				and other_column < column + card.get_combat_size():
+			return false
+	return true
+
+func place_draft_player(card: CardData, index: int, column: int) -> bool:
+	if column not in get_draft_placement_columns(card, index):
+		return false
+	var draft: FormationDraft = get_formation_draft(index)
+	for occupant: CardData in draft.player_columns.keys():
+		var other_column: int = draft.player_columns[occupant]
+		if occupant == card or (column < other_column + occupant.get_combat_size() \
+				and other_column < column + card.get_combat_size()):
+			draft.player_columns.erase(occupant)
+	draft.player_columns[card] = column
+	project_formation(index)
+	return true
+
+func bench_draft_player(card: CardData, index: int) -> bool:
+	if not can_draft_card(card) or not card.playerControlled \
+			or GameZone.location_index_of(card.current_zone) != index:
+		return false
+	get_formation_draft(index).player_columns.erase(card)
+	project_formation(index)
+	return true
+
+func reorder_draft_opponent(card: CardData, target: CardData) -> bool:
+	if not can_draft_card(card) or not can_draft_card(target) or card.playerControlled \
+			or target.playerControlled or card == target or card.current_zone != target.current_zone:
+		return false
+	var index: int = GameZone.location_index_of(card.current_zone)
+	var draft: FormationDraft = get_formation_draft(index)
+	var order: Array[CardData] = []
+	order.assign(draft.opponent_columns.keys())
+	order.sort_custom(func(first: CardData, second: CardData) -> bool:
+		return int(draft.opponent_columns[first]) < int(draft.opponent_columns[second]))
+	if card not in order or target not in order:
+		return false
+	var start: int = int(draft.opponent_columns[order[0]])
+	var target_index: int = order.find(target)
+	order.erase(card)
+	order.insert(target_index, card)
+	draft.opponent_columns.clear()
+	for fighter: CardData in order:
+		draft.opponent_columns[fighter] = start
+		start += fighter.get_combat_size()
+	project_formation(index)
+	return true
+
+func capture_formation(index: int) -> Dictionary:
+	var draft: FormationDraft = get_formation_draft(index)
+	return {"revision": draft.revision, "player_columns": draft.player_columns.duplicate(),
+		"opponent_columns": draft.opponent_columns.duplicate()}
+
+func begin_formation_submission(index: int, command: PlayerCommand) -> Dictionary:
+	var formation: Dictionary = capture_formation(index)
+	var draft: FormationDraft = get_formation_draft(index)
+	if not draft.pending:
+		draft.pending = true
+		draft.command = command
+	(get_parent() as Game).player_control.cancel_player_drag()
+	return formation
+
+func handle_formation_result(index: int, result: Dictionary, show_feedback: bool = true) -> void:
+	var status: String = str(result.get("status", "CANCELLED"))
+	get_formation_draft(index).pending = false
+	get_formation_draft(index).command = null
+	if status in ["COMMITTED", "STALE_OR_IMPOSSIBLE"]:
+		refresh_formation_draft(index)
+	project_formation(index)
+	if show_feedback and status in ["RULE_INVALID", "STALE_OR_IMPOSSIBLE"]:
+		show_floating_text(combat_zones[index].resolve_fight_button.global_position,
+			str(result.get("reason", "Cannot start combat")), Color.ORANGE, get_parent())
+
+func begin_end_turn_submission(command: PlayerCommand) -> Dictionary:
+	var formations: Dictionary = {}
+	(get_parent() as Game).player_control.cancel_player_drag()
+	for index: int in range(combat_zones.size()):
+		var draft: FormationDraft = get_formation_draft(index)
+		draft.player_columns.clear()
+		formations[index] = capture_formation(index)
+		project_formation(index)
+	_end_turn_drafts_pending = true
+	if _end_turn_command == null:
+		_end_turn_command = command
+	return formations
+
+func finish_end_turn_submission() -> void:
+	_end_turn_drafts_pending = false
+	_end_turn_command = null
+	for index: int in range(combat_zones.size()):
+		var snapshot: Dictionary = (get_parent() as Game).runtime.combat.get_declaration_snapshot(index)
+		if get_formation_draft(index).revision != snapshot.get("revision"):
+			refresh_formation_draft(index)
+		project_formation(index)
+
+func project_formation(index: int) -> void:
+	if headless or not _formation_previews_ready or index < 0 or index >= combat_zones.size():
+		return
+	var game: Game = get_parent() as Game
+	var zone: CombatZone = combat_zones[index]
+	for player_side: bool in [true, false]:
+		var columns: Dictionary = _formation_columns(index, player_side)
+		var row: GridContainer3D = zone.ally_side if player_side else zone.opponent_side
+		var bench: GridContainer3D = zone.ally_camp if player_side else zone.opponent_camp
+		for data: CardData in game.game_data.get_cards_in_zone(GameZone.battlefield_zone_for(index, player_side)):
+			var card: Card = get_card_view(data)
+			if not is_instance_valid(card) or card.getAnimator().is_being_dragged() \
+					or card.getAnimator().current_animation_priority >= CardAnimator.Priority.GAMEPLAY:
+				continue
+			var destination: GridContainer3D = row if columns.has(data) else bench
+			if card.get_parent() != destination.card_views:
+				_place_card_in_grid(card, destination)
+		_refresh_grid_layout(row)
+		_refresh_grid_layout(bench)
+	refresh_combat_strength_totals()
 
 func get_card_view(card_data: CardData) -> Card:
 	if card_data == null:
@@ -205,6 +374,7 @@ func _exit_tree() -> void:
 	_pending_hand_draws.clear()
 	_cancel_all_lieutenant_draws()
 	_card_views.clear()
+	_formation_drafts.clear()
 	_movement_reveal_callbacks.clear()
 
 func set_movement_reveal_callback(data: CardData, callback: Callable) -> void:
@@ -278,6 +448,12 @@ func restore_player_card_layout(card: CardData) -> void:
 
 func show_command_rejection(command: PlayerCommand) -> void:
 	print("Player command rejected: ", command.reason)
+	if command.kind in [PlayerCommand.Kind.DECLARE_ATTACKERS, PlayerCommand.Kind.RESOLVE_COMBAT]:
+		var index: int = GameZone.location_index_of(command.destination)
+		if index >= 0 and index < combat_zones.size():
+			show_floating_text(combat_zones[index].resolve_fight_button.global_position,
+				str(command.formation_result.get("reason", command.reason)), Color.ORANGE, get_parent())
+			return
 	var card_view: Card = get_card_view(command.card) if command.card else null
 	if is_instance_valid(card_view):
 		show_floating_text(card_view.global_position, command.reason, Color.ORANGE, get_parent())
@@ -319,8 +495,13 @@ func setup(is_headless: bool = false) -> void:
 	if Engine.is_editor_hint():
 		return
 	var data: GameData = (get_parent() as Game).game_data
-	if not data.combat_positions_changed.is_connected(_on_combat_positions_changed):
-		data.combat_positions_changed.connect(_on_combat_positions_changed)
+	_formation_drafts.clear()
+	_end_turn_drafts_pending = false
+	_end_turn_command = null
+	var combat_controller: CombatController = (get_parent() as Game).runtime.combat
+	if combat_controller.has_signal("draft_invalidated") \
+			and not combat_controller.is_connected("draft_invalidated", _on_draft_invalidated):
+		combat_controller.connect("draft_invalidated", _on_draft_invalidated)
 	if not data.zone_card_changed.is_connected(_on_zone_card_changed):
 		data.zone_card_changed.connect(_on_zone_card_changed)
 	if not data.game_reset.is_connected(_on_game_reset):
@@ -346,9 +527,10 @@ func setup(is_headless: bool = false) -> void:
 		location.isCombatResolved.value_changed.connect(completion_callback)
 		if not location.combat_started_changed.is_connected(_refresh_end_turn_button):
 			location.combat_started_changed.connect(_refresh_end_turn_button)
-		zone.ally_side.combat_column_provider = data.get_combat_column
-		zone.opponent_side.combat_column_provider = data.get_combat_column
-		zone.opponent_camp.position_provider = _opponent_preview_position.bind(combat_zones.find(zone))
+		zone.ally_side.combat_column_provider = _formation_column.bind(combat_zones.find(zone), true)
+		zone.opponent_side.combat_column_provider = _formation_column.bind(combat_zones.find(zone), false)
+		zone.opponent_side.position_provider = Callable()
+		zone.opponent_camp.position_provider = Callable()
 		var resize_callback: Callable = _on_zone_grid_transforms_changed.bind(zone)
 		if not zone.grid_transforms_changed.is_connected(resize_callback):
 			zone.grid_transforms_changed.connect(resize_callback)
@@ -373,27 +555,22 @@ func setup(is_headless: bool = false) -> void:
 	set_battlefield_focus(-1, 0.0)
 
 func _sync_opponent_preview_window(zone: CombatZone) -> bool:
-	var index: int = combat_zones.find(zone)
-	var location: CombatLocationData = (get_parent() as Game).game_data.get_combat_location(index)
-	var preview: bool = not location.isCombatStarted and not location.isCombatResolved.value
-	var reference: GridContainer3D = zone.opponent_side if preview else null
-	var window: VisualOverflowWindow = zone.opponent_side.overflow_window if preview else _opponent_camp_windows[zone.opponent_camp]
-	var fallback: VisualOverflowWindow = _opponent_camp_windows[zone.opponent_camp] if preview else null
-	if zone.opponent_camp.overflow_window == window and zone.opponent_camp.overflow_reference == reference \
-			and zone.opponent_camp.overflow_fallback_window == fallback:
+	var window: VisualOverflowWindow = _opponent_camp_windows[zone.opponent_camp]
+	if zone.opponent_camp.overflow_window == window and zone.opponent_camp.overflow_reference == null \
+			and zone.opponent_camp.overflow_fallback_window == null:
 		return false
-	zone.opponent_camp.overflow_reference = reference
+	zone.opponent_camp.overflow_reference = null
 	zone.opponent_camp.overflow_window = window
-	zone.opponent_camp.overflow_fallback_window = fallback
+	zone.opponent_camp.overflow_fallback_window = null
 	return true
 
 func _on_combat_positions_changed(zone: GameZone.e) -> void:
-	var location: CombatZone = combat_zones[GameZone.location_index_of(zone)]
-	var grid: GridContainer3D = location.ally_side if GameZone.is_player_zone(zone) else location.opponent_side
-	_refresh_grid_layout(grid)
+	var index: int = GameZone.location_index_of(zone)
+	if index >= 0:
+		project_formation(index)
 
 func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool) -> void:
-	if GameZone.is_combat_zone(zone):
+	if GameZone.is_battlefield_zone(zone):
 		refresh_combat_strength_totals()
 	if zone in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
 		_sync_graveyard_count(zone)
@@ -423,12 +600,10 @@ func _on_zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferr
 	_sync_lieutenant_hand_count(zone)
 
 func refresh_combat_strength_totals() -> void:
-	var data: GameData = (get_parent() as Game).game_data
 	for index: int in range(combat_zones.size()):
 		var totals: Array[int] = [0, 0]
 		for side: int in range(2):
-			var zone: GameZone.e = GameZone.combat_zone_for(index, side == 0)
-			for card: CardData in data.get_cards_in_zone(zone):
+			for card: CardData in _formation_columns(index, side == 0):
 				if card.hasType(CardData.CardType.CREATURE):
 					totals[side] += card.power
 		combat_zones[index].set_strength_totals(totals[0], totals[1])
@@ -462,6 +637,9 @@ func _on_draw_cancellation_changed() -> void:
 			_cancel_lieutenant_draw(card)
 
 func _on_game_reset() -> void:
+	_formation_drafts.clear()
+	_end_turn_drafts_pending = false
+	_end_turn_command = null
 	for card: CardData in _pending_hand_draws.keys():
 		var pending: Dictionary = _pending_hand_draws[card]
 		if pending.get("prepared", false):
@@ -868,12 +1046,12 @@ func create_card_view(card_data: CardData, zone: GameZone.e = GameZone.e.UNKNOWN
 	if zone != GameZone.e.UNKNOWN:
 		var zone_container = get_zone_container(zone)
 		if zone_container is CombatZone:
-			# Combat/Camp zones must route through the CombatZone helpers so the card lands in the
-			# correct GridContainer3D slot instead of the zone's origin.
-			if GameZone.is_camp_zone(zone):
-				zone_container.place_in_camp(card)
-			else:
-				zone_container.set_card(card)
+			var index: int = GameZone.location_index_of(zone)
+			var columns: Dictionary = _formation_columns(index, card_data.playerControlled)
+			var grid: GridContainer3D = zone_container.ally_side if card_data.playerControlled else zone_container.opponent_side
+			if not columns.has(card_data):
+				grid = zone_container.ally_camp if card_data.playerControlled else zone_container.opponent_camp
+			_place_card_in_grid(card, grid)
 		elif zone_container:
 			zone_container.add_child(card)
 			
@@ -996,7 +1174,7 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 
 	var final_local_target = local_target_offset
 	if final_local_target == Vector3.INF:
-		if GameZone.is_camp_zone(target_zone):
+		if GameZone.is_battlefield_zone(target_zone):
 			var combat_zone = get_zone_container(target_zone) as CombatZone
 
 			if turn_face_up and card_data.current_zone == target_zone:
@@ -1005,7 +1183,12 @@ func move_card_to_zone(card_data: CardData, target_zone: GameZone.e, duration: f
 				card.getAnimator().make_small()
 
 			var visual_start = card.card_representation.global_position
-			combat_zone.place_in_camp(card)
+			var index: int = GameZone.location_index_of(target_zone)
+			var columns: Dictionary = _formation_columns(index, card_data.playerControlled)
+			var grid: GridContainer3D = combat_zone.ally_side if card_data.playerControlled else combat_zone.opponent_side
+			if not columns.has(card_data):
+				grid = combat_zone.ally_camp if card_data.playerControlled else combat_zone.opponent_camp
+			_place_card_in_grid(card, grid)
 			card.card_representation.global_position = visual_start
 
 			var tween = card.getAnimator().settle_to_slot(duration, emerge)
@@ -1075,6 +1258,9 @@ func _destroy_container_view_when_idle(card_data: CardData, card: Card, target_n
 		await current.wait()
 
 func get_zone_container(zone: GameZone.e) -> Node:
+	if GameZone.is_battlefield_zone(zone):
+		var index: int = GameZone.location_index_of(zone)
+		return combat_zones[index] if index >= 0 and index < combat_zones.size() else null
 	match zone:
 		GameZone.e.HAND_PLAYER:
 			return player_hand
@@ -1102,12 +1288,6 @@ func get_zone_container(zone: GameZone.e) -> Node:
 			return combat_zones[2].get_lieutenant_deck() if combat_zones.size() > 2 else null
 		GameZone.e.EXTRA_DECK_PLAYER:
 			return extra_deck
-		GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_OPPONENT_1, GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP:
-			return combat_zones[0] if combat_zones.size() > 0 else null
-		GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_OPPONENT_2, GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_2_OPPONENT_CAMP:
-			return combat_zones[1] if combat_zones.size() > 1 else null
-		GameZone.e.COMBAT_PLAYER_3, GameZone.e.COMBAT_OPPONENT_3, GameZone.e.LOCATION_3_PLAYER_CAMP, GameZone.e.LOCATION_3_OPPONENT_CAMP:
-			return combat_zones[2] if combat_zones.size() > 2 else null
 		_:
 			push_error("GameView.get_zone_container: Unknown zone: " + str(zone))
 			return null
@@ -1413,8 +1593,20 @@ func is_card_available_for_player_interaction(card: Card) -> bool:
 func can_hover_player_card(card: Card) -> bool:
 	return is_card_available_for_player_interaction(card) and not _pending_commands.has(card.cardData)
 
+func _can_drag_opponent_formation_card(card: Card) -> bool:
+	if not is_instance_valid(card) or not is_instance_valid(card.cardData) or card.cardData.playerControlled:
+		return false
+	return can_draft_card(card.cardData)
+
+func _can_drag_card_data(card: Card) -> bool:
+	var game: Game = get_parent() as Game
+	var data: CardData = card.cardData
+	if GameZone.is_battlefield_zone(data.current_zone):
+		return can_draft_card(data)
+	return game.can_player_prepare_command(data)
+
 func can_start_player_card_movement(card: Card) -> bool:
-	return can_hover_player_card(card) and (get_parent() as Game).can_player_prepare_command(card.cardData)
+	return can_hover_player_card(card) and _can_drag_card_data(card)
 
 func try_start_player_card_drag(card: Card) -> bool:
 	if not can_start_player_card_movement(card):
@@ -1434,7 +1626,7 @@ func update_player_card_drag(card: Card, target_position: Vector3, outside_hand:
 		return false
 	if not card.getAnimator().is_being_dragged():
 		return false
-	if not (get_parent() as Game).can_player_prepare_command(card.cardData):
+	if not _can_drag_card_data(card):
 		finish_player_card_drag(card)
 		return false
 	card.getAnimator().update_drag_position(target_position, outside_hand)
@@ -1443,7 +1635,7 @@ func update_player_card_drag(card: Card, target_position: Vector3, outside_hand:
 func finish_player_card_drag(card: Card, restore: bool = true) -> bool:
 	if not is_instance_valid(card):
 		return false
-	var allowed: bool = (get_parent() as Game).can_player_prepare_command(card.cardData)
+	var allowed: bool = _can_drag_card_data(card)
 	var callback: Callable = _on_dragged_card_exiting.bind(card)
 	if card.tree_exiting.is_connected(callback):
 		card.tree_exiting.disconnect(callback)
@@ -1776,9 +1968,9 @@ func _present_combat_clash(participants: Array, hits: Array[Dictionary]) -> void
 				break
 		var zone: GameZone.e = card_view.cardData.current_zone
 		var index: int = GameZone.location_index_of(zone)
-		if direct and GameZone.is_combat_zone(zone) and index >= 0 and index < combat_zones.size():
+		if direct and GameZone.is_battlefield_zone(zone) and index >= 0 and index < combat_zones.size():
 			var combat_zone: CombatZone = combat_zones[index]
-			var own_grid: GridContainer3D = combat_zone.ally_side if zone == GameZone.combat_zone_for(index, true) else combat_zone.opponent_side
+			var own_grid: GridContainer3D = combat_zone.ally_side if card_view.cardData.playerControlled else combat_zone.opponent_side
 			var opposing_grid: GridContainer3D = combat_zone.opponent_side if own_grid == combat_zone.ally_side else combat_zone.ally_side
 			var strike_position: Vector3 = card_view.global_position + (opposing_grid.global_position - own_grid.global_position) * 0.5
 			var animation: CardAnimator.Playback = card_view.getAnimator().animate_combat_strike_to(strike_position)

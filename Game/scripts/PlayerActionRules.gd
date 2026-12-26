@@ -41,6 +41,11 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 			return "Unexpected source card"
 		if command.kind == PlayerCommand.Kind.END_TURN and _runtime.combat.has_active_combat():
 			return "Resolve active combat before ending the turn"
+		if command.kind == PlayerCommand.Kind.END_TURN:
+			for index: int in range(_runtime.data.combatLocationDatas.size()):
+				var location: CombatLocationData = _runtime.data.get_combat_location(index)
+				if not location.isCombatResolved.value and not _runtime.combat.is_player_formation_valid(index):
+					return "Invalid combat formation: correct assignments before starting combat"
 		if command.kind != PlayerCommand.Kind.END_TURN:
 			if not GameZone.is_combat_zone(command.destination):
 				return "Invalid combat location"
@@ -51,6 +56,9 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 				return "Combat phase changed"
 			if command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS and not location.combat_available:
 				return "Combat unavailable"
+			if command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS \
+					and not _runtime.combat.is_player_formation_valid(GameZone.location_index_of(command.destination)):
+				return "Invalid combat formation: correct assignments before starting combat"
 		return ""
 	var card: CardData = command.card
 	if not is_instance_valid(card):
@@ -79,10 +87,34 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 					return "Only hand cards can be channelled"
 			PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT:
 				var advance: bool = command.kind == PlayerCommand.Kind.ADVANCE
+				var reposition: bool = advance and command.combat_column >= 0 \
+					and GameZone.is_combat_zone(card.current_zone) and card.current_zone == command.destination
 				if not GameZone.is_player_zone(command.destination) \
-						or (advance and (not GameZone.is_camp_zone(card.current_zone) or not GameZone.is_combat_zone(command.destination))) \
+						or (advance and (not GameZone.is_combat_zone(command.destination) \
+							or (not GameZone.is_camp_zone(card.current_zone) and not reposition))) \
 						or (not advance and (not GameZone.is_combat_zone(card.current_zone) or not GameZone.is_camp_zone(command.destination))):
 					return "Invalid movement destination or source"
+				if GameZone.location_index_of(card.current_zone) != GameZone.location_index_of(command.destination):
+					return "Invalid combat location"
+				if advance:
+					var columns: Array[int] = _runtime.combat.get_player_placement_columns(
+						card, GameZone.location_index_of(command.destination)) if command.combat_column >= 0 \
+						else _runtime.combat.get_player_assignment_columns(card, GameZone.location_index_of(command.destination))
+					if columns.is_empty() or (command.combat_column >= 0 and command.combat_column not in columns):
+						return "Invalid combat assignment"
+					if command.combat_column >= 0:
+						if command.placement_snapshot.is_empty():
+							command.placement_snapshot = _runtime.movement.capture_player_placement(
+								card, command.destination, command.combat_column)
+						elif not _runtime.movement.is_player_placement_snapshot_current(
+								card, command.destination, command.combat_column, command.placement_snapshot):
+							return "Combat placement changed"
+						if command.placement_snapshot.is_empty():
+							return "Invalid combat assignment"
+				elif _runtime.data.get_combat_location(GameZone.location_index_of(card.current_zone)).isCombatStarted:
+					return "Combat positions are locked"
+				elif not _runtime.combat.can_retreat_player_assignment(card, GameZone.location_index_of(card.current_zone)):
+					return "Retreat would invalidate combat assignments"
 	else:
 		return "Unsupported player action"
 	return ""
@@ -100,7 +132,7 @@ func execute(command: PlayerCommand) -> bool:
 		PlayerCommand.Kind.ACTIVATE:
 			return await _runtime.abilities.activateAbility(card, command.ability, _runtime)
 		PlayerCommand.Kind.DECLARE_ATTACKERS:
-			await _runtime.combat.declare_attackers(command.destination)
+			return await _runtime.combat.declare_attackers(command.destination)
 		PlayerCommand.Kind.RESOLVE_COMBAT:
 			await _runtime.combat.resolve_combat(command.destination)
 		PlayerCommand.Kind.END_TURN:
@@ -112,7 +144,33 @@ func execute(command: PlayerCommand) -> bool:
 		PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT:
 			var had_attacked: bool = card.hasAttackedThisTurn
 			if command.kind == PlayerCommand.Kind.ADVANCE:
+				var column: int = command.combat_column
+				if column < 0:
+					var columns: Array[int] = _runtime.combat.get_player_assignment_columns(
+						card, GameZone.location_index_of(command.destination))
+					if columns.is_empty():
+						return false
+					# Legacy drops had no placement prompt and appended at the right.
+					column = columns.back()
 				card.hasAttackedThisTurn = true
+				var request := MoveRequest.new(card, command.destination)
+				request.origin = command.source_zone
+				request.combat_column = column
+				request.player_assignment = true
+				request.player_placement_snapshot = command.placement_snapshot
+				var result: OperationResult = await _runtime.movement.resolve_move(request)
+				var record: Dictionary = result.events.back() if not result.events.is_empty() else {}
+				var details: Dictionary = record.get("data", {})
+				var assigned: bool = result.success and not result.was_replaced \
+					and not _runtime.is_gameplay_cancelled() and card in result.affected_cards \
+					and record.get("event_type") == EffectType.Type.MOVE_CARD and record.get("success", false) \
+					and details.get("target") == card and details.get("origin_zone") == command.source_zone \
+					and details.get("destination_zone") == command.destination \
+					and details.get("player_assignment_column", -1) == column
+				if not assigned:
+					card.hasAttackedThisTurn = had_attacked
+					card.dirty_data.emit()
+				return assigned
 			var moved: bool = await _runtime.execute_move_card(card, command.destination)
 			if not moved:
 				card.hasAttackedThisTurn = had_attacked

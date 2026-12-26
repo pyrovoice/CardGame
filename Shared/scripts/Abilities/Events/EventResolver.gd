@@ -77,6 +77,11 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 	if context.is_cancelled():
 		event.result = OperationResult.new(OperationResult.Status.CANCELLED)
 		return []
+	if event.event_type == EffectType.Type.MOVE_CARD:
+		await game_context.movement.publish_pending_assignment_transitions(context)
+		if context.is_cancelled() or game_context.is_gameplay_cancelled():
+			event.result = OperationResult.new(OperationResult.Status.CANCELLED)
+			return []
 	if not supports_event(event.event_type):
 		push_error("EventResolver: no rule registered for " + EffectType.type_to_string(event.event_type))
 		event.result = OperationResult.new(OperationResult.Status.FAILED)
@@ -91,7 +96,10 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 	var prepared: GameEventScript = rule.prepare_event(game_context)
 	if prepared:
 		var prepared_cards: Array[CardData] = await resolve(prepared, game_context, applied_replacements)
-		event.result = prepared.result
+		event.result = prepared.result.snapshot()
+		# A prepared child may itself be replaced; that does not mean the
+		# enclosing operation was replaced.
+		event.result.was_replaced = false
 		game_context.event_batch_depth -= 1
 		if context.is_cancelled():
 			event.result.status = OperationResult.Status.CANCELLED
@@ -102,6 +110,7 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 			event.result.status = OperationResult.Status.CANCELLED
 		return prepared_cards
 	var lineage: Array = applied_replacements.duplicate()
+	rule.inherited_lineage = lineage.duplicate()
 	var cards: Array[CardData] = []
 	var replaced: bool = false
 	while true:
@@ -130,7 +139,8 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 		# A replacement can synchronously invalidate a combat-end rule action.
 		# Do not run further replacements or its replacement chain afterwards.
 		if not rule.can_continue(game_context):
-			event.result = OperationResult.new(OperationResult.Status.FAILED)
+			event.result = OperationResult.new(OperationResult.Status.FAILED, [], [],
+				event.parameters.get("event_was_replaced", false))
 			replaced = true
 			break
 		if event.parameters.get("event_was_replaced", false):
@@ -143,8 +153,10 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 				var targets: Array = event.parameters.get("Targets", [])
 				if not replaced_card and targets.size() == 1 and targets[0] is CardData:
 					replaced_card = targets[0]
-				event.result = await resolve_replacement_chain(event, replacement_data, replaced_card, lineage, game_context)
+				var chain: OperationResult = await resolve_replacement_chain(event, replacement_data, replaced_card, lineage, game_context)
+				event.result = chain.snapshot()
 				cards.assign(event.result.affected_cards)
+			event.result.was_replaced = true
 			break
 	if not replaced:
 		rule.active_lineage = lineage

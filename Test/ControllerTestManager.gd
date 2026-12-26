@@ -23,6 +23,8 @@ func requires_game(test_method: String) -> bool:
 		return false
 	if test_method.begins_with("test_trample_"):
 		return false
+	if test_method.begins_with("test_combat_assignment_"):
+		return false
 	if test_method.begins_with("test_fight_won_trigger_"):
 		return false
 	if test_method.begins_with("test_capture_review_"):
@@ -2715,36 +2717,41 @@ func _check_trample_triggers(runtime: MatchRuntime, side: bool) -> bool:
 		return false
 	return assert_test_equal(_trample_location_life(runtime, side), 7, "Triggered abilities must not suppress overflow")
 
-func test_trample_defender_counterstrike_both_directions() -> bool:
+func test_trample_unblocked_ignores_disabled_defender_both_directions() -> bool:
 	for side: bool in [true, false]:
 		var runtime := MatchRuntime.new(_RuntimePresentation.new())
-		var passed: bool = await _check_trample_defender(runtime, side)
+		var passed: bool = await _check_trample_without_defender(runtime, side)
 		runtime.shutdown()
 		if not passed:
 			return false
 	return true
 
-func _check_trample_defender(runtime: MatchRuntime, side: bool) -> bool:
+func _check_trample_without_defender(runtime: MatchRuntime, side: bool) -> bool:
 	var attacker: CardData = _trample_creature(runtime, side, 5, 3, ["Trample"])
-	var defender: CardData = _trample_creature(runtime, not side, 6, 2, ["Trample"])
-	var replacement := DefenderReplacementEffect.new(defender, {"EventType": EffectType.Type.CREATURE_ATTACK}, {})
-	runtime.replacements.register_replacement_effect(replacement)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Former Defender\nTypes:Creature\nPower:6\nToughness:2\nK:Trample\nK:Defender\nCardText:Defender")
+	if not assert_test_not_null(template, "Legacy Defender keyword data must still parse"):
+		return false
+	if not assert_test_true(KeywordRegistry.get_keyword("Defender") == null and template.replacement_abilities.is_empty(),
+			"Defender must not register an ability"):
+		return false
+	var defender: CardData = runtime.createCardData(template, GameZone.combat_zone_for(0, not side), not side)
+	if not assert_test_true(runtime.data.move_card(defender, defender.current_zone, -1, 1) >= 0,
+			"Former Defender must occupy a different combat column"):
+		return false
 	var strikes: Array = []
 	runtime.strike.connect(func(card: CardData) -> void:
 		strikes.append([card, attacker.damage, defender.damage,
 			_trample_location_life(runtime, side), _trample_location_life(runtime, not side)]))
-	# Exercise the unblocked-attack path directly: both cards are in their combat rows,
-	# but the defender intercepts from a different column.
-	await runtime.combat._resolver._resolve_strike(attacker, [], side, 0, -1, -1)
-	if not assert_test_equal([attacker.damage, defender.damage], [6, 5], "Defender and attacker exchange full hits"):
+	await runtime.combat.resolve_encounter(GameZone.combat_zone_for(0, side))
+	if not assert_test_equal([attacker.damage, defender.damage], [0, 0],
+			"Removed Defender must not exchange creature damage"):
 		return false
-	if not assert_test_equal([_trample_location_life(runtime, side), _trample_location_life(runtime, not side)], [7, 7],
-			"Both the attack and Defender counterstrike trample to the opposing side"):
+	if not assert_test_equal([_trample_location_life(runtime, side), _trample_location_life(runtime, not side)], [5, 4],
+			"Both unblocked fighters deal their own location damage"):
 		return false
-	return assert_test_equal(strikes, [
-		[defender, 6, 0, 10, 7],
-		[attacker, 6, 5, 7, 7],
-	], "Each interception STRIKE follows its own damage and trample")
+	return assert_test_equal(strikes, [[attacker, 0, 0, 5, 10], [defender, 0, 0, 5, 4]],
+			"Both fighters strike independently rather than intercepting")
 
 func test_trample_capture_and_fight_result() -> bool:
 	for side: bool in [true, false]:
@@ -3122,6 +3129,1505 @@ func _runtime_player_action(kind: PlayerCommand.Kind, card: CardData = null, des
 		command.source_revision = card.zone_revision
 	return command
 
+func test_combat_assignment_preview_commands_and_locks() -> bool:
+	var port := _RuntimePresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var regular: CardData = _runtime_creature(runtime, "Regular", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var elusive: CardData = _runtime_creature(runtime, "Elusive", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	elusive.add_keyword("Elusive")
+	var other: CardData = _runtime_creature(runtime, "Other", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var blocker: CardData = _runtime_creature(runtime, "Blocker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var scout: CardData = _runtime_creature(runtime, "Scout", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	scout.add_keyword("Elusive")
+	var second: CardData = _runtime_creature(runtime, "Second", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var direct: CardData = _runtime_creature(runtime, "Direct", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [elusive, regular, other],
+			"Preview puts Elusive first regardless of camp order"):
+		return false
+	if not assert_test_equal(runtime.combat.get_player_assignment_columns(blocker, 0), [2, 3],
+			"Regular blockers cannot overlap Elusive or overflow while regular enemies are unblocked"):
+		return false
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, blocker, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 2
+	if not assert_test_true(await runtime.player_actions.execute(command), "Explicit placement must commit"):
+		return false
+	if not assert_test_equal([runtime.data.get_combat_column(blocker), port.placement_calls], [2, 0],
+			"Explicit placement must not prompt again"):
+		return false
+	if not assert_test_equal(runtime.combat.get_player_assignment_columns(scout, 0), [1, 3],
+			"Elusive can block either category but cannot overflow before Elusive is blocked"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, scout, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 1
+	if not await runtime.player_actions.execute(command):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, second, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 4
+	if not assert_test_true(await runtime.player_actions.execute(command),
+			"A direct placement may temporarily leave an opponent unblocked"):
+		return false
+	if not assert_test_false(runtime.combat.is_player_formation_valid(0),
+			"The temporary direct attacker must make the formation invalid"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, second, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 3
+	if not await runtime.player_actions.execute(command):
+		return false
+	if not assert_test_equal(runtime.combat.get_player_assignment_columns(direct, 0), [0, 4],
+			"All regular opponents blocked enables regular overflow"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, direct, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 4
+	if not await runtime.player_actions.execute(command):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.RETREAT, blocker, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(await runtime.player_actions.execute(command),
+			"A blocker may retreat even when its removal temporarily invalidates an overflow attacker"):
+		return false
+	if not assert_test_false(runtime.combat.is_player_formation_valid(0),
+			"The remaining direct attacker must be invalid until the formation is corrected"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.RETREAT, direct, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not await runtime.player_actions.execute(command):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, blocker, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 2
+	if not await runtime.player_actions.execute(command):
+		return false
+	if not assert_test_false(runtime.combat.reorder_opponent_formation(elusive, other),
+			"Reordering cannot put Elusive after a regular fighter"):
+		return false
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(other, regular),
+			"Legal opponent reorder must be accepted"):
+		return false
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([runtime.data.get_combat_column(elusive), runtime.data.get_combat_column(other),
+			runtime.data.get_combat_column(regular), runtime.data.get_combat_column(blocker),
+			runtime.data.get_combat_column(scout), runtime.data.get_combat_column(second)],
+			[1, 2, 3, 2, 1, 3], "Declaration must preserve previewed and assigned columns"):
+		return false
+	if not assert_test_false(runtime.combat.reorder_opponent_formation(other, regular),
+			"Started combat forbids manual opponent reorder"):
+		return false
+	if not assert_test_false(runtime.combat.exchange_positions(scout, second),
+			"An effect swap cannot put a regular blocker opposite Elusive"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.RETREAT, blocker, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_false(await runtime.player_actions.execute(command), "Started combat forbids manual retreat"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, direct, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 4
+	if not assert_test_false(await runtime.player_actions.execute(command), "Started combat forbids manual advance"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(blocker, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Effect movement remains possible during started combat"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_giant_width_and_category_overflow() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var enemy: CardData = _runtime_creature(runtime, "Elusive giant", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	enemy.add_keyword("Elusive")
+	enemy.add_keyword("Giant")
+	_runtime_creature(runtime, "First regular", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	_runtime_creature(runtime, "Second regular", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var giant: CardData = _runtime_creature(runtime, "Regular giant", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	giant.add_keyword("Giant")
+	if not assert_test_equal(runtime.combat.get_player_assignment_columns(giant, 0), [2, 3],
+			"Giant cannot overlap even one column of Elusive and may block one or two regulars"):
+		return false
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, giant, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 2
+	if not await runtime.player_actions.execute(command):
+		return false
+	var regular: CardData = _runtime_creature(runtime, "Overflow", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_equal(runtime.combat.get_player_assignment_columns(regular, 0), [4],
+			"One Giant blocks both regular enemies, independently of Elusive enemies"):
+		return false
+	var scout: CardData = _runtime_creature(runtime, "Elusive giant blocker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	scout.add_keyword("Elusive")
+	scout.add_keyword("Giant")
+	if not assert_test_equal(runtime.combat.get_player_assignment_columns(scout, 0), [1, 2],
+			"Same-side Giant spans cannot overlap and an unblocked Elusive prevents direct attack"):
+		return false
+	runtime.shutdown()
+	var other := MatchRuntime.new(_RuntimePresentation.new())
+	_runtime_creature(other, "Regular enemy", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var optional: CardData = _runtime_creature(other, "Optional blocker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	optional.add_keyword("Elusive")
+	if not assert_test_equal(other.combat.get_player_assignment_columns(optional, 0), [0, 1, 2],
+			"Elusive may block a regular or overflow on either side when no Elusive enemies exist"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, optional, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 0
+	if not await other.player_actions.execute(command):
+		return false
+	await other.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([other.data.get_combat_column(optional),
+			other.data.get_combat_column(other.data.get_cards_in_zone(GameZone.e.COMBAT_OPPONENT_1)[0])],
+			[0, 1], "A left-side direct assignment must survive declaration"):
+		return false
+	if not assert_test_true(other.combat.get_creatures_in_front(optional).is_empty(),
+			"The left-side direct attacker must really be unopposed"):
+		return false
+	other.shutdown()
+	return true
+
+func test_combat_assignment_mixed_existing_and_camp_preview() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var existing: CardData = _runtime_creature(runtime, "Existing regular", GameZone.e.COMBAT_OPPONENT_1, false)
+	var elusive: CardData = _runtime_creature(runtime, "Camp elusive", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	elusive.add_keyword("Elusive")
+	var camped: CardData = _runtime_creature(runtime, "Camp regular", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var preview: Dictionary = runtime.combat.get_opponent_preview_columns(0)
+	if not assert_test_equal([preview.get(elusive), preview.get(existing), preview.get(camped)],
+			[0, 1, 2], "Preview includes existing and camp fighters"):
+		return false
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(camped, existing),
+			"Reordering supports camp and already deployed opponents"):
+		return false
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [elusive, camped],
+			"Camp deployment order follows the complete mixed formation"):
+		return false
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([runtime.data.get_combat_column(elusive), runtime.data.get_combat_column(camped),
+			runtime.data.get_combat_column(existing)], [0, 1, 2],
+			"Mixed preview and deployed positions must agree"):
+		return false
+	runtime.shutdown()
+	return true
+
+class _SelectiveFormationController extends CombatController:
+	var excluded: CardData
+	var reverse_selection: bool = false
+
+	func get_opponent_combat_formation(index: int) -> Array[CardData]:
+		var formation: Array[CardData] = super.get_opponent_combat_formation(index)
+		formation.erase(excluded)
+		if reverse_selection:
+			formation.reverse()
+		return formation
+
+func test_combat_assignment_selection_controls_preview_and_deployment() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var existing: CardData = _runtime_creature(runtime, "Existing", GameZone.e.COMBAT_OPPONENT_1, false)
+	var excluded: CardData = _runtime_creature(runtime, "Excluded", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var first: CardData = _runtime_creature(runtime, "First selected", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var second: CardData = _runtime_creature(runtime, "Second selected", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var player: CardData = _runtime_creature(runtime, "Player", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var controller := _SelectiveFormationController.new(runtime)
+	controller.excluded = excluded
+	runtime.combat = controller
+	var preview: Dictionary = controller.get_opponent_preview_columns(0)
+	if not assert_test_equal([preview.get(existing), preview.get(first), preview.get(second), preview.has(excluded)],
+			[0, 1, 2, false], "Preview includes deployed fighters and only selected camp fighters"):
+		return false
+	if not assert_test_equal(controller.get_player_assignment_columns(player, 0), [0, 1, 2],
+			"Assignment must use the same selected formation"):
+		return false
+	controller.reverse_selection = true
+	preview = controller.get_opponent_preview_columns(0)
+	if not assert_test_equal([preview.get(existing), preview.get(second), preview.get(first)], [0, 1, 2],
+			"Preview preserves an overridden camp order alongside deployed fighters"):
+		return false
+	controller.reverse_selection = false
+	var on_change: Callable = func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if zone == GameZone.e.LOCATION_1_OPPONENT_CAMP and card == first and not added:
+			controller.excluded = second
+	runtime.data.zone_card_changed.connect(on_change)
+	await controller.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	runtime.data.zone_card_changed.disconnect(on_change)
+	if not assert_test_equal([existing.current_zone, runtime.data.get_combat_column(existing),
+			first.current_zone, runtime.data.get_combat_column(first),
+			excluded.current_zone, second.current_zone],
+			[GameZone.e.COMBAT_OPPONENT_1, 0, GameZone.e.COMBAT_OPPONENT_1, 1,
+			GameZone.e.LOCATION_1_OPPONENT_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP],
+			"Deployment honors the preview and rechecks eligibility after each move"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_reorder_both_directions() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(runtime, "First", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var second: CardData = _runtime_creature(runtime, "Second", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(first, second),
+			"Dragging the first fighter right onto the second must reorder"):
+		return false
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [second, first],
+			"Rightward reorder must change the formation"):
+		return false
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(first, second),
+			"Dragging the second fighter left onto the first must reorder"):
+		return false
+	var result: bool = assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [first, second],
+			"Leftward reorder must change the formation")
+	runtime.shutdown()
+	return result
+
+func test_combat_assignment_manual_retreat_stays_at_location() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = _runtime_creature(runtime, "Retreating", GameZone.e.COMBAT_PLAYER_1, true)
+	var retreat: PlayerCommand = _runtime_player_action(
+		PlayerCommand.Kind.RETREAT, card, GameZone.e.LOCATION_2_PLAYER_CAMP)
+	if not assert_test_equal(runtime.player_actions.validate(retreat), "Invalid combat location",
+			"Manual retreat must reject a different location"):
+		return false
+	if not assert_test_false(await runtime.player_actions.execute(retreat),
+			"Cross-location manual retreat must not execute"):
+		return false
+	if not assert_test_equal(card.current_zone, GameZone.e.COMBAT_PLAYER_1,
+			"Rejected retreat must leave the fighter in place"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(card, GameZone.e.LOCATION_2_PLAYER_CAMP),
+			"Effect movement may still cross locations"):
+		return false
+	if not assert_test_equal(card.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP,
+			"Effect movement must reach its requested destination"):
+		return false
+	var local: CardData = _runtime_creature(runtime, "Local retreat", GameZone.e.COMBAT_PLAYER_1, true)
+	retreat = _runtime_player_action(PlayerCommand.Kind.RETREAT, local, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(await runtime.player_actions.execute(retreat),
+			"Manual retreat to the same location remains legal"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_placement_allows_invalid_preview_but_not_declaration() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var enemy: CardData = _runtime_creature(runtime, "Elusive enemy", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	enemy.add_keyword("Elusive")
+	_runtime_creature(runtime, "Regular enemy", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var player: CardData = _runtime_creature(runtime, "Player", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_equal([runtime.combat.get_player_placement_columns(player, 0),
+			runtime.combat.is_player_placement_unopposed(player, 0, 1),
+			runtime.combat.is_player_placement_unopposed(player, 0, 2)],
+			[[1, 2], false, true], "Placement uses the preview and excludes only prohibited Elusive overlaps"):
+		return false
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 2
+	if not assert_test_true(await runtime.player_actions.execute(command), "Unopposed placement is allowed before combat"):
+		return false
+	if not assert_test_false(runtime.combat.is_player_formation_valid(0), "An unblocked regular opponent makes the direct attack invalid"):
+		return false
+	var declaration: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.DECLARE_ATTACKERS, null, GameZone.e.COMBAT_PLAYER_1)
+	var end_turn: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.END_TURN)
+	var reason: String = "Invalid combat formation: correct assignments before starting combat"
+	if not assert_test_equal([runtime.player_actions.validate(declaration, false),
+			runtime.player_actions.validate(declaration), runtime.player_actions.validate(end_turn)],
+			[reason, reason, reason], "Declaration and end turn explain the invalid formation at command validation"):
+		return false
+	var turn: int = runtime.data.current_turn.value
+	if not assert_test_false(await runtime.player_actions.execute(end_turn), "End turn cannot bypass formation validation"):
+		return false
+	if not assert_test_equal(runtime.data.current_turn.value, turn, "A rejected end turn must not advance the turn"):
+		return false
+	if not assert_test_false(await runtime.combat.prepare_end_turn(),
+			"Implicit declaration must also reject the invalid formation"):
+		return false
+	if not assert_test_false(await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1),
+			"Combat must not start with the temporarily invalid formation"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 1
+	if not assert_test_true(await runtime.player_actions.execute(command), "A deployed player may correct its column"):
+		return false
+	if not assert_test_true(runtime.combat.is_player_formation_valid(0), "Blocking the regular opponent repairs the formation"):
+		return false
+	if not assert_test_equal([runtime.player_actions.validate(declaration), runtime.player_actions.validate(end_turn)],
+			["", ""], "Correcting the formation restores both commands"):
+		return false
+	if not assert_test_true(await runtime.player_actions.execute(declaration),
+			"Corrected formation can declare"):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 2
+	if not assert_test_false(await runtime.player_actions.execute(command), "Started combat locks manual repositioning"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(player, GameZone.e.LOCATION_2_PLAYER_CAMP),
+			"Effects may still move fighters across locations during combat"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_occupied_placement_benches_single_and_giant() -> bool:
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var old: CardData = _runtime_creature(runtime, "Existing", combat, true)
+	var incoming: CardData = _runtime_creature(runtime, "Incoming", camp, true)
+	if not assert_test_true(0 in runtime.combat.get_player_placement_columns(incoming, 0),
+			"An occupied friendly column is a placement destination"):
+		return false
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, incoming, combat)
+	command.combat_column = 0
+	if not assert_test_true(await runtime.player_actions.execute(command), "Placement must bench its occupant"):
+		return false
+	if not assert_test_equal([old.current_zone, incoming.current_zone, runtime.data.get_combat_column(incoming)],
+			[camp, combat, 0], "The replaced fighter returns to the same-location camp"):
+		return false
+	runtime.shutdown()
+
+	var giant_runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(giant_runtime, "First occupant", combat, true)
+	var second: CardData = _runtime_creature(giant_runtime, "Second occupant", combat, true)
+	var giant: CardData = _runtime_creature(giant_runtime, "Incoming giant", camp, true)
+	giant.add_keyword("Giant")
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, giant, combat)
+	command.combat_column = 0
+	if not assert_test_true(await giant_runtime.player_actions.execute(command), "A Giant can replace two adjacent fighters"):
+		return false
+	var passed: bool = assert_test_equal([first.current_zone, second.current_zone, giant.current_zone,
+			giant_runtime.data.get_combat_column(giant)], [camp, camp, combat, 0],
+			"Every friendly overlapped by the Giant is benched")
+	giant_runtime.shutdown()
+	return passed
+
+func test_combat_assignment_reposition_benches_without_zone_change() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var moving: CardData = _runtime_creature(runtime, "Moving fighter", combat, true)
+	var replaced: CardData = _runtime_creature(runtime, "Replaced fighter", combat, true)
+	var third: CardData = _runtime_creature(runtime, "Unchanged fighter", combat, true)
+	var revision: int = moving.zone_revision
+	var model_changes: Array = []
+	var transitions: Array = []
+	var positions: Array = []
+	runtime.data.zone_card_changed.connect(func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if card == moving:
+			model_changes.append([zone, added]))
+	runtime.card_changed_zones.connect(func(card: CardData, from_zone: GameZone.e, to_zone: GameZone.e) -> void:
+		if card == moving:
+			transitions.append([from_zone, to_zone]))
+	runtime.data.combat_positions_changed.connect(func(zone: GameZone.e) -> void: positions.append(zone))
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, moving, combat)
+	command.combat_column = 1
+	if not assert_test_true(await runtime.player_actions.execute(command), "An assigned fighter may replace another"):
+		return false
+	var passed: bool = assert_test_equal([moving.current_zone, moving.zone_revision, replaced.current_zone,
+			runtime.data.get_combat_column(moving), runtime.data.get_combat_column(third),
+			model_changes, transitions, positions.has(combat)],
+			[combat, revision, camp, 1, 2, [], [], true],
+			"Reposition publishes a position change, not a zone transition, and preserves unrelated columns")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_queued_target_changes_are_rejected() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var target: CardData = _runtime_creature(runtime, "Original target", combat, true)
+	var replacement: CardData = _runtime_creature(runtime, "New occupant", camp, true)
+	var incoming: CardData = _runtime_creature(runtime, "Incoming", camp, true)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, incoming, combat)
+	command.combat_column = 0
+	if not assert_test_equal(runtime.player_actions.validate(command, false), "", "Queue admission captures the chosen target"):
+		return false
+	command.combat_column = 1
+	if not assert_test_equal(runtime.player_actions.validate(command), "Combat placement changed",
+			"A queued snapshot cannot be reused for a different selected column"):
+		return false
+	command.combat_column = 0
+	if not await runtime.execute_move_card(target, camp):
+		return false
+	if not await runtime.execute_move_card(replacement, combat):
+		return false
+	if not assert_test_equal(runtime.player_actions.validate(command), "Combat placement changed",
+			"A different fighter at the same column is not the selected target"):
+		return false
+	var accepted: bool = await runtime.player_actions.execute(command)
+	var passed: bool = assert_test_equal([accepted, incoming.current_zone, replacement.current_zone], [false, camp, combat],
+			"A stale command cannot bench a new occupant")
+	runtime.shutdown()
+	return passed
+
+class _AssignmentMoveReplacement extends ReplacementEffect:
+	var expected_destination: GameZone.e = GameZone.e.UNKNOWN
+	var redirect_destination: GameZone.e = GameZone.e.UNKNOWN
+	var count: int = 0
+
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return source_card_data in context.get("Targets", []) \
+			and context.get("DestinationZone") == expected_destination
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		count += 1
+		if redirect_destination == GameZone.e.UNKNOWN:
+			context["event_was_replaced"] = true
+		else:
+			context["DestinationZone"] = redirect_destination
+		return context
+
+class _AssignmentBenchPresentation extends _RuntimePresentation:
+	var watched: CardData
+	var on_bench: Callable
+
+	func move_card(card: CardData, _origin: GameZone.e, destination: GameZone.e, _index: int) -> void:
+		if card == watched and destination == GameZone.e.LOCATION_1_PLAYER_CAMP and on_bench.is_valid():
+			var callback: Callable = on_bench
+			on_bench = Callable()
+			await callback.call()
+
+class _AssignmentTransitionPresentation extends _RuntimePresentation:
+	var transitions: Array = []
+
+	func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, _index: int) -> void:
+		transitions.append([card, origin, destination])
+
+func test_combat_assignment_committed_move_publishes_after_legality_changes() -> bool:
+	var port := _AssignmentTransitionPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var enemy: CardData = _runtime_creature(runtime, "Enemy", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var changes: Array = []
+	runtime.data.zone_card_changed.connect(func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if card == player and zone == combat and added:
+			enemy.add_keyword("Elusive"))
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == player:
+			changes.append([origin, destination, runtime.zone_event_revision])
+	runtime.card_changed_zones.connect(on_zone)
+	var revision: int = player.zone_revision + 2
+	var request := MoveRequest.new(player, combat)
+	request.origin = camp
+	request.combat_column = 0
+	request.player_assignment = true
+	var result: OperationResult = await runtime.movement.resolve_move(request)
+	runtime.card_changed_zones.disconnect(on_zone)
+	var passed: bool = assert_test_equal([result.status, result.affected_cards, player.current_zone,
+			port.transitions, changes, runtime.combat.is_player_formation_valid(0)],
+			[OperationResult.Status.COMPLETED, [player], combat, [[player, camp, combat]],
+				[[camp, combat, revision]], false],
+			"A committed move publishes once even if a model observer makes its formation illegal")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_committed_move_survives_zone_change_effect() -> bool:
+	var port := _AssignmentTransitionPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var later: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var changes: Array = []
+	var effect_results: Array[bool] = []
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card != player:
+			return
+		changes.append([origin, destination])
+		if origin == camp and destination == combat:
+			effect_results.append(await runtime.execute_move_card(card, later))
+	runtime.card_changed_zones.connect(on_zone)
+	var request := MoveRequest.new(player, combat)
+	request.origin = camp
+	request.combat_column = 0
+	request.player_assignment = true
+	var result: OperationResult = await runtime.movement.resolve_move(request)
+	runtime.card_changed_zones.disconnect(on_zone)
+	var passed: bool = assert_test_equal([result.status, result.affected_cards, player.current_zone,
+			port.transitions, changes, effect_results],
+			[OperationResult.Status.COMPLETED, [player], later, [[player, camp, combat], [player, combat, later]],
+				[[camp, combat], [combat, later]], [true]],
+			"A later zone-change effect does not retroactively fail the published advance")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_command_succeeds_after_zone_change_effect() -> bool:
+	var port := _AssignmentTransitionPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var later: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var changes: Array = []
+	var effect_results: Array[bool] = []
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card != player:
+			return
+		changes.append([origin, destination])
+		if origin == camp and destination == combat:
+			effect_results.append(await runtime.execute_move_card(card, later))
+	runtime.card_changed_zones.connect(on_zone)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, combat)
+	command.combat_column = 0
+	var accepted: bool = await runtime.player_actions.execute(command)
+	runtime.card_changed_zones.disconnect(on_zone)
+	var passed: bool = assert_test_equal([accepted, player.hasAttackedThisTurn, player.current_zone,
+			port.transitions, changes, effect_results],
+			[true, true, later, [[player, camp, combat], [player, combat, later]],
+				[[camp, combat], [combat, later]], [true]],
+			"A committed advance succeeds and retains attack tracking after a later zone-change effect")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_commit_observer_cannot_present_stale_advance() -> bool:
+	var port := _AssignmentTransitionPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var later: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var original_revision: int = player.zone_revision + 2
+	var changes: Array = []
+	var trigger_order: Array = []
+	var effect_results: Array[bool] = []
+	var watcher: CardData = _runtime_creature(runtime, "Movement watcher", GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	var trigger := TriggeredAbility.new(watcher, TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, EffectType.Type.ADD_GOLD)
+	trigger.effect_parameters = {"Amount": 1}
+	trigger.exhausts_on_use = false
+	watcher.triggered_abilities.append(trigger)
+	trigger.register_to_game(runtime)
+	var on_collected: Callable = func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		if entry.ability == trigger:
+			var details: Dictionary = entry.event_context.get("EventContext", {})
+			trigger_order.append([details.get("origin_zone"), details.get("destination_zone")])
+	var on_model: Callable = func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if card == player and zone == combat and added:
+			effect_results.append(await runtime.execute_move_card(card, later))
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == player:
+			changes.append([origin, destination, runtime.zone_event_revision])
+	runtime.data.zone_card_changed.connect(on_model)
+	runtime.card_changed_zones.connect(on_zone)
+	runtime.trigger_queue.resolvable_collected.connect(on_collected)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, combat)
+	command.combat_column = 0
+	var accepted: bool = await runtime.player_actions.execute(command)
+	runtime.data.zone_card_changed.disconnect(on_model)
+	runtime.card_changed_zones.disconnect(on_zone)
+	runtime.trigger_queue.resolvable_collected.disconnect(on_collected)
+	var passed: bool = assert_test_equal([accepted, player.hasAttackedThisTurn, player.current_zone,
+			port.transitions, changes, trigger_order, effect_results],
+			[true, true, later, [[player, combat, later]],
+				[[camp, combat, original_revision], [combat, later, original_revision + 2]],
+				[[camp, combat], [combat, later]], [true]],
+			"Both transitions and their triggers follow commit order without stale advance presentation")
+	runtime.shutdown()
+	return passed
+
+class _SuspendedAssignmentTransitionPresentation extends _AssignmentTransitionPresentation:
+	signal resume_advance
+	var waiting: bool = false
+
+	func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, _index: int) -> void:
+		transitions.append([card, origin, destination])
+		if origin == GameZone.e.LOCATION_1_PLAYER_CAMP and destination == GameZone.e.COMBAT_PLAYER_1:
+			waiting = true
+			await resume_advance
+			waiting = false
+
+func _capture_assignment_command(runtime: MatchRuntime, command: PlayerCommand, results: Array[bool]) -> void:
+	results.append(await runtime.player_actions.execute(command))
+
+func test_combat_assignment_suspended_presentation_keeps_zone_event_order() -> bool:
+	var port := _SuspendedAssignmentTransitionPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var later: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var revision: int = player.zone_revision + 2
+	var changes: Array = []
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == player:
+			changes.append([origin, destination, runtime.zone_event_revision])
+	runtime.card_changed_zones.connect(on_zone)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, combat)
+	command.combat_column = 0
+	var results: Array[bool] = []
+	_capture_assignment_command(runtime, command, results)
+	if not assert_test_true(port.waiting and results.is_empty(), "The first movement presentation must suspend"):
+		runtime.card_changed_zones.disconnect(on_zone)
+		runtime.shutdown()
+		return false
+	var moved: bool = await runtime.execute_move_card(player, later)
+	var before_resume: Array = changes.duplicate(true)
+	port.resume_advance.emit()
+	runtime.card_changed_zones.disconnect(on_zone)
+	var passed: bool = assert_test_equal([moved, results, player.current_zone, before_resume, changes, port.transitions],
+			[true, [true], later, [[camp, combat, revision], [combat, later, revision + 2]],
+				[[camp, combat, revision], [combat, later, revision + 2]],
+				[[player, camp, combat], [player, combat, later]]],
+			"Later movement publishes after the suspended advance, and resuming cannot duplicate either event")
+	runtime.shutdown()
+	return passed
+
+class _AssignmentOrderedMoveReplacement extends ReplacementEffect:
+	var destination: GameZone.e = GameZone.e.UNKNOWN
+	var timeline: Array = []
+
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return source_card_data in context.get("Targets", []) and context.get("DestinationZone") == destination
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		timeline.append("replacement")
+		return context
+
+func test_combat_assignment_cross_card_move_waits_for_publication_and_replacements() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var other_camp: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var other_destination: GameZone.e = GameZone.e.LOCATION_3_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var other: CardData = _runtime_creature(runtime, "Other", other_camp, true)
+	var timeline: Array = []
+	var effect_results: Array[bool] = []
+	var replacement := _AssignmentOrderedMoveReplacement.new(other, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	replacement.destination = other_destination
+	replacement.timeline = timeline
+	runtime.replacements.register_replacement_effect(replacement)
+	var event := GameEventScript.new(EffectType.Type.MOVE_CARD, {
+		"Targets": [other], "OriginZone": other_camp, "DestinationZone": other_destination
+	}, null)
+	var on_model: Callable = func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if card == player and zone == combat and added:
+			await runtime.event_resolver.resolve(event, runtime)
+			effect_results.append(event.result.success and other in event.result.affected_cards)
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		timeline.append([card, origin, destination])
+	runtime.data.zone_card_changed.connect(on_model)
+	runtime.card_changed_zones.connect(on_zone)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, combat)
+	command.combat_column = 0
+	var accepted: bool = await runtime.player_actions.execute(command)
+	runtime.data.zone_card_changed.disconnect(on_model)
+	runtime.card_changed_zones.disconnect(on_zone)
+	var passed: bool = assert_test_equal([accepted, player.current_zone, other.current_zone, timeline, effect_results],
+			[true, combat, other_destination, [[player, camp, combat], "replacement",
+				[other, other_camp, other_destination]], [true]],
+			"A reentrant move of another card waits for the committed advance before its replacements and event")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_zone_listeners_finish_before_reentrant_replacement() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var later: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var timeline: Array = []
+	var effect_results: Array[bool] = []
+	var replacement := _AssignmentOrderedMoveReplacement.new(player, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	replacement.destination = later
+	replacement.timeline = timeline
+	runtime.replacements.register_replacement_effect(replacement)
+	var on_move: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card == player and origin == camp and destination == combat:
+			effect_results.append(await runtime.execute_move_card(player, later))
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		timeline.append([card, origin, destination])
+	# The reentrant listener runs before the observer; both must still see the
+	# advance's complete signal delivery before the later replacement starts.
+	runtime.card_changed_zones.connect(on_move)
+	runtime.card_changed_zones.connect(on_zone)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, combat)
+	command.combat_column = 0
+	var accepted: bool = await runtime.player_actions.execute(command)
+	runtime.card_changed_zones.disconnect(on_move)
+	runtime.card_changed_zones.disconnect(on_zone)
+	var passed: bool = assert_test_equal([accepted, player.current_zone, player.hasAttackedThisTurn, timeline, effect_results],
+			[true, later, true, [[player, camp, combat], "replacement", [player, combat, later]], [true]],
+			"Reentrant replacements wait until every listener has received the earlier zone event")
+	runtime.shutdown()
+	return passed
+
+func _capture_assignment_reentrant_move(runtime: MatchRuntime, card: CardData, destination: GameZone.e,
+		results: Array[OperationResult]) -> void:
+	results.append(await runtime.movement.resolve_move(MoveRequest.new(card, destination)))
+
+func test_combat_assignment_publication_barrier_cancels_waiting_move() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var other_camp: GameZone.e = GameZone.e.LOCATION_2_PLAYER_CAMP
+	var later: GameZone.e = GameZone.e.LOCATION_3_PLAYER_CAMP
+	var player: CardData = _runtime_creature(runtime, "Player", camp, true)
+	var other: CardData = _runtime_creature(runtime, "Other", other_camp, true)
+	var timeline: Array = []
+	var replacement := _AssignmentOrderedMoveReplacement.new(other, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	replacement.destination = later
+	replacement.timeline = timeline
+	runtime.replacements.register_replacement_effect(replacement)
+	var results: Array[OperationResult] = []
+	var changes: Array = []
+	var on_model: Callable = func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if card == player and zone == combat and added:
+			_capture_assignment_reentrant_move(runtime, other, later, results)
+			runtime.interactions.shutdown()
+	var on_zone: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		changes.append([card, origin, destination])
+	runtime.data.zone_card_changed.connect(on_model)
+	runtime.card_changed_zones.connect(on_zone)
+	var request := MoveRequest.new(player, combat)
+	request.origin = camp
+	request.combat_column = 0
+	request.player_assignment = true
+	var result: OperationResult = await runtime.movement.resolve_move(request)
+	runtime.data.zone_card_changed.disconnect(on_model)
+	runtime.card_changed_zones.disconnect(on_zone)
+	var statuses: Array = []
+	for nested: OperationResult in results:
+		statuses.append(nested.status)
+	var passed: bool = assert_test_equal([result.status, statuses, other.current_zone, timeline, changes],
+			[OperationResult.Status.CANCELLED, [OperationResult.Status.CANCELLED], other_camp, [], []],
+			"Cancellation wakes the waiting move without running its replacements or publishing events")
+	runtime.shutdown()
+	return passed
+
+class _AssignmentSharedMoveReplacement extends ReplacementEffect:
+	var advances: int = 0
+	var benches: int = 0
+
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return context.get("DestinationZone") in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.LOCATION_1_PLAYER_CAMP]
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		if context["DestinationZone"] == GameZone.e.COMBAT_PLAYER_1:
+			advances += 1
+		else:
+			benches += 1
+			context["event_was_replaced"] = true
+		return context
+
+func test_combat_assignment_bench_replacements_keep_only_inherited_lineage() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var occupant: CardData = _runtime_creature(runtime, "Occupant", combat, true)
+	var incoming: CardData = _runtime_creature(runtime, "Incoming", camp, true)
+	var inherited := _AssignmentMoveReplacement.new(occupant, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	inherited.expected_destination = camp
+	var shared := _AssignmentSharedMoveReplacement.new(incoming, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(inherited)
+	runtime.replacements.register_replacement_effect(shared)
+	var snapshot: Dictionary = runtime.movement.capture_player_placement(incoming, combat, 0)
+	var selection: Dictionary = {"SelectedColumn": 0, "Card": incoming, "Origin": camp, "Destination": combat,
+		"Revision": incoming.zone_revision, "PlayerAssignment": true, "PlacementSnapshot": snapshot, "BenchRecords": []}
+	var event := GameEventScript.new(EffectType.Type.MOVE_CARD, {
+		"Targets": [incoming], "OriginZone": camp, "DestinationZone": combat,
+		"AllowedCombatColumns": selection
+	}, null)
+	# Explicit resolver lineage need not already be present in ResolutionContext.
+	await runtime.event_resolver.resolve(event, runtime, [inherited])
+	var passed: bool = assert_test_equal([event.result.status, incoming.current_zone, occupant.current_zone,
+			shared.advances, shared.benches, inherited.count],
+			[OperationResult.Status.PREVENTED, camp, combat, 1, 1, 0],
+			"The advance's replacement may prevent a separate bench, while enclosing guards stay inherited")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_benching_respects_prevention_and_replacement() -> bool:
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var old: CardData = _runtime_creature(runtime, "Existing", combat, true)
+	var incoming: CardData = _runtime_creature(runtime, "Incoming", camp, true)
+	var prevent_source := _AssignmentMoveReplacement.new(incoming, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	prevent_source.expected_destination = combat
+	runtime.replacements.register_replacement_effect(prevent_source)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, incoming, combat)
+	command.combat_column = 0
+	if not assert_test_false(await runtime.player_actions.execute(command),
+			"Preventing the requested move must not bench its target"):
+		return false
+	if not assert_test_equal([old.current_zone, incoming.current_zone, prevent_source.count], [combat, camp, 1],
+			"A prevented source move leaves the row unchanged"):
+		return false
+	runtime.shutdown()
+
+	var replaced := MatchRuntime.new(_RuntimePresentation.new())
+	var untouched: CardData = _runtime_creature(replaced, "Existing", combat, true)
+	var redirected_source: CardData = _runtime_creature(replaced, "Redirected incoming", camp, true)
+	var redirect_source := _AssignmentMoveReplacement.new(redirected_source, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	redirect_source.expected_destination = combat
+	redirect_source.redirect_destination = GameZone.e.HAND_PLAYER
+	replaced.replacements.register_replacement_effect(redirect_source)
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, redirected_source, combat)
+	command.combat_column = 0
+	if not assert_test_false(await replaced.player_actions.execute(command),
+			"Redirecting the requested move is not a successful combat assignment"):
+		return false
+	if not assert_test_equal([untouched.current_zone, redirected_source.current_zone],
+			[combat, GameZone.e.HAND_PLAYER], "Redirecting the source does not bench the target"):
+		return false
+	replaced.shutdown()
+
+	var partial := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(partial, "First occupant", combat, true)
+	var second: CardData = _runtime_creature(partial, "Protected occupant", combat, true)
+	var giant: CardData = _runtime_creature(partial, "Giant", camp, true)
+	giant.add_keyword("Giant")
+	var prevent_bench := _AssignmentMoveReplacement.new(second, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	prevent_bench.expected_destination = camp
+	partial.replacements.register_replacement_effect(prevent_bench)
+	var request := MoveRequest.new(giant, combat)
+	request.origin = camp
+	request.combat_column = 0
+	request.player_assignment = true
+	var result: OperationResult = await partial.movement.resolve_move(request)
+	if not assert_test_equal([result.status, first.current_zone, second.current_zone, giant.current_zone,
+			prevent_bench.count], [OperationResult.Status.PREVENTED, camp, combat, camp, 1],
+			"A prevented bench aborts placement without undoing already resolved bench effects"):
+		return false
+	if not assert_test_true(result.events.any(func(record: Dictionary) -> bool:
+			return record.get("event_type") == EffectType.Type.MOVE_CARD \
+				and first in record.get("affected_cards", [])),
+			"Completed bench events remain visible in the parent operation result"):
+		return false
+	partial.shutdown()
+
+	var redirected := MatchRuntime.new(_RuntimePresentation.new())
+	var displaced: CardData = _runtime_creature(redirected, "Redirected occupant", combat, true)
+	var entrant: CardData = _runtime_creature(redirected, "Incoming", camp, true)
+	var redirect := _AssignmentMoveReplacement.new(displaced, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	redirect.expected_destination = camp
+	redirect.redirect_destination = GameZone.e.HAND_PLAYER
+	redirected.replacements.register_replacement_effect(redirect)
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, entrant, combat)
+	command.combat_column = 0
+	var accepted: bool = await redirected.player_actions.execute(command)
+	var passed: bool = assert_test_equal([accepted, displaced.current_zone, entrant.current_zone],
+			[false, GameZone.e.HAND_PLAYER, camp],
+			"A redirected bench cannot be reported as a successful placement")
+	redirected.shutdown()
+	return passed
+
+func test_combat_assignment_bench_revalidates_and_cancellation_aborts() -> bool:
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var port := _AssignmentBenchPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var old: CardData = _runtime_creature(runtime, "Existing", combat, true)
+	var incoming: CardData = _runtime_creature(runtime, "Incoming", camp, true)
+	var interloper: CardData = _runtime_creature(runtime, "Effect entrant", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
+	port.watched = old
+	port.on_bench = func() -> void: await runtime.execute_move_card(interloper, combat)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, incoming, combat)
+	command.combat_column = 0
+	if not assert_test_false(await runtime.player_actions.execute(command),
+			"An effect occupying the selected slot during benching invalidates placement"):
+		return false
+	if not assert_test_equal([old.current_zone, incoming.current_zone, interloper.current_zone],
+			[camp, camp, combat], "Revalidation must not overwrite an effect entrant"):
+		return false
+	runtime.shutdown()
+
+	var keyword_port := _AssignmentBenchPresentation.new()
+	var keyword_runtime := MatchRuntime.new(keyword_port)
+	var keyword_old: CardData = _runtime_creature(keyword_runtime, "Existing", combat, true)
+	var elusive: CardData = _runtime_creature(keyword_runtime, "Incoming Elusive", camp, true)
+	elusive.add_keyword("Elusive")
+	var enemy: CardData = _runtime_creature(keyword_runtime, "Elusive enemy", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	enemy.add_keyword("Elusive")
+	keyword_port.watched = keyword_old
+	keyword_port.on_bench = func() -> void: elusive.remove_keyword("Elusive")
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, elusive, combat)
+	command.combat_column = 1
+	if not assert_test_false(await keyword_runtime.player_actions.execute(command),
+			"Losing Elusive while benching must invalidate the intended block"):
+		return false
+	if not assert_test_equal([keyword_old.current_zone, elusive.current_zone], [camp, camp],
+			"Keyword changes cannot create a prohibited overlap"):
+		return false
+	keyword_runtime.shutdown()
+
+	var cancel_port := _AssignmentBenchPresentation.new()
+	var cancelled := MatchRuntime.new(cancel_port)
+	var cancelled_old: CardData = _runtime_creature(cancelled, "Existing", combat, true)
+	var cancelled_incoming: CardData = _runtime_creature(cancelled, "Incoming", camp, true)
+	cancel_port.watched = cancelled_old
+	cancel_port.on_bench = func() -> void: cancelled.interactions.shutdown()
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, cancelled_incoming, combat)
+	command.combat_column = 0
+	var accepted: bool = await cancelled.player_actions.execute(command)
+	var passed: bool = assert_test_equal([accepted, cancelled_old.current_zone, cancelled_incoming.current_zone],
+			[false, camp, camp], "Cancellation stops the requested placement after already committed benching")
+	cancelled.shutdown()
+	return passed
+
+func test_combat_assignment_model_column_bounds_and_preview() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_PLAYER_CAMP
+	var combat: GameZone.e = GameZone.e.COMBAT_PLAYER_1
+	var card: CardData = _runtime_creature(runtime, "Bounded placement", camp, true)
+	var revision: int = card.zone_revision
+	var changes: Array = []
+	var observer: Callable = func(zone: GameZone.e, changed: CardData, added: bool, _deferred: bool) -> void:
+		changes.append([zone, changed, added])
+	runtime.data.zone_card_changed.connect(observer)
+	var distant: int = runtime.data.move_card(card, combat, -1, 99)
+	var gap: int = runtime.data.move_card(card, combat, -1, 1)
+	runtime.data.zone_card_changed.disconnect(observer)
+	if not assert_test_equal([distant, gap, card.current_zone, card.zone_revision, changes],
+			[-1, -1, camp, revision, []], "Out-of-range model placements must fail atomically"):
+		return false
+	_runtime_creature(runtime, "Opponent one", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	_runtime_creature(runtime, "Opponent two", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	_runtime_creature(runtime, "Opponent three", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, card, combat)
+	command.combat_column = 2
+	if not assert_test_true(await runtime.player_actions.execute(command),
+			"Previewed enemy columns remain valid beyond the empty player row"):
+		return false
+	if not assert_test_equal(runtime.data.get_combat_column(card), 2,
+			"Player placement must commit its exact previewed column"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_model_bounds_preserve_reserve_and_deployment_gaps() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var opponent: CardData = _runtime_creature(runtime, "Opponent", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var left: CardData = _runtime_creature(runtime, "Left attacker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var right: CardData = _runtime_creature(runtime, "Right attacker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	left.add_keyword("Elusive")
+	right.add_keyword("Elusive")
+	var command: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, left, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 0
+	if not await runtime.player_actions.execute(command):
+		return false
+	command = _runtime_player_action(PlayerCommand.Kind.ADVANCE, right, GameZone.e.COMBAT_PLAYER_1)
+	command.combat_column = 3
+	if not assert_test_true(await runtime.player_actions.execute(command),
+			"Reserved left space and the preview's right edge must remain valid"):
+		return false
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_equal([runtime.data.get_combat_column(left), runtime.data.get_combat_column(opponent),
+			runtime.data.get_combat_column(right)], [0, 2, 3],
+			"Reserved preview columns must survive actual deployment"):
+		return false
+	runtime.shutdown()
+
+	var other := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var first: CardData = _runtime_creature(other, "First", camp, false)
+	var removed_on_start_one: CardData = _runtime_creature(other, "Start removal one", camp, false)
+	var removed_on_start_two: CardData = _runtime_creature(other, "Start removal two", camp, false)
+	var removed_one: CardData = _runtime_creature(other, "Removed one", camp, false)
+	var removed_two: CardData = _runtime_creature(other, "Removed two", camp, false)
+	var last: CardData = _runtime_creature(other, "Last", camp, false)
+	var location: CombatLocationData = other.data.get_combat_location(0)
+	var on_start: Callable = func() -> void:
+		if location.isCombatStarted:
+			other.data.remove_card_from_zone(removed_on_start_one)
+			other.data.remove_card_from_zone(removed_on_start_two)
+	var on_change: Callable = func(zone: GameZone.e, changed: CardData, added: bool, _deferred: bool) -> void:
+		if zone == camp and changed == first and not added:
+			other.data.remove_card_from_zone(removed_one)
+			other.data.remove_card_from_zone(removed_two)
+	location.combat_started_changed.connect(on_start)
+	other.data.zone_card_changed.connect(on_change)
+	await other.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	other.data.zone_card_changed.disconnect(on_change)
+	location.combat_started_changed.disconnect(on_start)
+	if not assert_test_equal([first.current_zone, other.data.get_combat_column(first),
+			last.current_zone, other.data.get_combat_column(last)],
+			[GameZone.e.COMBAT_OPPONENT_1, 0, GameZone.e.COMBAT_OPPONENT_1, 5],
+			"Later deployment must preserve preview slots after fighters disappear during start and movement"):
+		return false
+	other.shutdown()
+	return true
+
+class _DeploymentConflictPresentation extends _RuntimePresentation:
+	var trigger_card: CardData
+	var on_conflict: Callable
+
+	func move_card(card: CardData, _origin: GameZone.e, destination: GameZone.e, _index: int) -> void:
+		if card == trigger_card and destination == GameZone.e.COMBAT_OPPONENT_1 and on_conflict.is_valid():
+			var callback: Callable = on_conflict
+			on_conflict = Callable()
+			await callback.call()
+
+func test_combat_assignment_deployment_conflict_aborts_and_can_retry() -> bool:
+	var port := _DeploymentConflictPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var first: CardData = _runtime_creature(runtime, "First opponent", camp, false)
+	var second: CardData = _runtime_creature(runtime, "Second opponent", camp, false)
+	var interloper: CardData = _runtime_creature(runtime, "Effect entrant", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var player: CardData = _runtime_creature(runtime, "Assigned blocker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var advance: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player, GameZone.e.COMBAT_PLAYER_1)
+	advance.combat_column = 0
+	if not await runtime.player_actions.execute(advance):
+		return false
+	var declared_cards: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declared_cards.append(card))
+	port.trigger_card = first
+	port.on_conflict = func() -> void:
+		await runtime.execute_move_card(interloper, GameZone.e.COMBAT_OPPONENT_1)
+	var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	if not assert_test_equal([declared, location.isCombatStarted, location.combat_available,
+			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
+			runtime.data.get_combat_column(player), first.current_zone,
+			interloper.current_zone, second.current_zone, declared_cards],
+			[false, false, true, false, 0, GameZone.e.COMBAT_OPPONENT_1,
+			GameZone.e.COMBAT_OPPONENT_1, camp, []],
+			"A blocked frozen column must abort declaration without losing assignments or declaring attackers"):
+		return false
+	if not assert_test_true(await runtime.execute_move_card(interloper, GameZone.e.GRAVEYARD_OPPONENT),
+			"The conflicting effect entrant can be removed before retry"):
+		return false
+	if not assert_test_true(await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1),
+			"A corrected formation must be able to retry declaration"):
+		return false
+	if not assert_test_equal([second.current_zone, runtime.data.get_combat_column(second)],
+			[GameZone.e.COMBAT_OPPONENT_1, 1], "Retry must deploy the previously blocked fighter"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_end_turn_stops_after_deployment_conflict() -> bool:
+	var port := _DeploymentConflictPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var first: CardData = _runtime_creature(runtime, "First opponent", camp, false)
+	var second: CardData = _runtime_creature(runtime, "Blocked opponent", camp, false)
+	var interloper: CardData = _runtime_creature(runtime, "Effect entrant", GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var before: int = runtime.data.current_turn.value
+	var phases: Array[String] = []
+	runtime.end_of_turn.connect(func(_card: CardData) -> void: phases.append("end"))
+	runtime.between_turns.connect(func() -> void: phases.append("between"))
+	port.trigger_card = first
+	port.on_conflict = func() -> void:
+		await runtime.execute_move_card(interloper, GameZone.e.COMBAT_OPPONENT_1)
+	await runtime.turns.start_turn()
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal(
+		[runtime.data.current_turn.value, phases, location.isCombatStarted, location.combat_available,
+			location.isCombatResolved.value, first.current_zone, interloper.current_zone, second.current_zone],
+		[before, [], false, true, false, GameZone.e.COMBAT_OPPONENT_1, GameZone.e.COMBAT_OPPONENT_1, camp],
+		"A failed declaration must not be mistaken for an empty fight or advance the turn")
+	runtime.shutdown()
+	return passed
+
+class _PreventDeploymentReplacement extends ReplacementEffect:
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return source_card_data in context.get("Targets", []) \
+			and context.get("DestinationZone") == GameZone.e.COMBAT_OPPONENT_1
+
+	func apply_modification(context: Dictionary, _runtime: MatchRuntime) -> Dictionary:
+		context["event_was_replaced"] = true
+		return context
+
+func test_combat_assignment_prevented_and_replaced_deployment_can_continue() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var prevented: CardData = _runtime_creature(runtime, "Prevented", camp, false)
+	var replaced: CardData = _runtime_creature(runtime, "Replaced", camp, false)
+	var normal: CardData = _runtime_creature(runtime, "Normal", camp, false)
+	replaced.receiveDamage(1)
+	var prevention := _PreventDeploymentReplacement.new(prevented, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	var substitution := _PreventDeploymentReplacement.new(replaced, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "Heal", "parameters": {"Targets": [replaced], "Amount": 1}}})
+	runtime.replacements.register_replacement_effect(prevention)
+	runtime.replacements.register_replacement_effect(substitution)
+	var declared_cards: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declared_cards.append(card))
+	var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal(
+		[declared, location.isCombatStarted, prevented.current_zone, replaced.current_zone,
+			replaced.damage, normal.current_zone, runtime.data.get_combat_column(normal), declared_cards],
+		[true, true, camp, camp, 0, GameZone.e.COMBAT_OPPONENT_1, 2, [normal]],
+		"Intentional prevention and successful replacement leave fighters in camp without blocking later deployment")
+	runtime.shutdown()
+	if not passed:
+		return false
+	var empty_runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var only: CardData = _runtime_creature(empty_runtime, "Prevented alone", camp, false)
+	var only_prevention := _PreventDeploymentReplacement.new(only, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	empty_runtime.replacements.register_replacement_effect(only_prevention)
+	var empty_declared: bool = await empty_runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var empty_location: CombatLocationData = empty_runtime.data.get_combat_location(0)
+	passed = assert_test_equal([empty_declared, empty_location.isCombatStarted,
+			empty_location.isCombatResolved.value, only.current_zone], [true, false, true, camp],
+			"A fully prevented deployment must complete the empty fight rather than block forever")
+	empty_runtime.shutdown()
+	return passed
+
+func test_combat_assignment_declined_replacement_keeps_original_move_replaced() -> bool:
+	var port := _RuntimePresentation.new()
+	port.selected_cards = null
+	var runtime := MatchRuntime.new(port)
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var replaced: CardData = _runtime_creature(runtime, "Declined replacement", camp, false)
+	var later: CardData = _runtime_creature(runtime, "Later opponent", camp, false)
+	_runtime_creature(runtime, "Recyclable", GameZone.e.GRAVEYARD_OPPONENT, false)
+	var replacement := _PreventDeploymentReplacement.new(replaced, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "Recycle", "parameters": {"Num": 1, "Mandatory": false}}})
+	runtime.replacements.register_replacement_effect(replacement)
+	var request := MoveRequest.new(replaced, GameZone.e.COMBAT_OPPONENT_1)
+	request.origin = camp
+	var result: OperationResult = await runtime.movement.resolve_move(request)
+	var snapshot: OperationResult = result.snapshot()
+	var restored: OperationResult = OperationResult.from_dictionary(result.to_dictionary())
+	var legacy: OperationResult = OperationResult.from_dictionary({"status": OperationResult.Status.DECLINED})
+	if not assert_test_equal([result.status, result.success, result.was_replaced,
+			snapshot.was_replaced, restored.was_replaced, legacy.was_replaced, replaced.current_zone],
+			[OperationResult.Status.DECLINED, false, true, true, true, false, camp],
+			"A declined replacement must retain its status and original-operation provenance through copies"):
+		return false
+	var declarations: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declarations.append(card))
+	var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal([declared, location.isCombatStarted, replaced.current_zone,
+			later.current_zone, runtime.data.get_combat_column(later), declarations],
+			[true, true, camp, GameZone.e.COMBAT_OPPONENT_1, 1, [later]],
+			"Declining the replacement instruction must not restore the already-replaced deployment")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_prepared_child_replacement_is_not_parent_replacement() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var owner: CardData = _runtime_creature(runtime, "Replacement owner", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var top: CardData = _runtime_creature(runtime, "Draw card", GameZone.e.DECK_PLAYER, true)
+	var replacement := _SubstituteEventReplacement.new(owner,
+		{"EventType": EffectType.Type.DRAW, "DrawStage": "Instruction"}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	var request := MoveRequest.new(top, GameZone.e.HAND_PLAYER)
+	request.origin = GameZone.e.DECK_PLAYER
+	var result: OperationResult = await runtime.movement.resolve_move(request)
+	var passed: bool = assert_test_equal([replacement.count, result.status, result.was_replaced, top.current_zone],
+		[1, OperationResult.Status.PREVENTED, false, GameZone.e.DECK_PLAYER],
+		"Replacement of a prepared draw child must not mark the enclosing move itself as replaced")
+	runtime.shutdown()
+	return passed
+
+class _DeclinedDeploymentMoveRule extends "res://Shared/scripts/Abilities/Events/Rules/MoveCardRule.gd":
+	func apply(_runtime: MatchRuntime) -> Array[CardData]:
+		application_succeeded = false
+		failure_status = OperationResult.Status.DECLINED
+		return []
+
+func test_combat_assignment_unreplaced_decline_and_replacement_failure_abort() -> bool:
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var declined_runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var declined: CardData = _runtime_creature(declined_runtime, "Unreplaced decline", camp, false)
+	declined_runtime.event_resolver._rules[EffectType.Type.MOVE_CARD] = _DeclinedDeploymentMoveRule
+	var request := MoveRequest.new(declined, GameZone.e.COMBAT_OPPONENT_1)
+	request.origin = camp
+	var outcome: OperationResult = await declined_runtime.movement.resolve_move(request)
+	if not assert_test_equal([outcome.status, outcome.was_replaced],
+			[OperationResult.Status.DECLINED, false], "A generic decline is not a replacement"):
+		return false
+	var declared: bool = await declined_runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = declined_runtime.data.get_combat_location(0)
+	if not assert_test_equal([declared, location.isCombatStarted, location.combat_available, declined.current_zone],
+			[false, false, true, camp], "An unreplaced declined move must still abort declaration"):
+		return false
+	declined_runtime.shutdown()
+
+	var failed_runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var failed: CardData = _runtime_creature(failed_runtime, "Failed replacement", camp, false)
+	var later: CardData = _runtime_creature(failed_runtime, "Later opponent", camp, false)
+	var replacement := _PreventDeploymentReplacement.new(failed, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "Recycle", "parameters": {"Num": 1, "Mandatory": true}}})
+	failed_runtime.replacements.register_replacement_effect(replacement)
+	request = MoveRequest.new(failed, GameZone.e.COMBAT_OPPONENT_1)
+	request.origin = camp
+	outcome = await failed_runtime.movement.resolve_move(request)
+	if not assert_test_equal([outcome.status, outcome.was_replaced],
+			[OperationResult.Status.FAILED, true], "A failed replacement chain must retain both facts"):
+		return false
+	declared = await failed_runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	location = failed_runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal([declared, location.isCombatStarted, location.combat_available,
+			failed.current_zone, later.current_zone], [false, false, true, camp, camp],
+			"A failed replacement chain must abort rather than skip the fighter")
+	failed_runtime.shutdown()
+	return passed
+
+func test_combat_assignment_replacement_failure_after_movement_aborts() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var moved: CardData = _runtime_creature(runtime, "Partially resolved replacement", camp, false)
+	var later: CardData = _runtime_creature(runtime, "Later opponent", camp, false)
+	var replacement := _PreventDeploymentReplacement.new(moved, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "MoveCard", "parameters": {
+			"Origin": "Battlefield", "Destination": "Hand",
+			"Targets": [moved], "DestinationZone": GameZone.e.HAND_COMMANDER,
+			"subAbility_effect_type": "Recycle", "subAbility_parameters": {"Num": 1, "Mandatory": true}}}})
+	runtime.replacements.register_replacement_effect(replacement)
+	var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal([declared, location.isCombatStarted, location.combat_available,
+			moved.current_zone, later.current_zone],
+			[false, false, true, GameZone.e.HAND_COMMANDER, camp],
+			"A failed replacement continuation aborts even after an earlier replacement move committed")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_declined_continuation_cannot_hide_replacement_failure() -> bool:
+	for use_fallback: bool in [false, true]:
+		var port := _RuntimePresentation.new()
+		port.selected_cards = null
+		var runtime := MatchRuntime.new(port)
+		var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+		var failed: CardData = _runtime_creature(runtime, "Failed replacement", camp, false)
+		var later: CardData = _runtime_creature(runtime, "Later opponent", camp, false)
+		_runtime_creature(runtime, "Recyclable", GameZone.e.GRAVEYARD_OPPONENT, false)
+		var parameters: Dictionary = {
+			"Origin": "Battlefield", "Destination": "Hand",
+			"Targets": [failed], "DestinationZone": GameZone.e.HAND_COMMANDER,
+			"Condition": "IfAlive",
+			"subAbility_effect_type": "Recycle",
+			"subAbility_parameters": {"Num": 1, "Mandatory": false},
+		}
+		if use_fallback:
+			parameters["alternativeResolve_effect_type"] = "MoveCard"
+			parameters["alternativeResolve_parameters"] = {
+				"Origin": "Battlefield", "Destination": "Hand",
+				"Targets": [failed], "DestinationZone": GameZone.e.HAND_COMMANDER,
+				"Condition": "IfAlive",
+			}
+		var replacement := _PreventDeploymentReplacement.new(failed, {"EventType": EffectType.Type.MOVE_CARD},
+			{"svar_data": {"effect_type": "MoveCard", "parameters": parameters}})
+		runtime.replacements.register_replacement_effect(replacement)
+		var request := MoveRequest.new(failed, GameZone.e.COMBAT_OPPONENT_1)
+		request.origin = camp
+		var outcome: OperationResult = await runtime.movement.resolve_move(request)
+		if not assert_test_equal([outcome.status, outcome.was_replaced, failed.current_zone,
+				port.calls.count("selection")], [OperationResult.Status.FAILED, true, camp, 1],
+				"A declined unconditional continuation must not replace the earlier failure outcome"):
+			return false
+		var declarations: Array[CardData] = []
+		runtime.attack_declared.connect(func(card: CardData) -> void: declarations.append(card))
+		var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+		var location: CombatLocationData = runtime.data.get_combat_location(0)
+		var passed: bool = assert_test_equal([declared, location.isCombatStarted, location.combat_available,
+				failed.current_zone, later.current_zone, declarations, port.calls.count("selection")],
+				[false, false, true, camp, camp, [], 2],
+				"Failure remains authoritative after a declined continuation, so combat must abort")
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+class _CancelDeploymentReplacementPresentation extends _RuntimePresentation:
+	var cancel_runtime: Callable
+
+	func select_cards(_session: InteractionCoordinator.Session, _request: SelectionRequest) -> Variant:
+		cancel_runtime.call()
+		return null
+
+func test_combat_assignment_cancelled_replacement_aborts() -> bool:
+	var direct_port := _CancelDeploymentReplacementPresentation.new()
+	var direct_runtime := MatchRuntime.new(direct_port)
+	direct_port.cancel_runtime = func() -> void: direct_runtime.interactions.shutdown()
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var direct_card: CardData = _runtime_creature(direct_runtime, "Cancelled move", camp, false)
+	_runtime_creature(direct_runtime, "Recyclable", GameZone.e.GRAVEYARD_OPPONENT, false)
+	var direct_replacement := _PreventDeploymentReplacement.new(direct_card, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "Recycle", "parameters": {"Num": 1, "Mandatory": false}}})
+	direct_runtime.replacements.register_replacement_effect(direct_replacement)
+	var request := MoveRequest.new(direct_card, GameZone.e.COMBAT_OPPONENT_1)
+	request.origin = camp
+	var result: OperationResult = await direct_runtime.movement.resolve_move(request)
+	if not assert_test_equal([result.status, result.was_replaced, result.snapshot().was_replaced],
+			[OperationResult.Status.CANCELLED, true, true], "Cancellation must retain replacement provenance and status"):
+		return false
+	direct_runtime.shutdown()
+
+	var port := _CancelDeploymentReplacementPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	port.cancel_runtime = func() -> void: runtime.interactions.shutdown()
+	var cancelled: CardData = _runtime_creature(runtime, "Cancelled replacement", camp, false)
+	var later: CardData = _runtime_creature(runtime, "Later opponent", camp, false)
+	_runtime_creature(runtime, "Recyclable", GameZone.e.GRAVEYARD_OPPONENT, false)
+	var replacement := _PreventDeploymentReplacement.new(cancelled, {"EventType": EffectType.Type.MOVE_CARD},
+		{"svar_data": {"effect_type": "Recycle", "parameters": {"Num": 1, "Mandatory": false}}})
+	runtime.replacements.register_replacement_effect(replacement)
+	var declarations: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declarations.append(card))
+	var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_equal([declared, cancelled.current_zone, later.current_zone,
+			declarations, runtime.playerControlLock.isLocked()], [false, camp, camp, [], false],
+			"Cancellation during the replacement must stop declaration and release the control lock")
+	runtime.shutdown()
+	return passed
+
+class _ResetDuringDeploymentReplacement extends _PreventDeploymentReplacement:
+	func apply_modification(context: Dictionary, runtime: MatchRuntime) -> Dictionary:
+		runtime.data.get_combat_location(0).reset_life()
+		return super(context, runtime)
+
+func test_combat_assignment_prevented_deployment_does_not_ignore_reset() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var prevented: CardData = _runtime_creature(runtime, "Resetting prevention", camp, false)
+	var later: CardData = _runtime_creature(runtime, "Later opponent", camp, false)
+	var replacement := _ResetDuringDeploymentReplacement.new(prevented, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	runtime.replacements.register_replacement_effect(replacement)
+	var declared_cards: Array[CardData] = []
+	runtime.attack_declared.connect(func(card: CardData) -> void: declared_cards.append(card))
+	var declared: bool = await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var passed: bool = assert_test_equal(
+		[declared, prevented.current_zone, later.current_zone, declared_cards, location.isCombatStarted,
+			location.isCombatResolved.value, runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1)],
+		[false, camp, camp, [], false, false, false],
+		"A reset during prevention must interrupt declaration and release the old combat locks")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_elusive_uses_effective_keyword_state() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var regular: CardData = _runtime_creature(runtime, "Regular", camp, false)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Printed Elusive\nTypes:Creature\nPower:1\nToughness:1\nK:Elusive\nCardText:Elusive")
+	if not assert_test_not_null(template, "The Elusive K: definition must parse"):
+		return false
+	var elusive: CardData = runtime.createCardData(template, camp, false)
+	var player: CardData = _runtime_creature(runtime, "Blocker", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	if not assert_test_equal([runtime.combat.get_opponent_combat_formation(0),
+			runtime.combat.get_player_assignment_columns(player, 0)], [[elusive, regular], [1]],
+			"Printed Elusive must be leftmost and reject a regular blocker"):
+		return false
+	elusive.remove_keyword("Elusive")
+	if not assert_test_equal([elusive.text_box, runtime.combat.get_opponent_combat_formation(0),
+			runtime.combat.get_player_assignment_columns(player, 0)], ["Elusive", [regular, elusive], [0, 1]],
+			"Removing Elusive must override unchanged reminder text"):
+		return false
+	elusive.add_temporary_effect(TemporaryEffect.create_keyword_effect("Elusive", TemporaryEffect.Duration.END_OF_TURN))
+	if not assert_test_equal([runtime.combat.get_opponent_combat_formation(0),
+			runtime.combat.get_player_assignment_columns(player, 0)], [[elusive, regular], [1]],
+			"A temporary Elusive grant must restore formation and blocking behavior"):
+		return false
+	elusive.remove_keyword("Elusive")
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [regular, elusive],
+			"Removing the temporary grant must restore regular formation behavior"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_legacy_text_elusive_normalizes_once() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var regular: CardData = _runtime_creature(runtime, "Regular", camp, false)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Legacy Elusive\nTypes:Creature\nPower:1\nToughness:1\nCardText:Elusive\nOther rules text.")
+	var mention: CardData = CardLoaderAL.parse_card_data(
+		"Name:Mention\nTypes:Creature\nPower:1\nToughness:1\nCardText:Can block Elusive creatures.")
+	if not assert_test_true(template != null and mention != null, "Legacy and unrelated text must parse"):
+		return false
+	var elusive: CardData = runtime.createCardData(template, camp, false)
+	var unrelated: CardData = runtime.createCardData(mention, camp, false)
+	if not assert_test_equal([template.has_keyword("Elusive"), unrelated.has_keyword("Elusive"),
+			runtime.combat.get_opponent_combat_formation(0)], [true, false, [elusive, regular, unrelated]],
+			"Only a standalone legacy keyword line must grant Elusive and change formation"):
+		return false
+	elusive.remove_keyword("Elusive")
+	var copy: CardData = CardLoaderAL.duplicateCardScript(elusive)
+	if not assert_test_equal([copy.has_keyword("Elusive"), runtime.combat.get_opponent_combat_formation(0)],
+			[false, [regular, elusive, unrelated]], "Removal must survive both text and later copying"):
+		return false
+	elusive.add_temporary_effect(TemporaryEffect.create_keyword_effect("Elusive", TemporaryEffect.Duration.END_OF_TURN))
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [elusive, regular, unrelated],
+			"A temporary grant must use live keyword state"):
+		return false
+	elusive.remove_keyword("Elusive")
+	var programmatic := CardData.new()
+	programmatic.cardName = "Programmatic legacy"
+	programmatic.addType(CardData.CardType.CREATURE)
+	programmatic._power = 1
+	programmatic._toughness = 1
+	programmatic.text_box = "Elusive"
+	var created: CardData = runtime.createCardData(programmatic, GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	if not assert_test_true(created.has_keyword("Elusive"), "Legacy programmatic templates must also normalize at creation"):
+		return false
+	created.remove_keyword("Elusive")
+	var created_copy: CardData = runtime.createCardData(created, GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	if not assert_test_false(created_copy.has_keyword("Elusive"),
+			"Creating another card from a normalized live card must not restore a removed keyword"):
+		return false
+	programmatic.remove_keyword("Elusive")
+	var removed_template_copy: CardData = runtime.createCardData(programmatic, GameZone.e.LOCATION_2_OPPONENT_CAMP, false)
+	var passed: bool = assert_test_false(removed_template_copy.has_keyword("Elusive"),
+			"An explicit removal before first creation must not be undone by normalization")
+	runtime.shutdown()
+	return passed
+
+func test_combat_assignment_preview_tracks_silent_zone_changes() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var first: CardData = _runtime_creature(runtime, "First", camp, false)
+	var middle: CardData = _runtime_creature(runtime, "Changing type", camp, false)
+	var last: CardData = _runtime_creature(runtime, "Last", camp, false)
+	middle._types.erase(CardData.CardType.CREATURE)
+	middle._types.append(CardData.CardType.RELIC)
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [first, last],
+			"Initial preview follows creature membership in zone order"):
+		return false
+	first._types.erase(CardData.CardType.CREATURE)
+	first._types.append(CardData.CardType.RELIC)
+	middle._types.append(CardData.CardType.CREATURE)
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [middle, last],
+			"Silent type changes use current zone order, not a cached query result"):
+		return false
+	runtime.data.get_cards_in_zone(camp).reverse()
+	middle._types.erase(CardData.CardType.CREATURE)
+	first._types.append(CardData.CardType.CREATURE)
+	var newcomer: CardData = _runtime_creature(runtime, "Newcomer", camp, false)
+	last._keywords.append("Giant")
+	var preview: Dictionary = runtime.combat.get_opponent_preview_columns(0)
+	if not assert_test_equal([preview.get(last), preview.get(first), preview.get(newcomer), preview.has(middle)],
+			[0, 2, 3, false], "Silent order and width changes plus additions update the preview"):
+		return false
+	if not assert_test_false(runtime.data._opponent_formation_order.has(0),
+			"Reading a preview must not create a manual formation order"):
+		return false
+	runtime.shutdown()
+	return true
+
+func test_combat_assignment_manual_order_lifetime() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var camp: GameZone.e = GameZone.e.LOCATION_1_OPPONENT_CAMP
+	var first: CardData = _runtime_creature(runtime, "First", camp, false, 1)
+	var second: CardData = _runtime_creature(runtime, "Second", camp, false, 1)
+	if not await _combat_assignment_reorder_and_declare(runtime, first, second):
+		return false
+	var late: CardData = _runtime_creature(runtime, "Late", camp, false, 1)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	if not assert_test_false(runtime.data._opponent_formation_order.has(0),
+			"Combat completion must clear the manual order"):
+		return false
+	runtime.data.reset_combat_resolution_flags()
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [late, second, first],
+			"Next combat follows actual camp return order, including late arrivals"):
+		return false
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(late, second),
+			"A new combat can receive its own manual order"):
+		return false
+	runtime.data.reset_combat_resolution_flags()
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [late, second, first],
+			"Turn reset clears manual order even before declaration"):
+		return false
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(late, second),
+			"A fresh manual order can be created after reset"):
+		return false
+	runtime.data.get_combat_location(0).reset_life()
+	if not assert_test_equal(runtime.combat.get_opponent_combat_formation(0), [late, second, first],
+			"Location reset invalidates a precombat manual order"):
+		return false
+	runtime.shutdown()
+	return true
+
+func _combat_assignment_reorder_and_declare(runtime: MatchRuntime, first: CardData, second: CardData) -> bool:
+	if not assert_test_true(runtime.combat.reorder_opponent_formation(first, second),
+			"Manual formation reorder must be accepted"):
+		return false
+	await runtime.combat.declare_attackers(GameZone.e.COMBAT_PLAYER_1)
+	return assert_test_equal([runtime.data.get_combat_column(second), runtime.data.get_combat_column(first)],
+			[0, 1], "Manual order must survive declaration and locking")
+
 func test_match_runtime_player_actions_without_scene() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var card: CardData = _runtime_creature(runtime, "Runtime player", GameZone.e.HAND_PLAYER, true, 5, 1)
@@ -3334,17 +4840,15 @@ func test_match_runtime_combat_and_location_replacements_without_scene() -> bool
 		return false
 	var defender: CardData = _runtime_creature(runtime, "Runtime camp defender", GameZone.e.LOCATION_3_PLAYER_CAMP, true, 10)
 	var enemy: CardData = _runtime_creature(runtime, "Runtime enemy", GameZone.e.COMBAT_OPPONENT_3, false, 2)
-	var defender_replacement := DefenderReplacementEffect.new(defender, {"EventType": EffectType.Type.CREATURE_ATTACK}, {})
-	runtime.replacements.register_replacement_effect(defender_replacement)
+	defender.add_keyword("Defender")
 	await runtime.combat.resolve_combat(GameZone.e.COMBAT_OPPONENT_3)
-	if not assert_test_equal(runtime.data.get_combat_location(2).player_life.value, 8, "Defender must retain its combat-row requirement; a player Camp defender cannot intercept"):
+	if not assert_test_equal(runtime.data.get_combat_location(2).player_life.value, 8,
+			"A Defender in camp cannot intercept"):
 		return false
-	await runtime.execute_move_card(defender, GameZone.e.COMBAT_PLAYER_3)
-	var attack_context: Dictionary = {"attacking_card": enemy, "location_index": 2}
-	if not assert_test_true(defender_replacement.applies_to(EffectType.Type.CREATURE_ATTACK, attack_context, runtime), "A combat-row defender must intercept unblocked attacks at its own location"):
+	if not assert_test_null(KeywordRegistry.get_keyword("Defender"), "Defender must no longer register gameplay logic"):
 		return false
-	attack_context["location_index"] = 1
-	if not assert_test_false(defender_replacement.applies_to(EffectType.Type.CREATURE_ATTACK, attack_context, runtime), "Defender must not intercept another location"):
+	if not assert_test_equal([defender.current_zone, defender.damage, enemy.damage],
+			[GameZone.e.LOCATION_3_PLAYER_CAMP, 0, 0], "Removed Defender must not affect creature damage"):
 		return false
 	runtime.shutdown()
 	return true
@@ -11621,6 +13125,12 @@ class _RuntimePresentation extends MatchPresentation:
 	var selected_index: int = 0
 	var selected_cards: Variant = []
 	var request_seen: SelectionRequest
+	var placement_calls: int = 0
+
+	func choose_combat_column(_session: InteractionCoordinator.Session, _card: CardData,
+			_zone: GameZone.e, columns: Array[int]) -> int:
+		placement_calls += 1
+		return columns.back()
 
 	func _show(session: InteractionCoordinator.Session) -> void:
 		visible = true
@@ -14187,9 +15697,7 @@ func test_cast_discount_applies_even_with_full_gold() -> bool:
 	return true
 
 func test_camp_to_combat_flow() -> bool:
-	"""Test the full Camp/Combat flow: play a card into Camp, start combat (opponent Camp
-	creature auto-moves in), manually move the player's creature into combat, then resolve
-	and verify damage/death."""
+	"""Assign before combat, deploy the opponent, then resolve damage/death."""
 	print("=== Testing Camp -> Combat -> Resolve Flow ===")
 
 	var combat_zone = game.game_view.get_combat_zones()[0]
@@ -14218,6 +15726,13 @@ func test_camp_to_combat_flow() -> bool:
 	opponent_tpl._toughness = 2
 	var opponent_card = game.createCardData(opponent_tpl, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 
+	# Manual assignment must happen before the first combat click.
+	var advance: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.ADVANCE, player_card, GameZone.e.COMBAT_PLAYER_1)
+	advance.combat_column = 0
+	if not assert_test_true(await game.runtime.player_actions.execute(advance),
+			"Player creature must be assigned before combat starts"):
+		return false
+
 	# Step 3: Start combat (first click) - the opponent's Camp creature should move into the fight
 	game._on_left_click(combat_zone.resolve_fight_button)
 	var cld = combat_zone.location_data
@@ -14236,13 +15751,13 @@ func test_camp_to_combat_flow() -> bool:
 		return false
 	print("  ✅ Opponent creature moved from Camp into combat")
 
-	# Step 4: Manually move the player's creature from Camp into combat
-	await game.tryMoveCard(player_card, combat_zone)
-
 	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.COMBAT_PLAYER_1,
-			"Player creature should have moved from Camp into the active combat grid"):
+			"Assigned player creature must stay in the active combat grid"):
 		return false
-	print("  ✅ Player creature manually moved from Camp into combat")
+	var retreat: PlayerCommand = _runtime_player_action(PlayerCommand.Kind.RETREAT, player_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_false(await game.runtime.player_actions.execute(retreat),
+			"Manual retreat is forbidden after combat starts"):
+		return false
 
 	# Step 5: Resolve combat (second click)
 	game._on_left_click(combat_zone.resolve_fight_button)
@@ -16140,122 +17655,11 @@ func test_channeling_three_uses_per_turn():
 	return true
 
 func test_elusive_position_swap() -> bool:
-	"""Test that Elusive keyword causes position swap when another card enters the same combat zone"""
-	print("=== Testing Elusive Position Swap ===")
-	
-	# Step 1: Create test card templates for Elusive testing
-	var elusive_template = CardData.new()
-	elusive_template.cardName = "Elusive Test Card"
-	elusive_template.addType(CardData.CardType.CREATURE)
-	elusive_template.power = 1
-	elusive_template.toughness = 1
-	elusive_template.goldCost = 1
-	elusive_template.text_box = "Elusive"  # Keyword will be parsed by game.createCardData
-	
-	var regular_template_1 = CardData.new()
-	regular_template_1.cardName = "Regular Card 1"
-	regular_template_1.addType(CardData.CardType.CREATURE)
-	regular_template_1.power = 2
-	regular_template_1.toughness = 2
-	regular_template_1.goldCost = 1
-	
-	var regular_template_2 = CardData.new()
-	regular_template_2.cardName = "Regular Card 2"
-	regular_template_2.addType(CardData.CardType.CREATURE)
-	regular_template_2.power = 3
-	regular_template_2.toughness = 3
-	regular_template_2.goldCost = 1
-	
-	var dummy_template = CardData.new()
-	dummy_template.cardName = "Dummy Card"
-	dummy_template.addType(CardData.CardType.CREATURE)
-	dummy_template.power = 1
-	dummy_template.toughness = 1
-	dummy_template.goldCost = 1
-	
-	# Step 2: Use game.createCardData to properly create cards with all abilities registered
-	var elusive_card = game.createCardData(elusive_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	var regular_card_1 = game.createCardData(regular_template_1, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	var regular_card_2 = game.createCardData(regular_template_2, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	var dummy_card = game.createCardData(dummy_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
-	
-	# Add keyword abilities via KeywordRegistry (same logic as production CardLoader)
-	# Then register each new ability to game signals since createCardData already called subscribe_to_game_signals
-	for ability in KeywordRegistry.get_all_abilities_for_card(elusive_card):
-		elusive_card.add_ability(ability)
-		ability.register_to_game(game)
-
-	print("  ✅ Cards created at battlefield using game.createCardData")
-	
-	# Step 3: Move elusive and regular cards to combat zone 0
-	var combat_zone_0 = game.game_view.combat_zones[0] as CombatZone
-	await game.tryMoveCard(elusive_card, combat_zone_0)
-	await test_runner.get_tree().process_frame
-	await game.tryMoveCard(regular_card_1, combat_zone_0)
-	await test_runner.get_tree().process_frame
-	await game.tryMoveCard(regular_card_2, combat_zone_0)
-	await test_runner.get_tree().process_frame
-	
-	# Step 3b: Move dummy card to combat zone 1 (different zone)
-	var combat_zone_1 = game.game_view.combat_zones[1] as CombatZone
-	await game.tryMoveCard(dummy_card, combat_zone_1)
-	await test_runner.get_tree().process_frame
-	
-	# Step 4: Verify all cards in correct combat zones
-	var elusive_zone = game.game_data.get_card_zone(elusive_card)
-	if not assert_test_true(GameZone.is_combat_zone(elusive_zone), "Elusive card should be in combat zone"):
-		return false
-	
-	# Step 5: Verify initial positions (Elusive should be first at index 0 in zone 0)
-	var elusive_initial_index = game.game_data.get_card_combat_index(elusive_card)
-	var regular_1_index = game.game_data.get_card_combat_index(regular_card_1)
-	var regular_2_index = game.game_data.get_card_combat_index(regular_card_2)
-	
-	print("  📊 Initial positions in zone 0 - Elusive: %d, Regular 1: %d, Regular 2: %d" % [elusive_initial_index, regular_1_index, regular_2_index])
-	
-	if not assert_test_equal(elusive_initial_index, 0, "Elusive card should be at index 0 initially"):
-		return false
-	
-	# Step 6: Resolve combat in zone 1 (different zone) - Elusive should NOT trigger
-	print("  🎮 Resolving combat in zone 1 (Elusive should NOT trigger)...")
-	var dummy_zone_enum = game.game_data.get_card_zone(dummy_card)
-	await game.resolve_combat_for_zone(dummy_zone_enum)
-	
-	# Wait for trigger resolution
-	await test_runner.get_tree().process_frame
-	await test_runner.get_tree().process_frame
-	
-	# Step 7: Verify Elusive did NOT move (still at index 0)
-	var elusive_after_zone_1 = game.game_data.get_card_combat_index(elusive_card)
-	print("  📊 Position after zone 1 combat - Elusive: %d" % elusive_after_zone_1)
-	
-	if not assert_test_equal(elusive_after_zone_1, 0, "Elusive card should still be at index 0 after different zone combat"):
-		return false
-	
-	print("  ✅ Elusive did not trigger for different combat zone")
-	
-	# Step 8: Resolve combat in zone 0 (where Elusive is) - Elusive SHOULD trigger
-	print("  🎮 Resolving combat in zone 0 (Elusive SHOULD trigger)...")
-	var elusive_zone_enum = game.game_data.get_card_zone(elusive_card)
-	await game.resolve_combat_for_zone(elusive_zone_enum)
-	
-	# Wait for trigger resolution
-	await test_runner.get_tree().process_frame
-	await test_runner.get_tree().process_frame
-	
-	# Step 9: Verify Elusive moved to last position (index 2)
-	var elusive_final_index = game.game_data.get_card_combat_index(elusive_card)
-	var regular_1_final_index = game.game_data.get_card_combat_index(regular_card_1)
-	var regular_2_final_index = game.game_data.get_card_combat_index(regular_card_2)
-	
-	print("  📊 Final positions after zone 0 combat - Elusive: %d, Regular 1: %d, Regular 2: %d" % [elusive_final_index, regular_1_final_index, regular_2_final_index])
-	
-	if not assert_test_equal(elusive_final_index, 2, "Elusive card should be at index 2 (last position) after its zone's combat"):
-		return false
-	
-	print("  ✅ Elusive retreated to back position (index 2) in its own combat zone")
-	print("✅ Elusive position swap test passed!")
-	return true
+	# Elusive no longer installs the old attack-declared position-switch trigger.
+	var card := CardData.new()
+	card.text_box = "Elusive"
+	return assert_test_true(KeywordRegistry.get_all_abilities_for_card(card).is_empty(),
+			"Elusive must not register the obsolete switch-position ability")
 
 func test_casting_condition() -> bool:
 	"""Test casting conditions (CC:$) - card can only be cast when condition is met"""
@@ -19677,29 +21081,6 @@ func test_combat_damage_is_replaceable_and_emits_context() -> bool:
 	if not assert_test_equal(contexts[0].get("source"), attacker, "Combat damage should retain the attacker as source"):
 		return false
 	return assert_test_equal(contexts[0].get("requested_amount"), 3, "The original combat damage should be retained")
-
-func test_defender_damage_events_complete_before_triggers_resolve() -> bool:
-	var attacker: CardData = _rest_scenario_creature("Blocked Attacker", GameZone.e.COMBAT_PLAYER_1, true, 3)
-	var defender: CardData = _rest_scenario_creature("Blocking Defender", GameZone.e.COMBAT_OPPONENT_1, false, 4)
-	var ability: TriggeredAbility = TriggeredAbility.new(attacker, TriggeredAbility.GameEventType.DAMAGE_DEALT, EffectType.Type.ADD_GOLD)
-	ability.exhausts_on_use = false
-	attacker.triggered_abilities.append(ability)
-	ability.register_to_game(game)
-	setPlayerGold(0)
-	var observed_gold: Array[int] = []
-	var observer: Callable = func(_card: CardData, _context: Dictionary): observed_gold.append(game.game_data.player_gold.getValue())
-	game.damage_dealt.connect(observer)
-	game.game_view.begin_combat()
-	await game._resolve_defender_block(attacker, defender)
-	await game.game_view.on_combat_finished()
-	game.damage_dealt.disconnect(observer)
-	if not assert_test_equal(observed_gold, [0, 0], "Neither trigger should resolve between the defender's simultaneous damage events"):
-		return false
-	if not assert_test_equal(game.game_data.player_gold.getValue(), 2, "Both damage triggers should resolve after the exchange"):
-		return false
-	if not assert_test_equal(attacker.getDamage(), 4, "The attacker should receive the defender's damage"):
-		return false
-	return assert_test_equal(defender.getDamage(), 3, "The defender should receive the attacker's damage")
 
 func test_unblocked_combat_location_damage_is_replaceable() -> bool:
 	var attacker: CardData = _rest_scenario_creature("Unblocked Attacker", GameZone.e.COMBAT_PLAYER_1, true, 3)

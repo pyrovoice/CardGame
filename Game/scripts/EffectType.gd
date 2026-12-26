@@ -29,7 +29,7 @@ enum Type {
 	
 	# State-based event that can be intercepted by replacement effects
 	DEATH,  # A permanent would die (move from battlefield to graveyard)
-	CREATURE_ATTACK,  # A creature attacks with no blocker in its slot (Defender can intercept)
+	CREATURE_ATTACK,  # Legacy unblocked-attack event identifier
 	
 	# Draft effects
 	DRAFT,  # Draft a card from an archetype pool to hand

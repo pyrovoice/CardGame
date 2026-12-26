@@ -9,6 +9,8 @@ var applied_data: Dictionary = {}
 var additional_records: Array = []
 var application_succeeded: bool = true
 var failure_status: OperationResult.Status = OperationResult.Status.FAILED
+## Replacements inherited from the enclosing operation, before this event's own replacements.
+var inherited_lineage: Array = []
 var active_lineage: Array = []
 var rest_snapshot: Dictionary = {}
 var combat_end_context: Dictionary = {}

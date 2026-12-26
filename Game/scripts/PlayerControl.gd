@@ -45,6 +45,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	_reset_hover_preview()
 	_set_drop_preview_target(null)
+	_clear_assignment_indicators()
 	get_viewport().mouse_entered.disconnect(_on_viewport_mouse_entered)
 	get_viewport().mouse_exited.disconnect(_on_viewport_mouse_exited)
 
@@ -54,6 +55,7 @@ func _on_viewport_mouse_entered() -> void:
 func _on_viewport_mouse_exited() -> void:
 	_pointer_in_viewport = false
 	_reset_hover_preview()
+	_set_drop_preview_target(null)
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
@@ -209,14 +211,23 @@ var mouseDownButtonPos: Vector2 = Vector2.INF
 var _pressed_target: Node3D = null
 var _pressed_movable_card: Card = null
 var _drop_preview_indicator: DropTargetIndicator = null
+var _assignment_indicators: Array[CombatSlotIndicator] = []
+var _assignment_preview_target: CombatSlotIndicator
 
 func _process(_delta: float) -> void:
+	if not _assignment_indicators.is_empty():
+		if is_instance_valid(dragged_card) and dragged_card.getAnimator().is_being_dragged():
+			_update_drop_preview(get_viewport().get_mouse_position(),
+				get_viewport().get_mouse_position().y <= HAND_ZONE_CUTTOFF)
+		else:
+			_clear_assignment_indicators()
 	if is_instance_valid(_drop_preview_indicator) and (not is_instance_valid(dragged_card) \
 			or not dragged_card.getAnimator().is_being_dragged()):
 		_set_drop_preview_target(null)
 
 func cancel_player_drag() -> void:
 	_set_drop_preview_target(null)
+	_clear_assignment_indicators()
 	if is_instance_valid(dragged_card) and dragged_card.getAnimator().is_being_dragged():
 		game_view.finish_player_card_drag(dragged_card)
 	dragged_card = null
@@ -236,6 +247,7 @@ func _try_start_drag(pointer_position: Vector2) -> void:
 		return
 	if is_instance_valid(_pressed_movable_card) and game_view.try_start_player_card_drag(_pressed_movable_card):
 		dragged_card = _pressed_movable_card
+		_show_assignment_indicators(dragged_card)
 		var animator: CardAnimator = dragged_card.getAnimator()
 		if not animator.drag_ended.is_connected(_on_player_drag_ended):
 			animator.drag_ended.connect(_on_player_drag_ended, CONNECT_ONE_SHOT)
@@ -243,11 +255,73 @@ func _try_start_drag(pointer_position: Vector2) -> void:
 
 func _on_player_drag_ended(_card: Card) -> void:
 	_set_drop_preview_target(null)
+	_clear_assignment_indicators()
+
+func _show_assignment_indicators(card: Card) -> void:
+	_clear_assignment_indicators()
+	if not card.cardData.playerControlled or not game_view.can_draft_card(card.cardData):
+		return
+	for index: int in range(game_view.combat_zones.size()):
+		var grid: GridContainer3D = game_view.combat_zones[index].ally_side
+		for column: int in game_view.get_draft_placement_columns(card.cardData, index):
+			var indicator := CombatSlotIndicator.new()
+			indicator.setup(column, card.cardData.get_combat_size())
+			indicator.configure_drag_preview(
+				game_view.is_draft_placement_unopposed(card.cardData, index, column))
+			grid.add_child(indicator)
+			indicator.position = Vector3(
+				(column + (card.cardData.get_combat_size() - 1) / 2.0) * grid.spacing, 0.16, 0.0)
+			indicator.update_overflow()
+			_assignment_indicators.append(indicator)
+		game_view.refresh_overflow_grid(grid)
+
+func _clear_assignment_indicators() -> void:
+	_set_assignment_preview_target(null)
+	var grids: Array[GridContainer3D] = []
+	for indicator: CombatSlotIndicator in _assignment_indicators:
+		if not is_instance_valid(indicator):
+			continue
+		var grid: GridContainer3D = indicator.get_parent() as GridContainer3D
+		if grid and grid not in grids:
+			grids.append(grid)
+		indicator.collision_layer = 0
+		indicator.hide()
+		indicator.queue_free()
+	_assignment_indicators.clear()
+	for grid: GridContainer3D in grids:
+		game_view.refresh_overflow_grid(grid)
+
+func _set_assignment_preview_target(target: CombatSlotIndicator) -> void:
+	if is_instance_valid(_assignment_preview_target):
+		_assignment_preview_target.set_targeted(false)
+	_assignment_preview_target = target
+	if is_instance_valid(target):
+		target.set_targeted(true)
+
+func _assignment_indicator_at_screen_position(screen_position: Vector2) -> CombatSlotIndicator:
+	var origin: Vector3 = camera.project_ray_origin(screen_position)
+	var direction: Vector3 = camera.project_ray_normal(screen_position)
+	var best: CombatSlotIndicator
+	var best_distance: float = INF
+	for indicator: CombatSlotIndicator in _assignment_indicators:
+		if not is_instance_valid(indicator) or indicator.is_queued_for_deletion():
+			continue
+		var grid: GridContainer3D = indicator.get_parent() as GridContainer3D
+		var hit: Variant = _intersect_overflow_plane(grid, indicator.position.y, origin, direction)
+		if not hit is Vector3 or not grid.is_overflow_point_visible(hit):
+			continue
+		var local: Vector3 = indicator.to_local(hit)
+		var distance: float = absf(local.x)
+		if absf(local.z) <= 0.445 and distance <= grid.spacing / 2.0 and distance < best_distance:
+			best = indicator
+			best_distance = distance
+	return best
 
 func _on_drop_indicator_exiting() -> void:
 	_drop_preview_indicator = null
 
 func _set_drop_preview_target(target: Node3D) -> void:
+	_set_assignment_preview_target(target as CombatSlotIndicator)
 	# Cards played from hand target a location as a whole. Cards already in play
 	# target only the player's valid movement row within that location.
 	var visual: Node3D = target
@@ -279,19 +353,34 @@ func _set_drop_preview_target(target: Node3D) -> void:
 		indicator.set_targeted(true)
 
 func _get_player_movement_grid(zone: CombatZone, source_zone: GameZone.e) -> GridContainer3D:
-	if GameZone.is_camp_zone(source_zone):
-		return zone.ally_side
-	if GameZone.is_combat_zone(source_zone):
-		return zone.ally_camp
+	if GameZone.is_battlefield_zone(source_zone):
+		return zone.ally_camp if is_instance_valid(dragged_card) \
+			and game_view.is_drafted_player(dragged_card.cardData) else zone.ally_side
 	return null
 
 func _resolve_player_drop(mouse_position: Vector2, outside_hand: bool) -> Node3D:
+	if is_instance_valid(dragged_card) and dragged_card.cardData.playerControlled \
+			and GameZone.is_battlefield_zone(dragged_card.cardData.current_zone):
+		var slot: CombatSlotIndicator = _assignment_indicator_at_screen_position(mouse_position)
+		if slot or not game_view.is_drafted_player(dragged_card.cardData):
+			return slot
+		var bench: Node3D = _getObjectAtScreenPosition(mouse_position, [GridContainer3D, CombatZone])
+		var index: int = GameZone.location_index_of(dragged_card.cardData.current_zone)
+		var location: CombatZone = game_view.combat_zones[index]
+		return bench if bench == location.ally_camp else null
+	if is_instance_valid(dragged_card) and not dragged_card.cardData.playerControlled:
+		return getObjectAtScreenPosition(mouse_position, Card)
 	var explicit_target: Node3D = _getObjectAtScreenPosition(mouse_position, [ExtraDeck, GridContainer3D, CombatZone])
 	if explicit_target:
 		return explicit_target
 	return getObjectAtScreenPosition(mouse_position) if outside_hand else null
 
 func _update_drop_preview(mouse_position: Vector2, outside_hand: bool) -> void:
+	if not _assignment_indicators.is_empty() and (not _pointer_in_viewport \
+			or not get_viewport().get_visible_rect().has_point(mouse_position) \
+			or get_viewport().gui_get_hovered_control() != null):
+		_set_drop_preview_target(null)
+		return
 	_set_drop_preview_target(_resolve_player_drop(mouse_position, outside_hand))
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -350,13 +439,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				
 				# End drag with target information
 				var has_drop: bool = drop_target != null or is_outside_hand
-				var can_move: bool = game_view.finish_player_card_drag(dragged_card, not has_drop)
+				var opponent_formation: bool = not dragged_card.cardData.playerControlled
+				var can_move: bool = game_view.finish_player_card_drag(dragged_card, opponent_formation or not has_drop)
 				
 				# Handle auto-casting
-				if can_move and drop_target:
+				if can_move and opponent_formation and drop_target is Card:
+					var game: Game = game_view.get_parent() as Game
+					if not game_view.reorder_draft_opponent(dragged_card.cardData, (drop_target as Card).cardData):
+						game_view.show_floating_text(dragged_card.global_position, "Cannot reorder these creatures", Color.ORANGE, game)
+				elif can_move and not opponent_formation and drop_target:
 					# Card was dropped on a specific target
 					tryMoveCard.emit(dragged_card.cardData, drop_target)
-				elif can_move and is_outside_hand:
+				elif can_move and not opponent_formation and is_outside_hand:
 					# Card was dragged outside hand without a specific target.
 					tryMoveCard.emit(dragged_card.cardData, null)
 				

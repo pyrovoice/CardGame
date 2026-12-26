@@ -354,18 +354,27 @@ func submit_player_drop(card: CardData, target: Node3D) -> PlayerCommand:
 		return command
 	command.source_zone = game_data.get_card_zone(card)
 	command.source_revision = card.zone_revision
-	command.destination = _get_target_zone(target) if target else (
-		GameZone.e.LOCATION_1_PLAYER_CAMP if _canPlayCard(command.source_zone) else GameZone.e.UNKNOWN)
+	if GameZone.is_battlefield_zone(command.source_zone):
+		var index: int = GameZone.location_index_of(command.source_zone)
+		var edited: bool = false
+		if target is CombatSlotIndicator:
+			var grid: GridContainer3D = target.get_parent() as GridContainer3D
+			if grid == game_view.combat_zones[index].ally_side:
+				edited = game_view.place_draft_player(card, index, (target as CombatSlotIndicator).column)
+		elif target == game_view.combat_zones[index].ally_camp:
+			edited = game_view.bench_draft_player(card, index)
+		command.finish(PlayerCommand.Status.COMPLETED if edited else PlayerCommand.Status.REJECTED,
+			"" if edited else "Invalid formation destination")
+		if not edited:
+			game_view.restore_player_card_layout(card)
+		return command
+	var destination_target: Node3D = target.get_parent() as Node3D if target is CombatSlotIndicator else target
+	command.destination = _get_target_zone(destination_target) if destination_target else (
+		GameZone.battlefield_zone_for(0, true) if _canPlayCard(command.source_zone) else GameZone.e.UNKNOWN)
 	if target == game_view.extra_deck:
 		command.kind = PlayerCommand.Kind.CHANNEL
 	elif _canPlayCard(command.source_zone):
 		command.kind = PlayerCommand.Kind.PLAY
-	elif GameZone.is_camp_zone(command.source_zone):
-		command.kind = PlayerCommand.Kind.ADVANCE
-		if target is CombatZone:
-			command.destination = GameZone.combat_zone_for(game_view.combat_zones.find(target), true)
-	else:
-		command.kind = PlayerCommand.Kind.RETREAT
 	submit_player_action(command)
 	if command.status == PlayerCommand.Status.REJECTED:
 		game_view.restore_player_card_layout(card)
@@ -379,13 +388,11 @@ func schedule_player_commands() -> void:
 		player_commands.schedule()
 
 func _execute_manual_movement(card: CardData, destination: GameZone.e, advancing: bool) -> bool:
-	var command := PlayerCommand.new()
-	command.card = card
-	command.source_zone = card.current_zone
-	command.source_revision = card.zone_revision
-	command.destination = destination
-	command.kind = PlayerCommand.Kind.ADVANCE if advancing else PlayerCommand.Kind.RETREAT
-	return await runtime.player_actions.execute(command)
+	var index: int = GameZone.location_index_of(destination)
+	if not advancing:
+		return game_view.bench_draft_player(card, index)
+	var columns: Array[int] = game_view.get_draft_placement_columns(card, index)
+	return not columns.is_empty() and game_view.place_draft_player(card, index, columns.back())
 
 func cancel_player_commands() -> void:
 	player_commands.cancel()
@@ -445,7 +452,9 @@ func resolve_unresolved_combats():
 	await combat.resolve_unresolved()
 
 func declare_attackers_for_zone(combat_zone_enum: GameZone.e) -> void:
-	await combat.declare_attackers(combat_zone_enum)
+	var command: PlayerCommand = submit_player_combat(combat_zone_enum)
+	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+		await command.settled
 
 func resolve_combat_for_zone(combat_zone_enum: GameZone.e):
 	await combat.resolve_combat(combat_zone_enum)
@@ -458,12 +467,7 @@ func _get_all_player_card_data() -> Array[CardData]:
 	return runtime._get_all_player_card_data()
 
 func _get_target_zone(target_location: Node3D) -> GameZone.e:
-	"""Convert a 3D node location to a GameZone enum
-	
-	Note: For a bare CombatZone hit, this returns the location's Camp zone for the player
-	(cards land in Camp by default). Dropping directly on a specific GridContainer3D
-	(AllySide/OpponentSide/AllyCamp/OpponentCamp) targets that exact grid.
-	"""
+	"""Both visual rows target the same authoritative physical battlefield."""
 	if not target_location:
 		return GameZone.e.UNKNOWN
 	
@@ -471,7 +475,7 @@ func _get_target_zone(target_location: Node3D) -> GameZone.e:
 		# Bare CombatZone hit - default to the player's Camp at this location
 		var zone_index = game_view.get_combat_zones().find(target_location)
 		if zone_index >= 0:
-			return GameZone.camp_zone_for(zone_index, true)
+			return GameZone.battlefield_zone_for(zone_index, true)
 		return GameZone.e.UNKNOWN
 	elif target_location is GridContainer3D:
 		var parent = target_location.get_parent()
@@ -479,14 +483,8 @@ func _get_target_zone(target_location: Node3D) -> GameZone.e:
 			var combat_zone = parent as CombatZone
 			var zone_index = game_view.get_combat_zones().find(combat_zone)
 			if zone_index >= 0:
-				if target_location == combat_zone.ally_side:
-					return GameZone.combat_zone_for(zone_index, true)
-				elif target_location == combat_zone.opponent_side:
-					return GameZone.combat_zone_for(zone_index, false)
-				elif target_location == combat_zone.ally_camp:
-					return GameZone.camp_zone_for(zone_index, true)
-				elif target_location == combat_zone.opponent_camp:
-					return GameZone.camp_zone_for(zone_index, false)
+				return GameZone.battlefield_zone_for(zone_index,
+					target_location == combat_zone.ally_side or target_location == combat_zone.ally_camp)
 		return GameZone.e.UNKNOWN
 	elif target_location == game_view.player_hand:
 		return GameZone.e.HAND_PLAYER
@@ -498,9 +496,6 @@ func resolveCombatInZone(combat_zone: GameZone.e):
 
 func get_creatures_in_front(card_data: CardData) -> Array[CardData]:
 	return combat.get_creatures_in_front(card_data)
-
-func _resolve_defender_block(attacker: CardData, defender: CardData):
-	await combat.resolve_defender_block(attacker, defender)
 
 func _apply_damage_to_location(damage: int, is_player_damage: bool, combatZone: CombatZone):
 	outcomes.apply_location_damage(damage, is_player_damage, combatZone)
@@ -738,13 +733,29 @@ func submit_player_activation(card: CardData, ability: ActivatedAbility) -> Play
 func submit_player_combat(zone: GameZone.e) -> PlayerCommand:
 	var command := PlayerCommand.new()
 	command.destination = zone
-	var location: CombatLocationData = game_data.get_combat_location(GameZone.location_index_of(zone))
+	var index: int = GameZone.location_index_of(zone)
+	var location: CombatLocationData = game_data.get_combat_location(index) if index >= 0 else null
 	command.kind = PlayerCommand.Kind.DECLARE_ATTACKERS if location and not location.isCombatStarted else PlayerCommand.Kind.RESOLVE_COMBAT
+	if command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS and index >= 0:
+		command.formation = game_view.begin_formation_submission(index, command)
+		command.settled.connect(func() -> void:
+			if not is_instance_valid(game_view) or game_view.is_queued_for_deletion() \
+					or game_view.get_formation_draft(index).command != command:
+				return
+			var result: Dictionary = command.formation_result
+			if result.is_empty():
+				result = {"status": "CANCELLED", "reason": command.reason}
+			game_view.handle_formation_result(index, result, false), CONNECT_ONE_SHOT)
 	return submit_player_action(command)
 
 func submit_player_end_turn() -> PlayerCommand:
 	var command := PlayerCommand.new()
 	command.kind = PlayerCommand.Kind.END_TURN
+	command.end_turn_formations = game_view.begin_end_turn_submission(command)
+	command.settled.connect(func() -> void:
+		if is_instance_valid(game_view) and not game_view.is_queued_for_deletion() \
+				and game_view._end_turn_command == command:
+			game_view.finish_end_turn_submission(), CONNECT_ONE_SHOT)
 	return submit_player_action(command)
 
 func _on_left_click(objectUnderMouse):
@@ -762,7 +773,7 @@ func _on_left_click(objectUnderMouse):
 		var combat_zone_view = objectUnderMouse.get_parent() as CombatZone
 		var zone_index = game_view.get_combat_zones().find(combat_zone_view)
 		if zone_index >= 0:
-			var combat_zone_enum := (GameZone.e.COMBAT_PLAYER_1 + zone_index) as GameZone.e
+			var combat_zone_enum: GameZone.e = GameZone.battlefield_zone_for(zone_index, true)
 			var command: PlayerCommand = submit_player_combat(combat_zone_enum)
 			if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
 				await command.settled

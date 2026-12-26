@@ -6,6 +6,14 @@ const EXPLICIT_TARGET_POOL: String = "_ExplicitTargetPool"
 const EXPLICIT_TARGET_CASTER_RELATIVE: String = "_ExplicitTargetCasterRelative"
 const EXPLICIT_POWER_SOURCE_FILTER: String = "_ExplicitPowerSourceFilter"
 
+## Later declines or prevention cannot hide a failure; cancellation always wins.
+static func _merge_failure_status(previous: OperationResult.Status, incoming: OperationResult.Status) -> OperationResult.Status:
+	if previous == OperationResult.Status.CANCELLED or incoming == OperationResult.Status.CANCELLED:
+		return OperationResult.Status.CANCELLED
+	if previous == OperationResult.Status.FAILED or incoming == OperationResult.Status.FAILED:
+		return OperationResult.Status.FAILED
+	return incoming
+
 static func run(effect: Effect, parameters: Dictionary, source: CardData, game: MatchRuntime) -> OperationResult:
 	parameters = parameters.duplicate()
 	if parameters.has("BoundSourceCardData") and parameters["BoundSourceCardData"] != source:
@@ -148,7 +156,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 					step.status = OperationResult.Status.CANCELLED
 					break
 				if not event.result.success:
-					step.status = event.result.status
+					step.status = _merge_failure_status(step.status, event.result.status)
 			if batch_graveyard_moves:
 				await game.presentation.finish_movement_batch()
 			if step.status == OperationResult.Status.CANCELLED:
@@ -189,13 +197,13 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 					step.events.append_array(follow_result.events)
 					step.affected_cards.append_array(follow_result.affected_cards)
 					if not follow_result.success:
-						step.status = follow_result.status
+						step.status = _merge_failure_status(step.status, follow_result.status)
 		return step
 	var cumulative: OperationResult = context.previous_result.snapshot()
 	cumulative.events.append_array(step.events)
 	cumulative.affected_cards = step.affected_cards.duplicate()
 	if not step.success:
-		cumulative.status = step.status
+		cumulative.status = _merge_failure_status(cumulative.status, step.status)
 	context.previous_result = cumulative
 	var continuation: Dictionary = effect.prepare_continuation(parameters, cumulative.to_dictionary())
 	if not continuation.is_empty():
@@ -214,7 +222,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 				step.events.append_array(next_result.events)
 				step.affected_cards.append_array(next_result.affected_cards)
 				if not next_result.success:
-					step.status = next_result.status
+					step.status = _merge_failure_status(step.status, next_result.status)
 	return step
 
 static func _revalidate_explicit_targets(parameters: Dictionary, source: CardData, game: MatchRuntime) -> bool:

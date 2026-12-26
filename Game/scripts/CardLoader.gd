@@ -254,6 +254,7 @@ func parse_card_data(card_text: String) -> CardData:
 	# Set CardText from collected content
 	if card_text_content.size() > 0:
 		card_data.text_box = "\n".join(card_text_content).strip_edges()
+	_normalize_legacy_elusive(card_data)
 	
 	# Parse types and subtypes
 	if "Types" in properties:
@@ -1739,6 +1740,18 @@ func _copy_ability_exhaustion_configuration(original: CardAbility, copy: CardAbi
 	copy.refreshes_on_turn_start = original.refreshes_on_turn_start
 	copy.is_one_time = original.is_one_time
 
+## Legacy cards and programmatic templates used a standalone printed keyword line.
+func _normalize_legacy_elusive(card: CardData) -> void:
+	if card._legacy_elusive_normalized:
+		return
+	card._legacy_elusive_normalized = true
+	for line: String in card.text_box.split("\n"):
+		if line.strip_edges() == "Elusive":
+			card.add_keyword("Elusive")
+			if "Elusive" not in card.printed_keywords:
+				card.printed_keywords.append("Elusive")
+			return
+
 # Custom deep copy method for CardData objects to replace broken duplicate() method
 func duplicateCardScript(original: CardData) -> CardData:
 	if not original:
@@ -1786,6 +1799,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	# Deep copy keywords array
 	copy._keywords = original._keywords.duplicate()
 	copy.printed_keywords = original.printed_keywords.duplicate()
+	copy._legacy_elusive_normalized = original._legacy_elusive_normalized
+	_normalize_legacy_elusive(copy)
 	
 	# Deep copy additional costs
 	var costs: Array[Dictionary] = []

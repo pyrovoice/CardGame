@@ -29,6 +29,7 @@ applyTo: "**/*.gd"
 - Keep selected live targets and explicit affected locations separate from source characteristics. Do not recover source identity from internal metadata.
 - The controller test `test_lki_effect_implementations_require_execution_context` guards this boundary.
 - Use `event.patch(changes)` to modify the current operation, or `event.replaced_with(type, arguments)` followed by `resolve_instruction(game)` to substitute a fresh instruction through the complete effect lifecycle.
+- `OperationResult.was_replaced` records replacement of that operation independently of the replacement chain's final status.
 - Derive fallback and continuation parameters through `ResolutionContext.derive_instruction`; declare shared execution metadata in its single binding schema rather than maintaining caller-specific inheritance lists. Supply operation targets, destinations and continuations explicitly.
 - Keep the bound instruction source distinct from an event's damage-attribution source. Use `event.child_event(type, arguments)` when a rule decomposes an operation and needs to preserve both.
 

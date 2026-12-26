@@ -102,6 +102,10 @@ var _tracked_exile_cards: Dictionary[CardData, Array] = {}
 var _tracked_exile_sources: Dictionary[CardData, CardData] = {}
 var _combat_columns: Dictionary[CardData, int] = {}
 var _locked_combat_zones: Array[GameZone.e] = []
+var _opponent_formation_order: Dictionary = {} # Explicit player order and its location reset revision.
+var _combat_left_reserve: Dictionary = {}
+var _combat_deployment_ends: Dictionary = {}
+var _player_placement_reservations: Dictionary[RefCounted, Dictionary] = {}
 signal combat_positions_changed(zone: GameZone.e)
 signal zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool)
 signal compartments_changed
@@ -109,14 +113,22 @@ signal game_reset
 signal player_resources_lost(amount: int)
 
 func lock_combat_positions(index: int) -> void:
+	var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
+	var opponent_zone: GameZone.e = GameZone.combat_zone_for(index, false)
+	if player_zone not in _locked_combat_zones and opponent_zone not in _locked_combat_zones \
+			and not _combat_deployment_ends.has(index):
+		# Preserve the preview's possible extent even if deployment effects
+		# remove earlier fighters, leaving legitimate gaps in the locked row.
+		_combat_deployment_ends[index] = _opponent_preview_extent(index)
 	for player_side: bool in [true, false]:
 		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
 		if zone in _locked_combat_zones:
 			continue
 		var column: int = 0
 		for card: CardData in get_cards_in_zone(zone):
-			_combat_columns[card] = column
-			column += card.get_combat_size()
+			if not _combat_columns.has(card):
+				_combat_columns[card] = column
+			column = maxi(column, _combat_columns[card] + card.get_combat_size())
 		_locked_combat_zones.append(zone)
 
 func unlock_combat_positions(index: int) -> void:
@@ -127,15 +139,140 @@ func unlock_combat_positions(index: int) -> void:
 		for card: CardData in get_cards_in_zone(zone):
 			_combat_columns.erase(card)
 		_locked_combat_zones.erase(zone)
+	_combat_left_reserve.erase(index)
+	_combat_deployment_ends.erase(index)
+	_opponent_formation_order.erase(index)
 	for player_side: bool in [true, false]:
 		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
 		combat_positions_changed.emit(zone)
+
+## Abort declaration without discarding precombat assignments or effect moves.
+## The combat controller publishes the position notifications after the phase changes.
+func release_combat_positions_for_retry(index: int) -> void:
+	for player_side: bool in [true, false]:
+		_locked_combat_zones.erase(GameZone.combat_zone_for(index, player_side))
+	_combat_deployment_ends.erase(index)
 
 func get_combat_column(card: CardData) -> int:
 	return _combat_columns.get(card, -1)
 
 func is_combat_position_locked(zone: GameZone.e) -> bool:
 	return zone in _locked_combat_zones
+
+## Include legacy, unassigned rows in the same sequential layout used by combat.
+func combat_row_columns(zone: GameZone.e) -> Dictionary:
+	var columns: Dictionary = {}
+	var cursor: int = 0
+	for card: CardData in get_cards_in_zone(zone):
+		var column: int = _combat_columns.get(card, cursor)
+		columns[card] = column
+		cursor = maxi(cursor, column + card.get_combat_size())
+	return columns
+
+func is_combat_column_free(card: CardData, zone: GameZone.e, column: int) -> bool:
+	if not GameZone.is_combat_zone(zone) or column < 0:
+		return false
+	var columns: Dictionary = combat_row_columns(zone)
+	for other: CardData in get_cards_in_zone(zone):
+		if other == card:
+			continue
+		var start: int = columns[other]
+		if column < start + other.get_combat_size() and start < column + card.get_combat_size():
+			return false
+	return true
+
+## Freeze the declared preview extent before start notifications can mutate it.
+func reserve_combat_deployment_columns(index: int, columns: Dictionary) -> void:
+	var end: int = 0
+	for fighter: CardData in columns:
+		end = maxi(end, int(columns[fighter]) + fighter.get_combat_size())
+	_combat_deployment_ends[index] = end
+
+## Upper bound for an explicit placement, including the opponent camp preview.
+func _combat_column_limit(card: CardData, zone: GameZone.e) -> int:
+	var index: int = GameZone.location_index_of(zone)
+	var end: int = maxi(_opponent_preview_extent(index), _combat_deployment_ends.get(index, 0))
+	for side: bool in [true, false]:
+		var row: Dictionary = combat_row_columns(GameZone.combat_zone_for(index, side))
+		for other: CardData in row:
+			if other != card:
+				end = maxi(end, row[other] + other.get_combat_size())
+	return end
+
+func _opponent_preview_extent(index: int) -> int:
+	var end: int = _combat_left_reserve.get(index, 0)
+	for zone: GameZone.e in [GameZone.combat_zone_for(index, false), GameZone.camp_zone_for(index, false)]:
+		for fighter: CardData in get_cards_in_zone(zone):
+			if fighter.hasType(CardData.CardType.CREATURE):
+				end += fighter.get_combat_size()
+	return end
+
+## Freeze the current implicit layout before adding an explicitly positioned fighter.
+func materialize_combat_row(zone: GameZone.e) -> void:
+	var columns: Dictionary = combat_row_columns(zone)
+	for card: CardData in columns:
+		_combat_columns[card] = columns[card]
+
+## Keep a bounded placement valid while its existing occupants are benched.
+func reserve_player_combat_placement(card: CardData, zone: GameZone.e, column: int) -> RefCounted:
+	if not is_instance_valid(card) or not GameZone.is_combat_zone(zone) or not GameZone.is_player_zone(zone) \
+			or column < 0 or not card.playerControlled or not card.hasType(CardData.CardType.CREATURE):
+		return null
+	var index: int = GameZone.location_index_of(zone)
+	if index < 0 or index >= combatLocationDatas.size():
+		return null
+	var location: CombatLocationData = get_combat_location(index)
+	var origin: GameZone.e = card.current_zone
+	if origin not in [zone, GameZone.camp_zone_for(index, true)] or card not in get_cards_in_zone(origin) \
+			or location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
+			or is_combat_position_locked(zone):
+		return null
+	var row: Dictionary = combat_row_columns(zone)
+	var source_column: int = row.get(card, -1)
+	var limit: int = _combat_column_limit(card, zone)
+	if source_column >= 0:
+		limit = maxi(limit, source_column + card.get_combat_size())
+	if column > limit:
+		return null
+	var token := RefCounted.new()
+	_player_placement_reservations[token] = {
+		"card": card, "zone": zone, "origin": origin, "revision": card.zone_revision,
+		"source_column": source_column, "column": column, "width": card.get_combat_size(),
+		"reset_revision": location.reset_revision, "generation": location.combat_generation,
+	}
+	return token
+
+func cancel_player_combat_placement(token: RefCounted) -> void:
+	_player_placement_reservations.erase(token)
+
+func commit_player_combat_placement(token: RefCounted, index: int = -1) -> bool:
+	var reservation: Dictionary = _player_placement_reservations.get(token, {})
+	_player_placement_reservations.erase(token)
+	if reservation.is_empty():
+		return false
+	var card: CardData = reservation["card"]
+	var zone: GameZone.e = reservation["zone"]
+	var origin: GameZone.e = reservation["origin"]
+	var column: int = reservation["column"]
+	var location: CombatLocationData = get_combat_location(GameZone.location_index_of(zone))
+	if not is_instance_valid(card) or card.current_zone != origin or card not in get_cards_in_zone(origin) \
+			or card.zone_revision != reservation["revision"] or not card.playerControlled \
+			or not card.hasType(CardData.CardType.CREATURE) or card.get_combat_size() != reservation["width"] \
+			or location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
+			or location.reset_revision != reservation["reset_revision"] \
+			or location.combat_generation != reservation["generation"] or is_combat_position_locked(zone) \
+			or not is_combat_column_free(card, zone, column):
+		return false
+	if origin == zone:
+		var columns: Dictionary = combat_row_columns(zone)
+		if columns.get(card, -1) != reservation["source_column"]:
+			return false
+		materialize_combat_row(zone)
+		if columns[card] != column:
+			_combat_columns[card] = column
+			combat_positions_changed.emit(zone)
+		return true
+	return _commit_card_to_zone(card, zone, index, column, false) >= 0
 
 func get_available_combat_columns(card: CardData, zone: GameZone.e) -> Array[int]:
 	var result: Array[int] = []
@@ -319,6 +456,7 @@ func reset_game():
 
 func reset_combat_resolution_flags():
 	"""Reset all combat resolution flags at start of turn"""
+	_player_placement_reservations.clear()
 	for index: int in range(combatLocationDatas.size()):
 		unlock_combat_positions(index)
 		var c: CombatLocationData = combatLocationDatas[index]
@@ -458,7 +596,8 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 			return -1
 	# Add to zone array
 	# Insert at specified index or append to end
-	if zone in _locked_combat_zones:
+	if zone in _locked_combat_zones or (GameZone.is_combat_zone(zone) and combat_column >= 0):
+		materialize_combat_row(zone)
 		var column: int = 0
 		for existing: CardData in get_cards_in_zone(zone):
 			column = maxi(column, _combat_columns[existing] + existing.get_combat_size())
@@ -538,7 +677,8 @@ func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat
 	if not _cards_by_zone.has(to_zone):
 		push_error("GameData.move_card: Cannot move to UNKNOWN or invalid zone")
 		return -1
-	if combat_column >= 0 and combat_column not in get_available_combat_columns(card_data, to_zone):
+	if combat_column >= 0 and (not is_combat_column_free(card_data, to_zone, combat_column) \
+			or combat_column > _combat_column_limit(card_data, to_zone)):
 		push_warning("GameData.move_card: selected combat column is no longer available")
 		return -1
 	if card_data.current_zone == GameZone.e.UNKNOWN:
@@ -928,6 +1068,9 @@ func duplicate_state() -> GameData:
 		copied_lieutenant.lieutenant_wins = lieutenant.lieutenant_wins
 	copy._combat_columns = _combat_columns.duplicate()
 	copy._locked_combat_zones = _locked_combat_zones.duplicate()
+	copy._opponent_formation_order = _opponent_formation_order.duplicate(true)
+	copy._combat_left_reserve = _combat_left_reserve.duplicate()
+	copy._combat_deployment_ends = _combat_deployment_ends.duplicate()
 	
 	# Deep copy all zone arrays
 	for zone in _cards_by_zone:

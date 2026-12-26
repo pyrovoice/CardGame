@@ -30,7 +30,7 @@ Player counterplay: Remove cards from graveyards to reduce danger level
 
 MAIN CARDS:
 - Cultists: Worship death, enable graveyard strategy
-- Graveyard-stealing creature: Elusive, placed at end of combat row, steals random creature from player's graveyard if it survives combat
+- Graveyard-stealing creature: Elusive, can only be blocked by Elusive creatures, steals random creature from player's graveyard if it survives combat
 - Mill spells: Put top X cards from opponent deck into graveyard, conditional effects based on graveyard size
 - Skeleton generators: Create basic 1/1 or 2/1 token units
 - Threshold cards: Stronger effects if graveyard has 5+, 10+, etc. creatures

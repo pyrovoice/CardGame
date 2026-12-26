@@ -71,8 +71,10 @@ var location_choice: String = ""
 var general_timing: String = "BeforeLieutenants"
 # Keyword abilities (separate from complex abilities)
 var _keywords: Array[String] = []  # Simple keywords like "Flying", "Spellshield"
-# Currently retained intrinsic K: entries; gameplay continues to use _keywords.
+# Currently retained intrinsic keywords; gameplay continues to use _keywords.
 var printed_keywords: Array[String] = []
+# Copies must not reinterpret unchanged text after an intrinsic keyword is removed.
+var _legacy_elusive_normalized: bool = false
 # Additional costs beyond gold cost (sacrifice, replace, etc.)
 var additionalCosts: Array[Dictionary] = []
 var display_values: Array[Dictionary] = []
@@ -166,7 +168,7 @@ func _hand_group_state() -> Array:
 		refresh_remaining, is_extra_deck_slot, _types, _subtypes, _power, _toughness,
 		power_is_x, toughness_is_x, power_x_coefficient, toughness_x_coefficient, power, toughness,
 		text_box, text_box_small, spell_effects,
-		location_choice, general_timing, _keywords, printed_keywords, additionalCosts,
+		location_choice, general_timing, _keywords, printed_keywords, _legacy_elusive_normalized, additionalCosts,
 		castingConditions, location_background, playerControlled, playerOwned, lieutenant_role,
 		played_by_general, casting_location, hasAttackedThisTurn, isToken,
 		last_battlefield_location, current_zone, damage, is_facedown, _original_stats]
@@ -791,6 +793,8 @@ func add_keyword(keyword: String):
 
 func remove_keyword(keyword: String) -> void:
 	"""Remove the base keyword and any keyword grants currently on this card."""
+	if keyword == "Elusive":
+		_legacy_elusive_normalized = true
 	var changed: bool = _keywords.has(keyword)
 	_keywords.erase(keyword)
 	printed_keywords.erase(keyword)

@@ -353,7 +353,7 @@ func present_combat_placement(session: InteractionCoordinator.Session, card: Car
 		indicator.setup(column, card.get_combat_size())
 		grid.add_child(indicator)
 		indicator.position = Vector3((column + (card.get_combat_size() - 1) / 2.0) * grid.spacing,
-			0.16, (column / grid.grid_size_x) * grid.spacing)
+			0.16, 0.0)
 		indicator.update_overflow()
 		combat_slot_indicators.append(indicator)
 	_game.game_view.refresh_overflow_grid(grid)

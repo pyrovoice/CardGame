@@ -11,6 +11,8 @@ var card: CardData
 var source_zone: GameZone.e
 var source_revision: int
 var destination: GameZone.e
+var combat_column: int = -1
+var placement_snapshot: Dictionary = {}
 var kind: Kind
 var ability: ActivatedAbility
 var status: Status = Status.QUEUED

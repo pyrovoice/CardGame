@@ -33,6 +33,7 @@ applyTo: "Cards/**/*.txt"
 - Executable examples and regression tests: `Test/ControllerTestManager.gd` and other focused tests in `Test/`.
 
 Engine-only configuration is not automatically supported card syntax. For delayed effects, trace the DSL through the adapter to the wrapper and nested effect, including when values are bound and when targets are revalidated.
+Prefer `K:Elusive`; a standalone `Elusive` line in `CardText` is also recognized for legacy cards. Other mentions of the word do not grant the keyword.
 `CreateDelayedEffect` accepts `RemoveOnCapture$ True` or `False` (default `False`) to expire the effect when its bound location is captured.
 Its `TriggerValid$` controller criteria (`YouCtrl`, `OppCtrl`) use the lingering effect's registered controller, not the source card's owner or later controller. Death candidates use their battlefield exit snapshot.
 

@@ -310,19 +310,15 @@ func _combat_revision_is_current(location_index: int, expected_revision: int, ex
 func _resolve_strike(attacker: CardData, targets: Array[CardData], player_side: bool,
 		location_index: int, expected_revision: int, expected_generation: int) -> void:
 	if targets.is_empty():
-		var defender: CardData = _find_defender(attacker, location_index)
 		if not _combat_revision_is_current(location_index, expected_revision, expected_generation):
 			return
-		if defender:
-			await resolve_defender_block(attacker, defender, location_index, player_side, expected_revision, expected_generation)
-		else:
-			_game.presentation.record_combat_hit(attacker, null)
-			await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
-				"LocationIndex": location_index, "NumDamage": attacker.power,
-				"PlayerDamage": player_side, "Cause": "Combat"
-			}, attacker), _game)
-			if not _game.is_gameplay_cancelled() and _combat_revision_is_current(location_index, expected_revision, expected_generation):
-				await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)
+		_game.presentation.record_combat_hit(attacker, null)
+		await _game.event_resolver.resolve(GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
+			"LocationIndex": location_index, "NumDamage": attacker.power,
+			"PlayerDamage": player_side, "Cause": "Combat"
+		}, attacker), _game)
+		if not _game.is_gameplay_cancelled() and _combat_revision_is_current(location_index, expected_revision, expected_generation):
+			await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)
 		return
 	var damage: int = attacker.power
 	_game.event_batch_depth += 1
@@ -373,44 +369,3 @@ func _resolve_trample(event: GameEventScript, blocker: CardData, player_side: bo
 				"PlayerDamage": player_side, "Cause": "Combat"
 			}, event.source), _game)
 		return
-
-func _find_defender(attacker: CardData, location_index: int) -> CardData:
-	var context: Dictionary = {"attacking_card": attacker, "location_index": location_index}
-	for replacement: ReplacementEffect in _game.replacements._replacement_effects:
-		if replacement.applies_to(EffectType.Type.CREATURE_ATTACK, context, _game):
-			replacement.mark_applied()
-			var modified: Dictionary = replacement.apply_modification(context, _game)
-			if modified.get("event_was_replaced", false):
-				return modified.get("blocking_card")
-	return null
-
-func resolve_defender_block(attacker: CardData, defender: CardData, location_index: int = -1,
-		player_side: bool = true, expected_revision: int = -1, expected_generation: int = -1) -> void:
-	# Legacy callers supply only the fighters. Snapshot the attacking row.
-	if location_index < 0:
-		var attacker_zone: GameZone.e = _game.game_data.get_card_zone(attacker)
-		location_index = GameZone.location_index_of(attacker_zone)
-		player_side = attacker_zone in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3]
-	_game.presentation.record_combat_hit(attacker, defender)
-	_game.presentation.record_combat_hit(defender, attacker)
-	var attacker_damage: int = attacker.power
-	var defender_damage: int = defender.power
-	_game.event_batch_depth += 1
-	var counterstrike: GameEventScript = GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
-		"Targets": [attacker], "NumDamage": defender_damage, "Cause": "Combat"
-	}, defender)
-	await _game.event_resolver.resolve(counterstrike, _game)
-	if not _game.is_gameplay_cancelled() and _combat_revision_is_current(location_index, expected_revision, expected_generation):
-		await _resolve_trample(counterstrike, attacker, not player_side, location_index)
-		await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, defender)
-	if not _game.is_gameplay_cancelled() and _combat_revision_is_current(location_index, expected_revision, expected_generation):
-		var strike: GameEventScript = GameEventScript.new(EffectType.Type.DEAL_DAMAGE, {
-			"Targets": [defender], "NumDamage": attacker_damage, "Cause": "Combat"
-		}, attacker)
-		await _game.event_resolver.resolve(strike, _game)
-		if not _game.is_gameplay_cancelled() and _combat_revision_is_current(location_index, expected_revision, expected_generation):
-			await _resolve_trample(strike, defender, player_side, location_index)
-			await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)
-	_game.event_batch_depth -= 1
-	if not _game.is_gameplay_cancelled():
-		await _game.resolve_queue()

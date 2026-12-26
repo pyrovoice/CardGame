@@ -3,6 +3,8 @@ class_name CombatSlotIndicator
 
 var column: int
 var slot_width: int = 1
+var is_drag_preview: bool = false
+var is_unopposed: bool = false
 var _visual: MeshInstance3D
 var _clip_material: ShaderMaterial
 
@@ -33,6 +35,23 @@ func setup(slot_column: int, width: int) -> void:
 	collision.shape = box
 	add_child(collision)
 
+func configure_drag_preview(unopposed: bool) -> void:
+	is_drag_preview = true
+	is_unopposed = unopposed
+	var plane: PlaneMesh = PlaneMesh.new()
+	plane.size = Vector2(0.55 + (slot_width - 1) * 0.6 + 0.12, 1.01)
+	_visual.mesh = plane
+	_clip_material = ShaderMaterial.new()
+	_clip_material.shader = preload("res://Assets/shaders/combat_slot_glow.gdshader")
+	_clip_material.set_shader_parameter("unopposed", unopposed)
+	_clip_material.set_shader_parameter("rectangle_size", plane.size - Vector2.ONE * 0.12)
+	_visual.material_override = _clip_material
+	set_targeted(false)
+
+func set_targeted(targeted: bool) -> void:
+	if is_drag_preview and is_instance_valid(_visual):
+		_visual.visible = targeted
+
 func get_overflow_end_column() -> int:
 	return column + slot_width
 
@@ -45,6 +64,8 @@ func _process(_delta: float) -> void:
 
 func update_overflow() -> void:
 	var grid: GridContainer3D = get_parent() as GridContainer3D
+	if is_drag_preview and _clip_material:
+		_clip_material.set_shader_parameter("clip_enabled", grid != null and grid.overflow_window != null)
 	if not grid or not grid.overflow_window or not is_instance_valid(_visual):
 		return
 	position.x = (column + (slot_width - 1) / 2.0 - grid.overflow_window.visual_offset) * grid.spacing

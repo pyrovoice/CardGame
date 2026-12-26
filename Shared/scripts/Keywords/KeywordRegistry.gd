@@ -17,7 +17,6 @@ static func _register_all() -> void:
 	_add(ElusiveKeyword.new())
 	_add(FleetingKeyword.new())
 	_add(RecycleKeyword.new())
-	_add(DefenderKeyword.new())
 	_add(ExhaustKeyword.new())
 	_add(SurvivorKeyword.new())
 

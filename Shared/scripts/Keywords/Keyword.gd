@@ -34,6 +34,5 @@ func configure_existing_abilities(_card: CardData) -> void:
 
 ## Override to detect this keyword from sources other than card._keywords.
 ## Default: check whether get_keyword_name() is in card._keywords.
-## Example override: ElusiveKeyword checks card.text_box instead.
 func should_register_for(card: CardData) -> bool:
 	return get_keyword_name() in card._keywords

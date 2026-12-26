@@ -22,14 +22,11 @@ class LingeringOriginProbe extends GameScenePresentation:
 		return origin
 
 class FormationSelectionProbe extends CombatController:
-	var excluded: CardData
 	var requests: int = 0
 
-	func get_opponent_combat_formation(index: int) -> Array[CardData]:
+	func get_declaration_snapshot(index: int) -> Dictionary:
 		requests += 1
-		var result: Array[CardData] = super.get_opponent_combat_formation(index)
-		result.erase(excluded)
-		return result
+		return super.get_declaration_snapshot(index)
 
 class CastingPresentationProbe extends GameScenePresentation:
 	var preparations: Array[CardData] = []
@@ -4757,7 +4754,7 @@ func _preview_matches_frontline(card: CardData, index: int, column: int) -> bool
 	var zone: CombatZone = game.game_view.combat_zones[index]
 	var view: Card = game.game_view.get_card_view(card)
 	var expected := Vector3((column + (card.get_combat_size() - 1) / 2.0) * zone.opponent_side.spacing,
-		0.1, (column / zone.opponent_side.grid_size_x) * zone.opponent_side.spacing)
+		0.1, 0.0)
 	return view.global_position.is_equal_approx(zone.opponent_side.to_global(expected)) \
 		and view.card_representation.position.is_zero_approx()
 
@@ -4846,34 +4843,34 @@ func test_mixed_formation_preview_matches_actual_deployment() -> bool:
 		and _formation_test_camp_slot(tail, 0, 2) and _preview_matches_frontline(other, 1, 0),
 		"Deployment must leave noncreatures in camp and other locations untouched")
 
-func test_mixed_formation_preview_requests_controller_selection() -> bool:
-	var camp_zone: GameZone.e = GameZone.camp_zone_for(0, false)
+func test_mixed_formation_preview_uses_snapshot_and_deploys_all_eligible_opponents() -> bool:
+	var camp_zone: GameZone.e = GameZone.battlefield_zone_for(0, false)
 	var relic: CardData = _formation_test_relic("Selection relic", camp_zone)
-	var excluded: CardData = createCardFromName("Goblin", camp_zone, false)
-	var fighter: CardData = createCardFromName("Goblin", camp_zone, false)
+	var first: CardData = _assignment_view_fixture(camp_zone, false)
+	var fighter: CardData = _assignment_view_fixture(camp_zone, false)
+	first.power = 0
+	fighter.power = 0
 	var original: CombatController = game.runtime.combat
 	var probe := FormationSelectionProbe.new(game.runtime)
 	game.runtime.combat = probe
 	await _wait_for_formation_preview()
-	var initial: bool = _preview_matches_frontline(excluded, 0, 0) and _preview_matches_frontline(fighter, 0, 1)
-	var previous_requests: int = probe.requests
-	# Simulate a controller eligibility decision without changing card types or zones.
-	probe.excluded = excluded
-	await _wait_for_formation_preview()
-	var requested: bool = probe.requests > previous_requests
-	var selected: bool = _formation_test_camp_slot(relic, 0, 0) \
-		and _formation_test_camp_slot(excluded, 0, 1) and _preview_matches_frontline(fighter, 0, 0)
-	await game.declare_attackers_for_zone(GameZone.combat_zone_for(0, true))
-	await _wait_for_formation_preview()
-	var deployed: bool = fighter.current_zone == GameZone.combat_zone_for(0, false) \
-		and game.game_data.get_combat_column(fighter) == 0 \
-		and excluded.current_zone == camp_zone and relic.current_zone == camp_zone
+	var initial: bool = _formation_test_camp_slot(relic, 0, 0) \
+		and _preview_matches_frontline(first, 0, 0) and _preview_matches_frontline(fighter, 0, 1)
+	var requested: bool = probe.requests > 0
+	var reordered: bool = game.game_view.reorder_draft_opponent(first, fighter)
+	var attacks: Array[CardData] = []
+	game.attack_declared.connect(func(card: CardData) -> void: attacks.append(card))
+	var command: PlayerCommand = game.submit_player_combat(GameZone.battlefield_zone_for(0, true))
+	await _wait_for_formation_command(command)
+	var deployed: bool = str(command.formation_result.get("status")) == "COMMITTED" \
+		and attacks == [fighter, first] and first.current_zone == camp_zone \
+		and fighter.current_zone == camp_zone and relic.current_zone == camp_zone
 	game.runtime.combat = original
-	if not assert_test_true(initial and requested, "Preview must request the controller's formation while idle"):
+	if not assert_test_true(initial and requested and reordered,
+			"Preview must read the authoritative eligible roster while keeping its arrangement local"):
 		return false
-	if not assert_test_true(selected, "A changed controller selection must update preview even without model events"):
-		return false
-	return assert_test_true(deployed, "Real deployment must honor the same controller selection as the preview")
+	return assert_test_true(deployed,
+		"Declaration must deploy every eligible opponent in the submitted order without moving physical zones")
 
 func test_mixed_formation_preview_silent_type_changes_and_combat_states() -> bool:
 	var camp_zone: GameZone.e = GameZone.camp_zone_for(2, false)
@@ -5134,87 +5131,426 @@ func _wait_for_combat_slot_indicators() -> void:
 			break
 		await game.get_tree().process_frame
 
-func test_movement_retreat_updates_view_without_gameplay_zone_event() -> bool:
-	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+func test_visual_draft_placement_and_bench_do_not_move_model_or_publish_events() -> bool:
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(0, true)
+	var card: CardData = _assignment_view_fixture(battlefield)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	await _wait_for_formation_preview()
 	var view: Card = game.game_view.get_card_view(card)
+	var revision: int = card.zone_revision
 	var changes: Array = []
 	var observer: Callable = func(moved: CardData, from_zone: GameZone.e, to_zone: GameZone.e) -> void:
 		if moved == card:
 			changes.append([from_zone, to_zone])
 	game.card_changed_zones.connect(observer)
-	await game.execute_move_card(card, GameZone.e.COMBAT_PLAYER_1)
+	var placed: bool = game.game_view.place_draft_player(card, 0, 0)
 	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[0].ally_side.card_views,
-			"Deployment must update the visible combat container"):
+			"Draft placement must move only the view into the combat row"):
 		game.card_changed_zones.disconnect(observer)
 		return false
-	await game.execute_move_card(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var benched: bool = game.game_view.bench_draft_player(card, 0)
 	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[0].ally_camp.card_views,
-			"Retreat must update the visible camp container even without a gameplay event"):
+			"Removing a draft combatant must return only its view to the bench"):
 		game.card_changed_zones.disconnect(observer)
 		return false
-	await game.execute_move_card(card, GameZone.e.LOCATION_2_PLAYER_CAMP)
 	game.card_changed_zones.disconnect(observer)
-	if not assert_test_true(view.get_parent() == game.game_view.combat_zones[1].ally_camp.card_views,
-			"Cross-location movement must update the destination view"):
-		return false
-	return assert_test_equal(changes, [[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.COMBAT_PLAYER_1],
-		[GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_2_PLAYER_CAMP]],
-		"Deployment and cross-location movement publish, while same-location retreat only updates the view")
+	return assert_test_true(placed and benched and changes.is_empty() and card.current_zone == battlefield
+		and card.zone_revision == revision and not card.hasAttackedThisTurn
+		and game.runtime.combat.get_combatants(0, true).is_empty()
+		and not game.has_pending_player_command(card),
+		"Editing a draft must not move the model, publish events, mark attacks or queue a command")
 
-func test_player_advance_selects_clickable_gap_in_started_combat() -> bool:
-	var first: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
-	var last: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
-	var incoming: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
-	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_2)
-	await game.execute_move_card(first, GameZone.e.GRAVEYARD_PLAYER)
-	var command: PlayerCommand = game.submit_player_drop(incoming, game.game_view.combat_zones[1])
-	await _wait_for_combat_slot_indicators()
-	var indicators: Array[CombatSlotIndicator] = game.prompts.combat_slot_indicators.duplicate()
-	if not assert_test_equal(indicators.size(), 2, "Movement must show a clickable gap and a rightmost slot"):
+func test_declaration_projects_backend_combatants_not_later_local_draft_changes() -> bool:
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(0, true)
+	var incoming: CardData = _assignment_view_fixture(battlefield)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	await _wait_for_formation_preview()
+	var view: Card = game.game_view.get_card_view(incoming)
+	if not assert_test_true(game.game_view.place_draft_player(incoming, 0, 0),
+			"The fixture must draft its player combatant"):
 		return false
-	if not assert_test_equal([indicators[0].column, indicators[1].column], [0, 2], "Indicators must exactly represent legal combat columns"):
+	var command: PlayerCommand = game.submit_player_combat(battlefield)
+	await _wait_for_formation_command(command)
+	if not assert_test_true(str(command.formation_result.get("status")) == "COMMITTED"
+			and command.formation["player_columns"].get(incoming) == 0,
+			"Declaration must submit the copied local formation through the command queue"):
 		return false
-	if not assert_test_true(indicators[0].visible and indicators[0].get_child(0) is MeshInstance3D, "Empty slots must have visible rectangle geometry"):
+	# A stale local layout must never override committed backend combatants.
+	game.game_view.get_formation_draft(0).player_columns.clear()
+	game.game_view.project_formation(0)
+	await _wait_for_formation_preview()
+	return assert_test_true(is_instance_valid(view) and game.game_view.get_card_view(incoming) == view
+			and incoming.current_zone == battlefield
+			and game.runtime.combat.get_combatants(0, true).get(incoming) == 0
+			and view.get_parent() == game.game_view.combat_zones[0].ally_side.card_views,
+			"The final view must follow committed combatants, while the physical battlefield stays unchanged")
+
+func test_player_drag_assigns_specific_opponent_before_combat() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Formation fighter\nTypes:Creature\nPower:1\nToughness:10")
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(1, true)
+	var incoming: CardData = game.runtime.createCardData(template, battlefield, true)
+	game.runtime.createCardData(template, GameZone.battlefield_zone_for(1, false), false)
+	game.runtime.createCardData(template, GameZone.battlefield_zone_for(1, false), false)
+	await _wait_for_formation_preview()
+	var input: PlayerControl = game.player_control
+	var view: Card = game.game_view.get_card_view(incoming)
+	input._begin_press(view, Vector2.ZERO)
+	input._try_start_drag(Vector2(20, 0))
+	var selected: CombatSlotIndicator
+	var grid: GridContainer3D = game.game_view.combat_zones[1].ally_side
+	for indicator: CombatSlotIndicator in input._assignment_indicators:
+		if indicator.get_parent() == grid and indicator.column == 1:
+			selected = indicator
+			break
+	if not assert_test_not_null(selected, "Dragging must expose a position in front of the second opponent"):
+		input.cancel_player_drag()
 		return false
-	await game.get_tree().physics_frame
-	var camera: Camera3D = game.player_control.camera
-	var ray := PhysicsRayQueryParameters3D.create(camera.global_position, indicators[0].global_position)
-	ray.collide_with_areas = true
-	ray.collide_with_bodies = true
-	ray.collision_mask = 1
-	var hit: Dictionary = camera.get_world_3d().direct_space_state.intersect_ray(ray)
-	if not assert_test_equal(hit.get("collider"), indicators[0], "The visible gap must be ray-clickable, not hidden behind the battlefield's collision"):
+	var screen_position: Vector2 = input.camera.unproject_position(selected.global_position)
+	for indicator: CombatSlotIndicator in input._assignment_indicators:
+		if not assert_test_false(indicator._visual.visible,
+				"Valid destinations must not show persistent outlines during dragging"):
+			input.cancel_player_drag()
+			return false
+	input._update_drop_preview(screen_position, true)
+	if not assert_test_true(selected._visual.visible and not selected.is_unopposed,
+			"Hovering a precise opposed destination must show its rectangular glow"):
+		input.cancel_player_drag()
 		return false
-	if not assert_test_equal(incoming.current_zone, GameZone.e.LOCATION_2_PLAYER_CAMP, "Movement must wait for the click before applying"):
+	for indicator: CombatSlotIndicator in input._assignment_indicators:
+		if indicator != selected and not assert_test_false(indicator._visual.visible,
+				"Only the precisely hovered destination may glow"):
+			input.cancel_player_drag()
+			return false
+	input._update_drop_preview(Vector2(-100, -100), true)
+	if not assert_test_false(selected._visual.visible,
+			"Leaving valid destinations must clear the hover glow"):
+		input.cancel_player_drag()
 		return false
-	game.player_control.leftClick.emit(indicators[0])
+	if not assert_test_equal(input._assignment_indicator_at_screen_position(screen_position), selected,
+			"The projected position must select the matching slot"):
+		input.cancel_player_drag()
+		return false
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.position = screen_position
+	input._unhandled_input(release)
 	for attempt: int in range(120):
+		if not game.has_pending_player_command(incoming):
+			break
+		await game.get_tree().process_frame
+	if not assert_test_true(incoming.current_zone == battlefield
+			and game.game_view.get_formation_draft(1).player_columns.get(incoming) == 1
+			and game.runtime.combat.get_combatants(1, true).is_empty()
+			and not game.has_pending_player_command(incoming),
+			"One drag must change only the local draft and its view"):
+		return false
+	return assert_test_true(input._assignment_indicators.is_empty() and not game.interactions.is_busy(),
+		"Finishing the drag must remove its indicators without opening a placement prompt")
+
+func _assignment_view_fixture(zone: GameZone.e, player_side: bool = true) -> CardData:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Assignment view fixture\nTypes:Creature\nPower:1\nToughness:10")
+	return game.runtime.createCardData(template, zone, player_side)
+
+func _wait_for_formation_command(command: PlayerCommand) -> void:
+	for attempt: int in range(240):
 		if command.status not in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
 			break
 		await game.get_tree().process_frame
-	if not assert_test_equal(command.status, PlayerCommand.Status.COMPLETED, "Clicking the actual slot must complete the queued advance"):
+
+func _begin_assignment_view_drag(card: CardData, column: int) -> CombatSlotIndicator:
+	var input: PlayerControl = game.player_control
+	input._begin_press(game.game_view.get_card_view(card), Vector2.ZERO)
+	input._try_start_drag(Vector2(20, 0))
+	var grid: GridContainer3D = game.game_view.combat_zones[
+		GameZone.location_index_of(card.current_zone)].ally_side
+	for indicator: CombatSlotIndicator in input._assignment_indicators:
+		if indicator.get_parent() == grid and indicator.column == column:
+			return indicator
+	return null
+
+func _release_assignment_view_drag(card: CardData, target: CombatSlotIndicator) -> void:
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.position = game.player_control.camera.unproject_position(target.global_position)
+	game.player_control._unhandled_input(release)
+	for attempt: int in range(120):
+		if not game.has_pending_player_command(card):
+			break
+		await game.get_tree().process_frame
+
+func test_unopposed_drag_destination_uses_hover_only_blue_line_and_preserves_prompts() -> bool:
+	var scout: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, true))
+	await _wait_for_formation_preview()
+	var slot: CombatSlotIndicator = _begin_assignment_view_drag(scout, 0)
+	if not assert_test_not_null(slot, 	"The unit must have a direct-attack destination when no opponents are present"):
+		game.player_control.cancel_player_drag()
 		return false
-	if not assert_test_equal(game.game_data.get_combat_column(incoming), 0, "The creature must occupy the clicked gap, not append"):
+	if not assert_test_true(slot.is_unopposed and not slot._visual.visible
+			and slot._clip_material.get_shader_parameter("unopposed") == true,
+			"An unopposed destination must use the blue-line shader mode, initially hidden"):
+		game.player_control.cancel_player_drag()
 		return false
-	if not assert_test_equal(game.game_data.get_combat_column(last), 1, "Choosing a gap must not shift other fighters"):
+	game.player_control._update_drop_preview(
+		game.player_control.camera.unproject_position(slot.global_position), true)
+	if not assert_test_true(slot._visual.visible,
+			"The destination rectangle and additional direct-attack line must appear only on hover"):
+		game.player_control.cancel_player_drag()
 		return false
-	if not assert_test_true(game.game_view.get_card_view(incoming).position.is_equal_approx(Vector3(0, 0.1, 0)), "The view must use the chosen slot"):
+	game.player_control.cancel_player_drag()
+	var prompt := CombatSlotIndicator.new()
+	prompt.setup(0, 1)
+	var visible_prompt: bool = prompt._visual.visible and not prompt.is_drag_preview
+	prompt.set_targeted(false)
+	visible_prompt = visible_prompt and prompt._visual.visible
+	prompt.queue_free()
+	return assert_test_true(visible_prompt,
+		"Ordinary non-drag placement prompts must retain their visible clickable outlines")
+
+func test_giant_drag_replaces_both_occupied_friendly_positions() -> bool:
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(0, true)
+	var first: CardData = _assignment_view_fixture(battlefield)
+	var second: CardData = _assignment_view_fixture(battlefield)
+	var giant: CardData = _assignment_view_fixture(battlefield)
+	giant.add_keyword("Giant")
+	_assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	await _wait_for_formation_preview()
+	if not assert_test_true(game.game_view.place_draft_player(first, 0, 0)
+			and game.game_view.place_draft_player(second, 0, 1),
+			"The fixture must draft both occupied destinations"):
 		return false
-	return assert_test_true(game.prompts.combat_slot_indicators.is_empty() and not game.interactions.is_busy(), "Slot outlines and input ownership must be removed after completion")
+	await _wait_for_formation_preview()
+	var slot: CombatSlotIndicator = _begin_assignment_view_drag(giant, 0)
+	if not assert_test_not_null(slot, "A Giant must expose a destination spanning both friendly occupants"):
+		game.player_control.cancel_player_drag()
+		return false
+	if not assert_test_equal(slot.slot_width, 2, "The replacement destination must span both columns"):
+		game.player_control.cancel_player_drag()
+		return false
+	await _release_assignment_view_drag(giant, slot)
+	var columns: Dictionary = game.game_view.get_formation_draft(0).player_columns
+	if not assert_test_true(giant.current_zone == battlefield and first.current_zone == battlefield
+			and second.current_zone == battlefield and columns.get(giant) == 0
+			and not columns.has(first) and not columns.has(second)
+			and game.runtime.combat.get_combatants(0, true).is_empty(),
+			"One precise drag must draft the Giant and bench both overlapped units without moving the model"):
+		return false
+	return assert_test_true(
+		game.game_view.get_card_view(first).get_parent() == game.game_view.combat_zones[0].ally_camp.card_views
+		and game.game_view.get_card_view(second).get_parent() == game.game_view.combat_zones[0].ally_camp.card_views
+		and game.player_control._assignment_indicators.is_empty() and not game.interactions.is_busy(),
+		"Replacement must update both displaced views and finish without a placement prompt")
+
+func test_assigned_unit_drag_moves_to_occupied_friendly_position() -> bool:
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(1, true)
+	var moving: CardData = _assignment_view_fixture(battlefield)
+	var displaced: CardData = _assignment_view_fixture(battlefield)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(1, false), false)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(1, false), false)
+	await _wait_for_formation_preview()
+	if not assert_test_true(game.game_view.place_draft_player(moving, 1, 0)
+			and game.game_view.place_draft_player(displaced, 1, 1), "The fixture must draft both units"):
+		return false
+	await _wait_for_formation_preview()
+	var slot: CombatSlotIndicator = _begin_assignment_view_drag(moving, 1)
+	if not assert_test_not_null(slot, "Dragging an assigned unit must expose occupied replacement destinations"):
+		game.player_control.cancel_player_drag()
+		return false
+	await _release_assignment_view_drag(moving, slot)
+	var columns: Dictionary = game.game_view.get_formation_draft(1).player_columns
+	if not assert_test_true(moving.current_zone == battlefield and displaced.current_zone == battlefield
+			and columns.get(moving) == 1 and not columns.has(displaced)
+			and not game.has_pending_player_command(moving),
+			"A drafted combat-row drag must replace the occupant locally rather than submit movement"):
+		return false
+	return assert_test_true(
+		game.game_view.get_card_view(moving).get_parent() == game.game_view.combat_zones[1].ally_side.card_views
+		and game.game_view.get_card_view(displaced).get_parent() == game.game_view.combat_zones[1].ally_camp.card_views,
+		"Reassignment must preserve the moving unit's combat-row view and retreat the displaced view")
+
+func test_invalid_formation_start_shows_floating_error_over_combat_button() -> bool:
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(2, true)
+	var blocker: CardData = _assignment_view_fixture(battlefield)
+	var direct: CardData = _assignment_view_fixture(battlefield)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(2, false), false)
+	await _wait_for_formation_preview()
+	if not assert_test_true(game.game_view.place_draft_player(blocker, 2, 0)
+			and game.game_view.place_draft_player(direct, 2, 1)
+			and game.game_view.bench_draft_player(blocker, 2),
+			"Draft editing must permit removing a blocker while leaving a direct attacker"):
+		return false
+	var before: Dictionary = game.game_view.capture_formation(2)
+	var command: PlayerCommand = game.submit_player_combat(battlefield)
+	await _wait_for_formation_command(command)
+	if not assert_test_true(command.status == PlayerCommand.Status.REJECTED
+			and str(command.formation_result.get("status")) == "RULE_INVALID"
+			and not game.game_data.get_combat_location(2).isCombatStarted
+			and game.game_view.capture_formation(2) == before
+			and game.game_view.get_card_view(direct).get_parent() == game.game_view.combat_zones[2].ally_side.card_views,
+			"Rule-invalid declaration must reject without starting combat or discarding its visual draft"):
+		return false
+	var button_position: Vector3 = game.game_view.combat_zones[2].resolve_fight_button.global_position
+	for child: Node in game.get_children():
+		if child is Label3D and (child as Label3D).text == str(command.formation_result.get("reason", command.reason)):
+			var position: Vector3 = (child as Label3D).global_position
+			if absf(position.x - button_position.x) < 0.01 \
+					and absf(position.z - button_position.z) < 0.01 and position.y > button_position.y:
+				return assert_test_false(game.game_view.has_blocking_presentation(),
+					"Floating rejection feedback must not block correction of the formation")
+	return assert_test_true(false, "The rejection must display floating error text over the combat button")
+
+func test_stale_declaration_refreshes_only_affected_location_from_authoritative_state() -> bool:
+	var first: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, true))
+	var other: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(1, true))
+	_assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(1, false), false)
+	await _wait_for_formation_preview()
+	if not assert_test_true(game.game_view.place_draft_player(first, 0, 0)
+			and game.game_view.place_draft_player(other, 1, 0), "Both locations must have independent drafts"):
+		return false
+	var old_revision: Variant = game.game_view.get_formation_draft(0).revision
+	var other_formation: Dictionary = game.game_view.capture_formation(1)
+	var newcomer: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	# Simulate submission racing a roster invalidation, without changing model data.
+	var draft: GameView.FormationDraft = game.game_view.get_formation_draft(0)
+	draft.revision = old_revision
+	draft.player_columns[first] = 0
+	var command: PlayerCommand = game.submit_player_combat(GameZone.battlefield_zone_for(0, true))
+	await _wait_for_formation_command(command)
+	var snapshot: Dictionary = game.runtime.combat.get_declaration_snapshot(0)
+	var refreshed: Dictionary = game.game_view.capture_formation(0)
+	return assert_test_true(str(command.formation_result.get("status")) == "STALE_OR_IMPOSSIBLE"
+			and refreshed["revision"] == snapshot["revision"] and refreshed["player_columns"].is_empty()
+			and refreshed["opponent_columns"] == snapshot["opponent_columns"]
+			and refreshed["opponent_columns"].has(newcomer)
+			and game.game_view.get_card_view(first).get_parent() == game.game_view.combat_zones[0].ally_camp.card_views
+			and game.game_view.capture_formation(1) == other_formation
+			and not game.game_data.get_combat_location(0).isCombatStarted,
+			"A stale declaration must rebuild from the model without preserving stale selections or erasing another location")
+
+func test_player_drag_reorders_opponent_preview_before_combat() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Opponent fighter\nTypes:Creature\nPower:1\nToughness:10")
+	var first: CardData = game.runtime.createCardData(template, GameZone.battlefield_zone_for(0, false), false)
+	var second: CardData = game.runtime.createCardData(template, GameZone.battlefield_zone_for(0, false), false)
+	await _wait_for_formation_preview()
+	var input: PlayerControl = game.player_control
+	var first_view: Card = game.game_view.get_card_view(first)
+	var second_view: Card = game.game_view.get_card_view(second)
+	input._begin_press(first_view, Vector2.ZERO)
+	input._try_start_drag(Vector2(20, 0))
+	if not assert_test_equal(input.dragged_card, first_view, "An opponent preview must be draggable"):
+		return false
+	await game.get_tree().physics_frame
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.position = input.camera.unproject_position(second_view.card_representation.global_position)
+	input._unhandled_input(release)
+	var columns: Dictionary = game.game_view.get_formation_draft(0).opponent_columns
+	if not assert_test_true(columns.get(second) == 0 and columns.get(first) == 1
+			and game.runtime.combat.get_combatants(0, false).is_empty(),
+			"Dropping on another opponent must reorder only the local formation"):
+		return false
+	return assert_test_true(game.runtime.combat.get_declaration_snapshot(0)["opponent_columns"].get(first) == 0,
+		"Reordering the opponent draft must leave the backend's default formation unchanged")
+
+func test_elusive_assignment_preview_reserves_space_to_the_left() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Formation fighter\nTypes:Creature\nPower:1\nToughness:10")
+	var scout: CardData = game.runtime.createCardData(template, GameZone.battlefield_zone_for(0, true), true)
+	scout.add_keyword("Elusive")
+	var opponent: CardData = game.runtime.createCardData(template, GameZone.battlefield_zone_for(0, false), false)
+	await _wait_for_formation_preview()
+	var input: PlayerControl = game.player_control
+	input._begin_press(game.game_view.get_card_view(scout), Vector2.ZERO)
+	input._try_start_drag(Vector2(20, 0))
+	var left_slot: bool = false
+	for indicator: CombatSlotIndicator in input._assignment_indicators:
+		if indicator.get_parent() == game.game_view.combat_zones[0].ally_side and indicator.column == 0:
+			left_slot = true
+	input.cancel_player_drag()
+	if not assert_test_true(left_slot, "An Elusive creature must have an unopposed slot to the left"):
+		return false
+	return assert_test_true(game.game_view.get_formation_draft(0).opponent_columns.get(opponent) == 1,
+		"The opponent preview must show the reserved left slot rather than visually occupying it")
+
+func _choose_join_column_for_view_test(card: CardData, columns: Array[int], results: Array) -> void:
+	results.append(await game.runtime.choose_combat_column(card, card.current_zone, columns, true))
+
+func test_midcombat_player_join_prompt_preserves_draft_and_chooses_legal_column() -> bool:
+	var battlefield: GameZone.e = GameZone.battlefield_zone_for(0, true)
+	var fighter: CardData = _assignment_view_fixture(battlefield)
+	var joining: CardData = _assignment_view_fixture(battlefield)
+	_assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	await _wait_for_formation_preview()
+	if not assert_test_true(game.game_view.place_draft_player(fighter, 0, 0), "The fixture must draft its initial fighter"):
+		return false
+	var command: PlayerCommand = game.submit_player_combat(battlefield)
+	await _wait_for_formation_command(command)
+	if not assert_test_true(str(command.formation_result.get("status")) == "COMMITTED"
+			and game.game_data.get_combat_location(0).isCombatStarted,
+			"The join prompt must occur during a committed fight"):
+		return false
+	var before: Dictionary = game.game_view.capture_formation(0)
+	var results: Array = []
+	_choose_join_column_for_view_test(joining, [1, 3], results)
+	await _wait_for_combat_slot_indicators()
+	var indicators: Array[CombatSlotIndicator] = game.prompts.combat_slot_indicators.duplicate()
+	var columns: Array[int] = []
+	for indicator: CombatSlotIndicator in indicators:
+		columns.append(indicator.column)
+	if not assert_test_true(columns == [1, 3] and results.is_empty()
+			and game.interactions.is_busy() and not game.game_view.can_draft_card(joining),
+			"A mid-fight player join must prompt only with the model-supplied legal columns and block draft editing"):
+		game.prompts.cancel()
+		return false
+	game.player_control.leftClick.emit(indicators[1])
+	for attempt: int in range(120):
+		if not results.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(results == [3] and game.prompts.combat_slot_indicators.is_empty()
+			and not game.interactions.is_busy() and game.game_view.capture_formation(0) == before
+			and joining.current_zone == battlefield
+			and not game.runtime.combat.get_combatants(0, true).has(joining),
+			"Choosing a join position must clean up its prompt without editing the draft or preempting the backend join commit")
+
+func _choose_opponent_join_for_view_test(card: CardData, results: Array) -> void:
+	results.append(await game.interactions.run(InteractionCoordinator.Kind.PLACEMENT,
+		func(session: InteractionCoordinator.Session) -> int:
+			return await game.runtime.presentation.choose_combat_column(
+				session, card, card.current_zone, [1, 3]), card))
+
+func test_opponent_join_presentation_chooses_first_legal_without_player_prompt() -> bool:
+	var card: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	var results: Array = []
+	_choose_opponent_join_for_view_test(card, results)
+	for attempt: int in range(120):
+		if not results.is_empty():
+			break
+		await game.get_tree().process_frame
+	return assert_test_true(results == [1] and game.prompts.combat_slot_indicators.is_empty()
+			and not game.interactions.is_busy(),
+			"The scene presentation must choose the first legal opponent join position without prompting the player")
 
 func test_movement_slot_prompt_cancellation_preserves_card_and_cleans_ui() -> bool:
 	var incoming: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
 	createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
 	await game.declare_attackers_for_zone(GameZone.e.COMBAT_PLAYER_1)
-	var command: PlayerCommand = game.submit_player_drop(incoming, game.game_view.combat_zones[0])
+	var results: Array[bool] = []
+	_move_card_for_batch_test(incoming, GameZone.e.COMBAT_PLAYER_1, results)
 	await _wait_for_combat_slot_indicators()
 	if not assert_test_equal(game.prompts.combat_slot_indicators.size(), 1, "Even a single available rightmost slot must be indicated"):
 		return false
 	game.prompts.cancel()
 	for attempt: int in range(60):
-		if command.status not in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
+		if not results.is_empty():
 			break
 		await game.get_tree().process_frame
+	if not assert_test_equal(results, [false], "Cancelling the effect movement must settle without moving"):
+		return false
 	if not assert_test_equal(incoming.current_zone, GameZone.e.LOCATION_1_PLAYER_CAMP, "Cancelled slot selection must leave the creature in Camp"):
 		return false
 	if not assert_test_false(incoming.hasAttackedThisTurn, "Cancelling placement must not change attack tracking"):
@@ -5769,6 +6105,10 @@ func test_repeated_batched_move_to_graveyard_keeps_view_until_own_playback() -> 
 	var moved: Array[bool] = []
 	_move_card_for_batch_test(card, GameZone.e.COMBAT_PLAYER_1, moved)
 	_move_card_for_batch_test(card, GameZone.e.GRAVEYARD_PLAYER, moved)
+	for attempt: int in range(120):
+		if not paused.is_empty():
+			break
+		await game.get_tree().process_frame
 	if not assert_test_true(paused.size() == 1 and moved == [true]
 			and is_instance_valid(view) and not view.is_queued_for_deletion(),
 			"Second move must wait for the first without removing or replacing the view"):
@@ -7559,53 +7899,47 @@ func test_combat_completion_presents_player_draw_before_end_event() -> bool:
 		return false
 	return assert_test_equal(command.status, PlayerCommand.Status.COMPLETED, "The combat command must finish after its draw presentation")
 
-func test_end_turn_starts_first_player_frontline_and_waits_for_manual_combat() -> bool:
-	var first: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_1)
-	var later: CardData = createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
-	var opponent: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+func test_end_turn_discards_invalid_player_drafts_and_preserves_opponent_order() -> bool:
+	var first: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, true))
+	var later: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(1, true))
+	var opponent: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
+	var second: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
 	first.power = 0
-	first.toughness = 0
 	later.power = 0
-	later.toughness = 0
 	opponent.power = 0
-	opponent.toughness = 0
+	second.power = 0
+	await _wait_for_formation_preview()
+	if not assert_test_true(game.game_view.reorder_draft_opponent(opponent, second)
+			and game.game_view.place_draft_player(first, 0, 2)
+			and game.game_view.place_draft_player(later, 1, 0),
+			"The fixture must contain an invalid direct attacker and an independently arranged opponent order"):
+		return false
 	var before: int = game.game_data.current_turn.value
-	var phases: Array[String] = []
-	game.end_of_turn.connect(func(_card: CardData) -> void: phases.append("end"))
-	game.beginning_of_turn.connect(func(_card: CardData) -> void: phases.append("begin"))
+	var attacks: Array[CardData] = []
+	var player_counts: Array[int] = []
+	game.attack_declared.connect(func(card: CardData) -> void:
+		attacks.append(card)
+		player_counts.append(game.runtime.combat.get_combatants(0, true).size()))
 	var command: PlayerCommand = game.submit_player_end_turn()
-	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
-		await command.settled
-	await game.get_tree().process_frame
-	if not assert_test_true(game.game_data.get_combat_location(0).isCombatStarted and not game.game_data.get_combat_location(1).isCombatStarted, "End turn must start only the first pending player frontline"):
+	if not assert_test_true(game.game_view.get_formation_draft(0).player_columns.is_empty()
+			and game.game_view.get_formation_draft(1).player_columns.is_empty()
+			and command.end_turn_formations[0]["player_columns"].is_empty()
+			and command.end_turn_formations[1]["player_columns"].is_empty()
+			and command.end_turn_formations[0]["opponent_columns"].get(second) == 0
+			and command.end_turn_formations[0]["opponent_columns"].get(opponent) == 1,
+			"End turn must immediately discard every player draft while submitting copied opponent arrangements"):
 		return false
-	if not assert_test_true(opponent.current_zone == GameZone.e.COMBAT_OPPONENT_1 and first.damage == 0 and not game.game_data.get_combat_location(0).isCombatResolved.value, "Starting must deploy AI units through normal combat flow without resolving damage"):
-		return false
-	if not assert_test_true(phases.is_empty() and game.game_data.current_turn.value == before and not game.playerControlLock.isLocked(), "Paused end turn must not emit phases, draw or retain its control lock"):
-		return false
-	if not assert_test_true(game.game_view.main_action_button.disabled, "Draw/end-turn button must be disabled during a started fight"):
-		return false
-	var blocked: PlayerCommand = game.submit_player_end_turn()
-	if not assert_test_equal(blocked.status, PlayerCommand.Status.REJECTED, "The model gateway must also reject end turn during active combat"):
-		return false
-	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_1)
-	await game.get_tree().process_frame
-	if not assert_test_false(game.game_view.main_action_button.disabled, "Resolving the fight must re-enable end turn"):
-		return false
-	command = game.submit_player_end_turn()
-	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
-		await command.settled
-	if not assert_test_true(game.game_data.get_combat_location(1).isCombatStarted and phases.is_empty(), "A subsequent click must start the next frontline without advancing phases"):
-		return false
-	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
-	command = game.submit_player_end_turn()
-	if command.status in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
-		await command.settled
-	return assert_test_true(game.game_data.current_turn.value == before + 1 and phases == ["end", "begin"], "After all fights, end turn must proceed through the normal next-turn phase/draw sequence exactly once")
+	await _wait_for_formation_command(command)
+	return assert_test_true(command.status == PlayerCommand.Status.COMPLETED and command.reason.is_empty()
+			and attacks == [second, opponent] and player_counts == [0, 0]
+			and game.game_data.current_turn.value == before + 1
+			and game.game_view.get_card_view(first).get_parent() == game.game_view.combat_zones[0].ally_camp.card_views
+			and game.game_view.get_card_view(later).get_parent() == game.game_view.combat_zones[1].ally_camp.card_views,
+			"End turn must proceed without a formation warning, deploy opponents in the chosen order, and use zero player combatants")
 
 func test_end_turn_resolves_ai_attack_despite_player_camp_creatures() -> bool:
-	var camper: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
-	var attacker: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var camper: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, true))
+	var attacker: CardData = _assignment_view_fixture(GameZone.battlefield_zone_for(0, false), false)
 	attacker.power = 1
 	attacker.toughness = 1
 	var attacks: Array[CardData] = []
@@ -11448,27 +11782,16 @@ func test_combat_zone_button_click():
 		return false
 
 	var advance: PlayerCommand = game.submit_player_drop(player_card, combat_zone)
-	await _wait_for_combat_slot_indicators()
-	if not assert_test_equal(game.prompts.combat_slot_indicators.size(), 1, "Advancing after combat starts must offer the first empty frontline slot"):
+	if not assert_test_equal(advance.status, PlayerCommand.Status.REJECTED,
+			"Manual advancement must be rejected after combat starts"):
 		return false
-	game.player_control.leftClick.emit(game.prompts.combat_slot_indicators[0])
-	for attempt: int in range(120):
-		if advance.status not in [PlayerCommand.Status.QUEUED, PlayerCommand.Status.EXECUTING]:
-			break
-		await game.get_tree().process_frame
-	if not assert_test_equal(advance.status, PlayerCommand.Status.COMPLETED, "Choosing the slot must complete the advance"):
-		return false
-	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.COMBAT_PLAYER_1,
-			"Player should be able to move the creature into combat"):
-		return false
-	if not assert_test_true(game.game_view.get_card_view(player_card).get_parent() == combat_zone.ally_side.card_views
-			and GridContainer3D.grid_for_card(game.game_view.get_card_view(player_card)) == combat_zone.ally_side,
-			"Player creature should be displayed in the combat grid's CardViews container"):
+	if not assert_test_equal(game.game_data.get_card_zone(player_card), GameZone.e.LOCATION_1_PLAYER_CAMP,
+			"Rejected advancement must leave the creature in camp"):
 		return false
 
 	game._on_left_click(combat_zone.resolve_fight_button)
 	var deadline: int = Time.get_ticks_msec() + 10000
-	while not combat_data.isCombatResolved.value and Time.get_ticks_msec() < deadline:
+	while (not combat_data.isCombatResolved.value or combat_data.isCombatStarted) and Time.get_ticks_msec() < deadline:
 		await test_runner.get_tree().process_frame
 	if not assert_test_true(combat_data.isCombatResolved.value, "Second click should resolve combat"):
 		return false
