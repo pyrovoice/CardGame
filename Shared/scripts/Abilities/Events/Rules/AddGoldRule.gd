@@ -16,7 +16,13 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		push_error("AddGoldEvent: timing and value bindings must be handled by the delayed wrapper")
 		application_succeeded = false
 		return []
-	owner_gold_pool(game_context).value += amount
+	if event.parameters.get("_CoinArchetypeGold", false):
+		if GameEventScript.recipient_owner(event.parameters, event.eventOwner) != Owner.PLAYER:
+			application_succeeded = false
+			return []
+		game_context.data.add_archetype_gold(amount)
+	else:
+		owner_gold_pool(game_context).value += amount
 	applied_data = {"amount": amount}
 	if event.source:
 		return [event.source]

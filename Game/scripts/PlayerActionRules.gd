@@ -99,6 +99,8 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 			return "Card is unavailable"
 		match command.kind:
 			PlayerCommand.Kind.PLAY:
+				if card.hasType(CardData.CardType.COIN):
+					return "Coins cannot be played"
 				if not _runtime._canPlayCard(card.current_zone) or not GameZone.is_player_zone(command.destination) or not GameZone.is_in_play(command.destination):
 					return "Invalid play destination or source"
 			PlayerCommand.Kind.CHANNEL:

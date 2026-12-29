@@ -111,6 +111,10 @@ func parse_card_data(card_text: String) -> CardData:
 		if line.begins_with("CardTextSmall:"):
 			properties["CardTextSmall"] = line.substr(14).strip_edges()
 			continue
+
+		if line.begins_with("CoinBonus:") and line.substr(10).strip_edges().is_empty():
+			push_error("CardLoader: empty CoinBonus")
+			return null
 			
 		# Parse key:value pairs for non-CardText lines
 		if ":" in line:
@@ -125,6 +129,9 @@ func parse_card_data(card_text: String) -> CardData:
 						properties[key] = []
 					properties[key].append(value if key == "K" else DslValidator.normalize(value))
 				else:
+					if key == "CoinBonus" and properties.has(key):
+						push_error("CardLoader: duplicate CoinBonus")
+						return null
 					properties[key] = value
 	
 	# Set card properties
@@ -275,6 +282,16 @@ func parse_card_data(card_text: String) -> CardData:
 				# If it's not a main type, treat it as a subtype
 				if type_part != "" and card_data._subtypes.size() < 3:
 					card_data.addSubtype(type_part)
+
+	if card_data.hasType(CardData.CardType.COIN):
+		var bonus: String = properties.get("CoinBonus", "")
+		if bonus not in CardData.COIN_BONUSES:
+			push_error("CardLoader: missing or invalid CoinBonus on " + card_data.cardName)
+			return null
+		card_data.coin_bonus = bonus
+	elif properties.has("CoinBonus"):
+		push_error("CardLoader: CoinBonus requires Types:Coin on " + card_data.cardName)
+		return null
 	
 	# Parse abilities
 	var abilities = parse_abilities(properties, card_data)
@@ -524,13 +541,6 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 					parameters["TrackExile"] = value == "true"
 				else:
 					push_error("CardLoader: invalid TrackExile value '" + value + "'")
-			"RefreshReward":
-				var value: String = raw_value.strip_edges().to_lower()
-				if value in ["true", "false"]:
-					parameters["RefreshReward"] = value == "true"
-				else:
-					push_error("CardLoader: invalid RefreshReward value '" + value + "'")
-					parameters["RefreshReward"] = value
 			"TargetCondition":
 				parameters["TargetCondition"] = spaced_value
 			_:
@@ -1437,6 +1447,7 @@ func load_card_from_file(file_path: String, archetype: Archetype = Archetype.UNK
 	
 	# Add to archetype pool
 	if archetype != Archetype.UNKNOWN:
+		card_data.archetype_id = Archetype.keys()[archetype].to_lower()
 		archetype_pools[archetype].append(card_data)
 	
 	if card_data.hasType(CardData.CardType.LEGENDARY):
@@ -1462,7 +1473,8 @@ func load_token_from_file(file_path: String, archetype: Archetype = Archetype.UN
 		card_data.cardArt = load_card_art(card_data.cardName)
 	
 	# Add to archetype pool
-	if archetype != Archetype.UNKNOWN:
+	if card_data and archetype != Archetype.UNKNOWN:
+		card_data.archetype_id = Archetype.keys()[archetype].to_lower()
 		archetype_pools[archetype].append(card_data)
 	
 	return card_data
@@ -1484,6 +1496,7 @@ func load_opponent_card_from_file(file_path: String, archetype: Archetype = Arch
 		
 		# Add to archetype pool
 		if archetype != Archetype.UNKNOWN:
+			card_data.archetype_id = Archetype.keys()[archetype].to_lower()
 			archetype_pools[archetype].append(card_data)
 	
 	# Extract card name from file path to load corresponding art
@@ -1494,6 +1507,9 @@ func load_opponent_card_from_file(file_path: String, archetype: Archetype = Arch
 
 # Load all cards from the Cards/Cards directory
 func load_all_cards():
+	# Register the reward-only directory before traversing the card files.
+	var coin_pool: Array[CardData] = []
+	card_pools["Coins"] = coin_pool
 	if cardData.size() > 0:
 		cardData = []
 		extraDeckCardData = []
@@ -1762,6 +1778,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	
 	# Copy basic properties
 	copy.cardName = original.cardName
+	copy.coin_bonus = original.coin_bonus
+	copy.archetype_id = original.archetype_id
 	copy.goldCost = original.goldCost
 	copy.x_cost_count = original.x_cost_count
 	copy.min_x = original.min_x

@@ -1,6 +1,8 @@
 extends RefCounted
 class_name MatchRuntime
 
+const CoinCardsScript = preload("res://Game/scripts/CoinCards.gd")
+
 signal card_entered_play(card_data: CardData)
 signal card_died(card_data: CardData)
 signal attack_declared(combat_zone)
@@ -26,7 +28,18 @@ signal damage_dealt(card_data: CardData, event_context: Dictionary)
 signal countdown_reached_zero(card_data: CardData)  # A Countdown card's charge counter reached zero
 
 ## Shared rules context. Scene UI is accessed only through MatchPresentation.
-var data: GameData
+var data: GameData:
+	set(value):
+		if data == value:
+			return
+		if data and data.zone_card_changed.is_connected(_on_coin_hand_changed):
+			data.zone_card_changed.disconnect(_on_coin_hand_changed)
+		if data and data.current_turn.value_changed.is_connected(_on_coin_turn_changed):
+			data.current_turn.value_changed.disconnect(_on_coin_turn_changed)
+		data = value
+		if data and not _shutdown_started:
+			data.zone_card_changed.connect(_on_coin_hand_changed)
+			data.current_turn.value_changed.connect(_on_coin_turn_changed)
 var interactions := InteractionCoordinator.new()
 var presentation: MatchPresentation
 var outcomes: MatchOutcomeRules
@@ -95,6 +108,7 @@ func _init(presentation_port: MatchPresentation, initial_data: GameData = null) 
 	payment = MatchPayment.new()
 	payment.set_game_context(self)
 	lingering_controller.restore_scheduled_effects()
+	_expire_old_coin_effects()
 
 func _on_player_resources_lost(amount: int) -> void:
 	for slot: CardData in data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
@@ -197,6 +211,10 @@ func shutdown() -> void:
 	if _shutdown_started:
 		return
 	_shutdown_started = true
+	if data.zone_card_changed.is_connected(_on_coin_hand_changed):
+		data.zone_card_changed.disconnect(_on_coin_hand_changed)
+	if data.current_turn.value_changed.is_connected(_on_coin_turn_changed):
+		data.current_turn.value_changed.disconnect(_on_coin_turn_changed)
 	interactions.shutdown()
 	resolution.shutdown()
 	outcomes.cancel_pending_captures()
@@ -210,6 +228,22 @@ func shutdown() -> void:
 			for card: CardData in data.get_cards_in_zone(zone):
 				unregister_card_abilities(card)
 	replacements.clear_all()
+
+func _on_coin_hand_changed(zone: GameZone.e, _card: CardData, added: bool, _deferred_draw: bool) -> void:
+	if zone == GameZone.e.HAND_PLAYER and not added \
+			and data.get_cards_in_zone(zone).is_empty():
+		timed_effect_event.emit(CoinCardsScript.HAND_EMPTY_TIMING, {})
+
+func _on_coin_turn_changed(_new_value: int, _old_value: int) -> void:
+	_expire_old_coin_effects()
+
+func _expire_old_coin_effects() -> void:
+	if not lingering_controller:
+		return
+	for ability: LingeringEffect in lingering_controller.effects.duplicate():
+		if ability.timing_event == CoinCardsScript.HAND_EMPTY_TIMING \
+				and int(ability.schedule_context.get("CoinTurn", -1)) != data.current_turn.value:
+			lingering_controller.unregister(ability)
 
 func schedule_player_commands() -> void:
 	readiness_changed.emit()
@@ -441,6 +475,8 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData],
 		destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null,
 		spell_source_targets: Array[CardData] = [], spell_target_groups: Array = [],
 		spell_target_parameters: Array[Dictionary] = []) -> OperationResult:
+	if not cardData or cardData.hasType(CardData.CardType.COIN):
+		return OperationResult.new(OperationResult.Status.FAILED)
 	var slot: CardData = null
 	if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER and cardData.is_extra_deck_slot:
 		if cardData.refresh_remaining > 0:

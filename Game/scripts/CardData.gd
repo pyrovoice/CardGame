@@ -7,12 +7,17 @@ signal dirty_data
 signal zone_changed(from_zone: GameZone.e, to_zone: GameZone.e)
 
 # Define the card types
-enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN }
+enum CardType { CREATURE, SPELL, RELIC, LEGENDARY, TOKEN, COIN }
+const COIN_BONUSES: Array[String] = ["None", "Gold", "Archetype", "Draw"]
 
 enum CardColor { NONE, BLUE, BLACK, GREEN, WHITE, RED }
 enum Rarity { COMMON, UNCOMMON, RARE, MYTHIC }
 
 var cardName: String
+## Printed channel bonus identifier; empty for cards without a coin definition.
+var coin_bonus: String = ""
+## Lowercase playable archetype ID assigned by the loader; empty for unassigned cards.
+var archetype_id: String = ""
 var goldCost: int
 var x_cost_count: int = 0
 var min_x: int = 0
@@ -159,7 +164,7 @@ func is_equal(other: CardData) -> bool:
 	return true
 
 func _hand_group_state() -> Array:
-	return [cardName, goldCost, x_cost_count, min_x, max_x, x_value, colors, rarity,
+	return [cardName, coin_bonus, archetype_id, goldCost, x_cost_count, min_x, max_x, x_value, colors, rarity,
 		durability, countdown, refresh_base, refresh_condition, refresh_event, refresh_player_filter,
 		refresh_remaining, is_extra_deck_slot, _types, _subtypes, _power, _toughness,
 		power_is_x, toughness_is_x, power_x_coefficient, toughness_x_coefficient, power, toughness,
@@ -462,6 +467,7 @@ static func cardTypeToString(card_type: CardType) -> String:
 		CardType.RELIC: return "Relic"
 		CardType.LEGENDARY: return "Legendary"
 		CardType.TOKEN: return "Token"
+		CardType.COIN: return "Coin"
 	return "Unknown"
 
 static func stringToCardType(type_string: String) -> CardType:
@@ -472,19 +478,20 @@ static func stringToCardType(type_string: String) -> CardType:
 		"Relic": return CardType.RELIC
 		"Legendary": return CardType.LEGENDARY
 		"Token": return CardType.TOKEN
+		"Coin": return CardType.COIN
 	push_error("Unknown card type string: " + type_string)
 	return CardType.CREATURE  # Default fallback
 
 static func isValidCardTypeString(type_string: String) -> bool:
 	"""Check if a string represents a valid card type"""
 	match type_string.strip_edges():
-		"Creature", "Spell", "Relic", "Legendary", "Token":
+		"Creature", "Spell", "Relic", "Legendary", "Token", "Coin":
 			return true
 	return false
 
 static func getAllCardTypeStrings() -> Array[String]:
 	"""Get all valid card type strings for validation/UI purposes"""
-	return ["Creature", "Spell", "Relic", "Legendary", "Token"]
+	return ["Creature", "Spell", "Relic", "Legendary", "Token", "Coin"]
 
 func getTypesAsString() -> String:
 	"""Get all types as a space-separated string"""

@@ -3,6 +3,10 @@ extends RefCounted
 # Test-owned templates. These strings are deliberately independent of Cards/;
 # changes to playable cards must not implicitly change test scenarios.
 const DEFINITIONS: Dictionary = {
+	"fixture coin none": "Name:Fixture Copper\nTypes:Coin\nCoinBonus:None",
+	"fixture coin gold": "Name:Fixture Gold\nTypes:Coin\nCoinBonus:Gold",
+	"fixture coin archetype": "Name:Fixture Archetype\nTypes:Coin\nCoinBonus:Archetype",
+	"fixture coin draw": "Name:Fixture Draw\nTypes:Coin\nCoinBonus:Draw",
 	"declaration saboteur": (
 		"Name:Declaration Saboteur\nTypes:Creature Punglynd\nPower:2\nToughness:3\n" +
 		"T:Mode$ AttackerDeclaration | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Damage\n" +
@@ -173,6 +177,7 @@ const PUNGLYND_NAMES: Array[String] = [
 ]
 const NAMED_POOLS: Dictionary = {
 	"Punglynd_Corrupted": ["test corrupted reward"],
+	"Coins": ["fixture coin none", "fixture coin gold", "fixture coin archetype", "fixture coin draw"],
 }
 
 # All arrays are fresh and typed as required by CardLoader. No loader pool is
@@ -188,7 +193,7 @@ static func make_loader_pools() -> Dictionary:
 		var empty: Array[CardData] = []
 		archetypes[archetype] = empty
 	for name: String in DEFINITIONS:
-		if name == "test corrupted reward":
+		if name == "test corrupted reward" or name.begins_with("fixture coin "):
 			continue
 		var card: CardData = get_template(name)
 		if not card:

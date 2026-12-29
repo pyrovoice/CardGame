@@ -1,0 +1,5 @@
+Name:Gold Coin
+Types:Coin
+CoinBonus:Gold
+CardTextSmall:Channel for 1 gold. First non-copper coin each turn: gain 1 more gold.
+CardText:Channel for 1 gold. First non-copper coin each turn: gain 1 more gold.

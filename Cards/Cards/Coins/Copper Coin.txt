@@ -1,0 +1,5 @@
+Name:Copper Coin
+Types:Coin
+CoinBonus:None
+CardTextSmall:Channel for 1 gold.
+CardText:Channel for 1 gold.

@@ -321,10 +321,10 @@ func _canPayCardForZone(card_data: CardData, zone: GameZone.e) -> bool:
 
 func _canAffordAt(card_data: CardData, selected_cards_data: Array[CardData], zone: GameZone.e) -> bool:
 	if card_data.x_cost_count > 0:
-		var budget: int = current_game.game_data.get_gold_pool(card_data).getValue()
+		var budget: int = current_game.game_data.get_cast_gold(card_data)
 		return maximum_affordable_x(card_data, budget, selected_cards_data, zone) >= 0
 	var cost = calculateActualCost(card_data, selected_cards_data, zone)
-	return current_game.game_data.has_gold(cost, card_data)
+	return current_game.game_data.has_cast_gold(cost, card_data)
 
 func _combatZonesFor(card_data: CardData) -> Array:
 	if card_data.playerControlled:
@@ -393,7 +393,7 @@ func pay_cast(costs: ActionCosts, context: ActionCosts.Context,
 func _pay_cast_gold(context: ActionCosts.Context, gold: int) -> bool:
 	if context.general:
 		return current_game.opponent_ai.pay_for_general_card(context.card, context.x)
-	if not current_game.game_data.spend_gold(gold, context.card):
+	if not current_game.game_data.spend_cast_gold(gold, context.card):
 		print("Failed to spend gold")
 		return false
 	return true
@@ -567,7 +567,7 @@ func maximum_affordable_value(costs: ActionCosts, context: ActionCosts.Context, 
 
 func available_gold(context: ActionCosts.Context) -> int:
 	if not context.general:
-		return current_game.game_data.get_gold_pool(context.card).getValue()
+		return current_game.game_data.get_cast_gold(context.card)
 	var total: int = 0
 	for lieutenant: LieutenantData in current_game.game_data.lieutenant_datas:
 		total += maxi(0, lieutenant.gold.getValue())

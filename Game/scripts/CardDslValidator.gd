@@ -110,7 +110,7 @@ static func _effect_field(part: String, definitions: Dictionary, loader: CardLoa
 	var base_key: String = key.trim_prefix("Alternative")
 	if base_key != "NumTarget" and loader._parse_effect_parameters_from_parts([base_key + "$ " + value]).is_empty():
 		return "unsupported field '" + key + "'"
-	if base_key in ["Mandatory", "Optional", "TrackExile", "RefreshReward"] \
+	if base_key in ["Mandatory", "Optional", "TrackExile"] \
 			and value.to_lower() not in ["true", "false"]:
 		return "invalid boolean in '" + key + "'"
 	if base_key in NUMERIC_FIELDS and not value.is_valid_int() and value not in NUMERIC_EXPRESSIONS:

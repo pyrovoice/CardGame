@@ -17,7 +17,6 @@ signal location_reset
 var isCombatResolved: SignalBool = SignalBool.new(false)
 ## Availability is consumed at declaration; refreshing it never interrupts a fight.
 var combat_available: bool = true
-var combat_reward_charges: int = 1
 var _fight_player_damage_start: int = 0
 var _fight_opponent_damage_start: int = 0
 ## Identifies each start independently of captures and turn resets.
@@ -124,7 +123,6 @@ func serialize() -> Dictionary:
 		"isCombatStarted": isCombatStarted,
 		"isCombatResolved": isCombatResolved.value,
 		"combat_available": combat_available,
-		"combat_reward_charges": combat_reward_charges,
 		"combat_generation": combat_generation,
 		"reset_revision": reset_revision,
 		"fight_player_damage_start": _fight_player_damage_start,
@@ -147,7 +145,6 @@ func duplicate_state() -> CombatLocationData:
 	copy.combat_generation = combat_generation
 	copy.reset_revision = reset_revision
 	copy.combat_available = combat_available
-	copy.combat_reward_charges = combat_reward_charges
 	copy._fight_player_damage_start = _fight_player_damage_start
 	copy._fight_opponent_damage_start = _fight_opponent_damage_start
 	copy.isCombatResolved.value = isCombatResolved.value

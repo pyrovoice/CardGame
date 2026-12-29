@@ -218,6 +218,7 @@ func _ready() -> void:
 	# Model: Game state and data
 	if AdventureRunAL.state and AdventureRunAL.state.phase == AdventureRunState.Phase.IN_COMBAT:
 		game_data.player_life.setValue(AdventureRunAL.state.soulfire)
+		game_data.selected_archetype_id = str(AdventureRunAL.state.meta_snapshot.get("archetype_id", ""))
 		var player_base_life: int = CombatLocationData.STARTING_LIFE + AdventureRunAL.state.player_location_life_bonus
 		for location: CombatLocationData in game_data.combatLocationDatas:
 			location.configure_player_base_life(player_base_life)

@@ -1,0 +1,5 @@
+Name:Archetype Coin
+Types:Coin
+CoinBonus:Archetype
+CardTextSmall:Channel for 1 gold. First non-copper coin each turn: gain 1 archetype gold.
+CardText:Channel for 1 gold. First non-copper coin each turn: gain 1 archetype gold.

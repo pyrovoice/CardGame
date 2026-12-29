@@ -16,16 +16,26 @@ var player_life: SignalInt # Soulfire; the name is retained for existing game-st
 var player_shield: SignalInt
 var player_points: SignalInt
 var player_gold: SignalInt
+## Selected at run start; empty in standalone games or runs without an archetype.
+var selected_archetype_id: String = ""
+## Restricted balances keyed by lowercase archetype ID.
+var _archetype_gold: Dictionary = {}
+signal archetype_gold_changed
 signal resetting
 ## Pure snapshots of controller-owned wrappers; only the lingering controller executes them.
 var scheduled_effects: Array[Dictionary] = []
 var commander_gold: SignalInt  # Legacy alias for the leftmost Lieutenant's budget.
 var channeling_remaining: SignalInt
+var _normal_channel_available: bool = true
+var _channel_refreshes: int = 0
+## Turn in which a non-copper coin was successfully channeled.
+var non_copper_coin_channeled_turn: int = -1
 var combatLocationDatas: Array[CombatLocationData] = []
 # Game state using SignalInt
 var current_turn: SignalInt
 var _fight_results: Dictionary = {}
 var _fight_result_history: Dictionary = {}
+var total_player_fight_wins: int = 0
 var fight_results_revision: int = 0
 signal fight_wins_changed
 
@@ -41,6 +51,8 @@ func record_fight_result(index: int, player_damage: int, opponent_damage: int, g
 			return false
 	var result: int = 1 if player_damage > opponent_damage else (-1 if opponent_damage > player_damage else 0)
 	history.append({"generation": generation, "result": result})
+	if result == 1:
+		total_player_fight_wins += 1
 	_fight_result_history[index] = history
 	_fight_results[index] = result
 	if result != 0:
@@ -71,6 +83,8 @@ func discard_fight_result(index: int, revision: int, generation: int = -1) -> vo
 		if generation >= 0 and entry["generation"] != generation:
 			continue
 		history.remove_at(position)
+		if entry["result"] == 1:
+			total_player_fight_wins -= 1
 		if history.is_empty():
 			_fight_result_history.erase(index)
 			_fight_results.erase(index)
@@ -352,7 +366,7 @@ func _init():
 	player_shield = SignalInt.new(3)
 	player_points = SignalInt.new(0)
 	player_gold = SignalInt.new(3)  # Starting gold
-	channeling_remaining = SignalInt.new(3)  # Channeling uses per turn
+	channeling_remaining = SignalInt.new(1)
 	current_turn = SignalInt.new(1)
 	for index: int in range(3):
 		var location := CombatLocationData.new()
@@ -403,6 +417,80 @@ func add_gold(amount: int):
 	"""Add gold to the player's resources"""
 	player_gold.value += amount
 
+func add_archetype_gold(amount: int) -> void:
+	"""Add gold restricted to the run's chosen archetype, or ordinary gold if none."""
+	if amount < 0:
+		push_error("Cannot add a negative amount of archetype gold")
+		return
+	if amount == 0:
+		return
+	var archetype_id: String = selected_archetype_id.strip_edges().to_lower()
+	if archetype_id.is_empty():
+		add_gold(amount)
+		return
+	_archetype_gold[archetype_id] = get_archetype_gold(archetype_id) + amount
+	archetype_gold_changed.emit()
+
+func get_archetype_gold(archetype_id: String) -> int:
+	return int(_archetype_gold.get(archetype_id, 0))
+
+func get_archetype_gold_balances() -> Dictionary:
+	return _archetype_gold.duplicate()
+
+func lose_player_gold(amount: int) -> void:
+	"""Lose restricted gold first, preserving ordinary gold loss semantics."""
+	if amount <= 0:
+		return
+	var remaining: int = amount
+	var keys: Array = _archetype_gold.keys()
+	keys.sort()
+	var changed: bool = false
+	for archetype_id: String in keys:
+		var spent: int = mini(remaining, get_archetype_gold(archetype_id))
+		if spent > 0:
+			_set_archetype_gold(archetype_id, get_archetype_gold(archetype_id) - spent)
+			remaining -= spent
+			changed = true
+		if remaining == 0:
+			break
+	if remaining > 0:
+		player_gold.value -= remaining
+	if changed:
+		archetype_gold_changed.emit()
+
+func _set_archetype_gold(archetype_id: String, amount: int) -> void:
+	if amount == 0:
+		_archetype_gold.erase(archetype_id)
+	else:
+		_archetype_gold[archetype_id] = amount
+
+func get_cast_gold(card_data: CardData) -> int:
+	"""Gold available to play this card, including a matching restricted balance."""
+	var total: int = get_gold_pool(card_data).getValue()
+	if card_data.playerControlled and not card_data.archetype_id.is_empty():
+		total += get_archetype_gold(card_data.archetype_id)
+	return total
+
+func has_cast_gold(amount: int, card_data: CardData) -> bool:
+	return amount == 0 or get_cast_gold(card_data) >= amount
+
+func spend_cast_gold(amount: int, card_data: CardData) -> bool:
+	if amount < 0 or not has_cast_gold(amount, card_data):
+		return false
+	if amount == 0:
+		return true
+	if not card_data.playerControlled or card_data.archetype_id.is_empty():
+		return spend_gold(amount, card_data)
+	var restricted: int = mini(amount, get_archetype_gold(card_data.archetype_id))
+	if restricted > 0:
+		_set_archetype_gold(card_data.archetype_id, get_archetype_gold(card_data.archetype_id) - restricted)
+	var ordinary: int = amount - restricted
+	if ordinary > 0:
+		player_gold.value -= ordinary
+	if restricted > 0:
+		archetype_gold_changed.emit()
+	return true
+
 func spend_gold(amount: int, card_data: CardData) -> bool:
 	"""Spend gold from the appropriate pool for this card if enough is available, returns true if successful"""
 	var gold = get_gold_pool(card_data)
@@ -427,15 +515,31 @@ func get_gold_pool(card_data: CardData) -> SignalInt:
 	push_warning("Opponent card '%s' has no Lieutenant role; using the leftmost budget" % card_data.cardName)
 	return lieutenant_datas[0].gold
 
+func add_channel_refresh() -> void:
+	_channel_refreshes += 1
+	channeling_remaining.value += 1
+
+func consume_channel() -> bool:
+	if channeling_remaining.value <= 0:
+		return false
+	if _normal_channel_available:
+		_normal_channel_available = false
+	elif _channel_refreshes > 0:
+		_channel_refreshes -= 1
+	else:
+		push_error("Channel availability is inconsistent")
+		return false
+	channeling_remaining.value -= 1
+	return true
+
 func start_new_turn():
 	"""Start a new turn and reset channeling uses"""
 	_reset_fight_results()
 	for location: CombatLocationData in combatLocationDatas:
 		location.reset_turn_damage()
-		location.combat_reward_charges = 1
 	current_turn.value += 1
-	# Reset channeling uses
-	channeling_remaining.value = 3
+	_normal_channel_available = true
+	channeling_remaining.value = 1 + _channel_refreshes
 
 func is_player_defeated() -> bool:
 	"""Check if the player has been defeated"""
@@ -448,8 +552,15 @@ func get_game_state() -> Dictionary:
 		"player_shield": player_shield.value,
 		"player_points": player_points.value,
 		"player_gold": player_gold.value,
+		"selected_archetype_id": selected_archetype_id,
+		"archetype_gold": get_archetype_gold_balances(),
 		"scheduled_effects": _serialize_scheduled_value(scheduled_effects),
 		"current_turn": current_turn.value,
+		"total_player_fight_wins": total_player_fight_wins,
+		"channeling_remaining": channeling_remaining.value,
+		"normal_channel_available": _normal_channel_available,
+		"channel_refreshes": _channel_refreshes,
+		"non_copper_coin_channeled_turn": non_copper_coin_channeled_turn,
 		"fight_results": _fight_results.duplicate(),
 		"fight_result_history": _fight_result_history.duplicate(true),
 		"combat_locations": _serialize_combat_locations(),
@@ -464,8 +575,17 @@ func reset_game():
 	player_life.value = 3
 	player_shield.value = 3
 	player_points.value = 0
+	var had_archetype_gold: bool = not _archetype_gold.is_empty()
+	_archetype_gold.clear()
 	player_gold.value = 3
+	if had_archetype_gold:
+		archetype_gold_changed.emit()
 	scheduled_effects.clear()
+	non_copper_coin_channeled_turn = -1
+	total_player_fight_wins = 0
+	_normal_channel_available = true
+	_channel_refreshes = 0
+	channeling_remaining.value = 1
 	commander_gold.value = 0
 	current_turn.value = 1
 	
@@ -473,7 +593,6 @@ func reset_game():
 	for c: CombatLocationData in combatLocationDatas:
 		c.reset_life()
 		c.reset_turn_damage()
-		c.combat_reward_charges = 1
 		c.clear_lingering()
 		c.base_danger.value = 0
 		c.accumulated_danger.value = 0
@@ -1052,8 +1171,15 @@ func serialize() -> Dictionary:
 			"shield": player_shield.value,
 			"points": player_points.value,
 			"gold": player_gold.value,
+			"selected_archetype_id": selected_archetype_id,
+			"archetype_gold": get_archetype_gold_balances(),
 			"commander_gold": commander_gold.value,
-			"current_turn": current_turn.value
+			"current_turn": current_turn.value,
+			"total_player_fight_wins": total_player_fight_wins,
+			"channeling_remaining": channeling_remaining.value,
+			"normal_channel_available": _normal_channel_available,
+			"channel_refreshes": _channel_refreshes,
+			"non_copper_coin_channeled_turn": non_copper_coin_channeled_turn
 		},
 		"zones": {},
 		"positions": {},
@@ -1133,9 +1259,16 @@ func duplicate_state() -> GameData:
 	copy.player_shield.value = player_shield.value
 	copy.player_points.value = player_points.value
 	copy.player_gold.value = player_gold.value
+	copy.selected_archetype_id = selected_archetype_id
+	copy._archetype_gold = _archetype_gold.duplicate()
 	copy.scheduled_effects = scheduled_effects.duplicate(true)
 	copy.commander_gold.value = commander_gold.value
 	copy.current_turn.value = current_turn.value
+	copy.total_player_fight_wins = total_player_fight_wins
+	copy._normal_channel_available = _normal_channel_available
+	copy._channel_refreshes = _channel_refreshes
+	copy.channeling_remaining.value = channeling_remaining.value
+	copy.non_copper_coin_channeled_turn = non_copper_coin_channeled_turn
 	copy._fight_results = _fight_results.duplicate()
 	copy._fight_result_history = _fight_result_history.duplicate(true)
 	copy.fight_results_revision = fight_results_revision

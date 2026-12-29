@@ -103,6 +103,8 @@ func _resolve_destination(card: CardData, destination: GameZone.e) -> GameZone.e
 		else _game._default_combat_zone_for_opponent_card(card)
 
 func _can_start_cast(card: CardData, destination: GameZone.e, mode: Mode) -> bool:
+	if card.hasType(CardData.CardType.COIN):
+		return false
 	var source_zone: GameZone.e = _game.game_data.get_card_zone(card)
 	if source_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card.is_extra_deck_slot or card.refresh_remaining > 0):
 		return false
@@ -227,6 +229,8 @@ func _commit_cast(payment_context: ActionCosts.Context, selections: MatchSelecti
 		mode: Mode, context: ResolutionContext,
 		requirements: ActionRequirements = null) -> OperationResult:
 	var card: CardData = payment_context.card
+	if not card or card.hasType(CardData.CardType.COIN):
+		return OperationResult.new(OperationResult.Status.FAILED)
 	if card.current_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card.is_extra_deck_slot or card.refresh_remaining > 0):
 		return OperationResult.new(OperationResult.Status.FAILED)
 	if requirements == null:

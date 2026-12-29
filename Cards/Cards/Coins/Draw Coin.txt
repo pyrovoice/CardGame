@@ -1,0 +1,5 @@
+Name:Draw Coin
+Types:Coin
+CoinBonus:Draw
+CardTextSmall:Channel for 1 gold. First non-copper coin each turn: draw when your hand is empty this turn.
+CardText:Channel for 1 gold. First non-copper coin each turn: draw when your hand is empty this turn.

@@ -226,15 +226,13 @@ func declare_formation(index: int, player_columns: Dictionary, opponent_columns:
 	_game.playerControlLock.removeLock(lock)
 	return {"status": "COMMITTED", "reason": ""}
 
-## Enable one future declaration. Reward charges stack independently of availability.
-func refresh_combat(location_index: int, refresh_reward: bool) -> bool:
+## Enable one future declaration without interrupting an active fight.
+func refresh_combat(location_index: int) -> bool:
 	if not _game or _game.is_gameplay_cancelled() or _game.finished \
 			or location_index < 0 or location_index >= _game.game_data.combatLocationDatas.size():
 		return false
 	var location: CombatLocationData = _game.game_data.get_combat_location(location_index)
 	location.combat_available = true
-	if refresh_reward:
-		location.combat_reward_charges += 1
 	if not location.isCombatStarted and not _resolving_locations.has(location_index):
 		location.isCombatResolved.value = false
 	_on_location_changed(location_index)
@@ -356,7 +354,6 @@ func resolve_combat(zone: GameZone.e) -> void:
 	var post_combat_batch: Array[bool] = [false]
 	var decision_started: Array[bool] = [false]
 	var result_recorded: Array[bool] = [false]
-	var reward_spent: Array[bool] = [false]
 	var damage_totals: Array[int] = [0, 0]
 	var fight_damage_totals: Array[int] = [0, 0]
 	var fight_context: Dictionary = {}
@@ -368,7 +365,7 @@ func resolve_combat(zone: GameZone.e) -> void:
 		_game.resolution.defer_capture_cleanup(index)
 		capture_deferral_state[0] = true
 	var begin_post_combat: Callable = _begin_post_combat_step.bind(
-		location, index, fight_context, post_combat_batch, decision_started, reward_spent,
+		location, index, fight_context, post_combat_batch, decision_started,
 		initial_reset_revision, combat_generation, result_revision, cancellation)
 	var record_fight: Callable = _record_fight_metadata.bind(
 		location, index, damage_totals, fight_damage_totals, fight_context, fight_triggers,
@@ -400,8 +397,6 @@ func resolve_combat(zone: GameZone.e) -> void:
 			_game.resolution.release_capture_cleanup(index)
 		if result_recorded[0]:
 			_game.game_data.discard_fight_result(index, result_revision, combat_generation)
-		if reward_spent[0] and result_revision == _game.game_data.fight_results_revision:
-			location.combat_reward_charges += 1
 		_resolving_locations.erase(index)
 		_combat_depth -= 1
 		if cancellation.is_cancelled():
@@ -471,6 +466,8 @@ func _record_fight_metadata(
 		return false
 	fight_context.merge(combat_context)
 	fight_context["winner"] = _game.game_data.fight_result(location_index)
+	if fight_context["winner"] == 1:
+		fight_context["player_win_number"] = _game.game_data.total_player_fight_wins
 	restore_ending_context(fight_context)
 	fight_trigger_index[0] = _game.trigger_queue.current_batch_pending_count()
 	for participant: CardData in fight_context["participants"]:
@@ -489,7 +486,6 @@ func _begin_post_combat_step(
 		fight_context: Dictionary,
 		post_combat_batch: Array[bool],
 		decision_started: Array[bool],
-		reward_spent: Array[bool],
 		initial_reset_revision: int,
 		combat_generation: int,
 		result_revision: int,
@@ -515,10 +511,20 @@ func _begin_post_combat_step(
 		_game.event_batch_depth += 1
 		_game.trigger_queue.defer_immediate_depth += 1
 		post_combat_batch[0] = true
-		if _game.game_data.fight_result(location_index) == 1 and location.combat_reward_charges > 0:
-			location.combat_reward_charges -= 1
-			reward_spent[0] = true
-			await _game.drawCard(1, true, "Combat")
+		if _game.game_data.fight_result(location_index) == 1:
+			match int(fight_context.get("player_win_number", 0)):
+				1:
+					await _game.drawCard(1, true, "Combat")
+				2:
+					var reward: OperationResult = await EffectFactory.execute_effect(
+						EffectType.Type.CREATE_CARD, {
+							"Pool": "Coins", "NumCard": 1,
+							"eventOwner": Effect.GameEventScript.Owner.PLAYER,
+						}, null, _game)
+					if not reward.success or reward.affected_cards.is_empty():
+						push_error("CombatController: failed to create the coin win reward")
+				3:
+					_game.game_data.add_channel_refresh()
 			if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
 				await _game.presentation.flush_resolved_events()
 	return not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() \

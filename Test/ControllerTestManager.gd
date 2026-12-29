@@ -1796,7 +1796,7 @@ func _check_refresh_during_postcombat(runtime: MatchRuntime,
 	var restart: Callable = func() -> void:
 		if not restarts.is_empty():
 			return
-		runtime.combat.refresh_combat(0, true)
+		runtime.combat.refresh_combat(0)
 		_runtime_declare_fixture_formation(runtime, 0)
 		restarts.append([location.combat_generation, location.reset_revision,
 			location.isCombatStarted,
@@ -1829,10 +1829,10 @@ func _check_refresh_during_postcombat(runtime: MatchRuntime,
 			location.isCombatStarted, location.isCombatResolved.value,
 			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_PLAYER_1),
 			runtime.data.is_combat_position_locked(GameZone.e.COMBAT_OPPONENT_1), endings.size(),
-			location.combat_available, location.combat_reward_charges]
+			location.combat_available]
 	return assert_test_equal(actual,
 		[[0], GameZone.e.BATTLEFIELD_PLAYER_1, GameZone.e.BATTLEFIELD_PLAYER_1,
-			false, false, false, false, 1, true, 1],
+			false, false, false, false, 1, true],
 		"%s refresh completes the current fight before enabling another; actual %s" % [
 			restart_window, actual])
 
@@ -3845,7 +3845,7 @@ func test_match_runtime_end_turn_rejects_empty_and_active_fights_without_mutatio
 		return false
 	for index: int in range(runtime.data.combatLocationDatas.size()):
 		runtime.data.get_combat_location(index).isCombatResolved.value = true
-	runtime.combat.refresh_combat(0, false)
+	runtime.combat.refresh_combat(0)
 	var attacker: CardData = _runtime_creature(runtime, "Already declared attacker",
 		GameZone.e.BATTLEFIELD_PLAYER_1, true)
 	var declaration: PlayerCommand = await _runtime_declare_formation(runtime, 0, {attacker: 0})
@@ -3876,7 +3876,7 @@ func test_match_runtime_end_turn_revalidates_after_fight_refresh_without_scene()
 	var attacks: Array[CardData] = []
 	runtime.attack_declared.connect(func(card: CardData) -> void: attacks.append(card))
 	var initially_valid: String = runtime.player_actions.validate(command)
-	runtime.combat.refresh_combat(1, false)
+	runtime.combat.refresh_combat(1)
 	var after_refresh: String = runtime.player_actions.validate(command)
 	var executed: bool = await runtime.player_actions.execute(command)
 	var passed: bool = assert_test_true(initially_valid.is_empty() and not after_refresh.is_empty(),
@@ -4019,7 +4019,7 @@ func test_match_runtime_combat_and_location_replacements_without_scene() -> bool
 	if not assert_test_equal(location.opponent_life.value, 10, "Unblocked location damage must still pass through replacements"):
 		return false
 	runtime.replacements.unregister_replacement_effect(replacement)
-	runtime.combat.refresh_combat(1, false)
+	runtime.combat.refresh_combat(1)
 	await _runtime_declare_formation(runtime, 1, {unblocked: 0})
 	await _runtime_resolve_combat(runtime, 1)
 	if not assert_test_equal(location.opponent_life.value, 6, "Without prevention, unblocked power must damage the indexed location"):
@@ -6928,14 +6928,14 @@ func test_fight_won_trigger_repeated_wins_are_per_combat() -> bool:
 	var gold: int = runtime.data.player_gold.value
 	await _runtime_resolve_combat(runtime, 0)
 	var outcomes: Array = [[runtime.data.fight_result(0), runtime.data.player_gold.value - gold]]
-	runtime.combat.refresh_combat(0, false)
+	runtime.combat.refresh_combat(0)
 	var blocker: CardData = _runtime_creature(runtime, "Middle fight blocker", GameZone.e.COMBAT_OPPONENT_1, false, 0)
 	blocker._toughness = 10
 	await _runtime_declare_formation(runtime, 0, {fighter: 0})
 	await _runtime_resolve_combat(runtime, 0)
 	outcomes.append([runtime.data.fight_result(0), runtime.data.player_gold.value - gold])
 	await runtime.execute_move_card(blocker, GameZone.e.EXILE_OPPONENT)
-	runtime.combat.refresh_combat(0, false)
+	runtime.combat.refresh_combat(0)
 	await _runtime_declare_formation(runtime, 0, {fighter: 0})
 	await _runtime_resolve_combat(runtime, 0)
 	outcomes.append([runtime.data.fight_result(0), runtime.data.player_gold.value - gold])
@@ -7721,6 +7721,22 @@ func test_late_hero_fixture_fight_wins_and_x_without_scene() -> bool:
 func test_dsl_contract_catalog_executable_definitions() -> bool:
 	return _check_catalog_directory("res://Cards")
 
+func test_coin_catalog_loads_reward_only_pool() -> bool:
+	var loader := CardLoader.new()
+	loader._ready()
+	var pool: Array[CardData] = loader.get_card_pool("Coins")
+	var bonuses: Array[String] = []
+	for card: CardData in pool:
+		bonuses.append(card.coin_bonus)
+		if not card.hasType(CardData.CardType.COIN) or card in loader.cardData:
+			loader.free()
+			return assert_test_true(false, "Coin templates must be excluded from the regular card pool")
+	bonuses.sort()
+	var passed: bool = assert_test_equal(bonuses, ["Archetype", "Draw", "Gold", "None"],
+		"The production coin pool must load each file-backed bonus exactly once")
+	loader.free()
+	return passed
+
 func _check_catalog_directory(path: String) -> bool:
 	var directory: DirAccess = DirAccess.open(path)
 	if not assert_test_not_null(directory, "Catalog directory must be readable: " + path):
@@ -7993,7 +8009,7 @@ func test_card_loader_effect_parameter_dispatch() -> bool:
 	var parameters: Dictionary = CardLoaderAL._parse_effect_parameters_from_parts([
 		"Draw", "NumDmg$ Card.Remembered.Power", "NumCard$ 3", "Pow$ -2",
 		"SourceValidTargets$Creature", "AlternativeValidTgts$ Creature", "ChoiceMode$Random", "Optional$TrUe",
-		"Mandatory$ False", "RefreshReward$True", "TrackExile$ False",
+		"Mandatory$ False", "TrackExile$ False",
 		"AlternativeResolve$ Fallback", "IfNotFound$ Retry", "FollowUp$ Follow",
 		"IfPaid$ Paid", "AlternativeCustom$ alpha$beta", "AlternativeEmpty$",
 		"Amount$42", "Unknown$ ignored", "TargetCondition$ Self.Power>=3",
@@ -8001,7 +8017,7 @@ func test_card_loader_effect_parameter_dispatch() -> bool:
 	if not assert_test_equal(parameters, {
 			"NumDamage": "Card.Remembered.Power", "NumCard": 3, "PowerBonus": -2,
 			"SourceValidTargets": "Creature", "AlternativeValidTargets": "Creature", "ChoiceMode": "Random", "Optional": true,
-			"Mandatory": false, "RefreshReward": true, "TrackExile": false,
+			"Mandatory": false, "TrackExile": false,
 			"alternativeResolve": "Retry", "followUp": "Follow", "ifPaid": "Paid",
 			"AlternativeCustom": "alpha$beta", "Amount": "42", "TargetCondition": "Self.Power>=3",
 		}, "Dispatch preserves field values, aliases, boolean parsing, and alternative prefixes"):
@@ -8047,7 +8063,7 @@ func test_refresh_late_hero_entry_checks_its_controllers_wins() -> bool:
 	for record: Dictionary in refreshes:
 		outcome.append([record["success"], record["data"]])
 	var passed: bool = assert_test_equal(outcome,
-		[[true, {"location_index": 2, "refresh_reward": true}]],
+		[[true, {"location_index": 2}]],
 		"The third player win enables the real entry ability at its new location")
 	runtime.shutdown()
 	return passed
@@ -8058,77 +8074,76 @@ func test_refresh_effect_preserves_trigger_location_and_replacements() -> bool:
 	var source: CardData = _runtime_creature(runtime, "Refresh source", GameZone.e.LOCATION_3_PLAYER_CAMP, true)
 	var replacement := _CountingReplacementEffect.new(source, {"EventType": EffectType.Type.REFRESH_COMBAT}, {})
 	runtime.replacements.register_replacement_effect(replacement)
-	for refresh_reward: bool in [false, true]:
-		await EffectFactory.execute_effect(EffectType.Type.REFRESH_COMBAT, {
-			"Location": "Source", "RefreshReward": refresh_reward,
-			"EventContext": {"event_type": TriggeredAbility.GameEventType.CARD_ENTERED_PLAY,
-				"SourceLocationIndex": 0},
-		}, source, runtime)
+	await EffectFactory.execute_effect(EffectType.Type.REFRESH_COMBAT, {
+		"Location": "Source",
+		"EventContext": {"event_type": TriggeredAbility.GameEventType.CARD_ENTERED_PLAY,
+			"SourceLocationIndex": 0},
+	}, source, runtime)
 	runtime.replacements.unregister_replacement_effect(replacement)
 	var outcomes: Array = []
 	for record: Dictionary in port.records:
 		if record.get("event_type") == EffectType.Type.REFRESH_COMBAT:
 			outcomes.append([record["success"], record["data"]])
-	var passed: bool = assert_test_equal([replacement.fire_count, outcomes,
-			runtime.data.get_combat_location(0).combat_reward_charges,
-			runtime.data.get_combat_location(2).combat_reward_charges], [2, [
-		[true, {"location_index": 0, "refresh_reward": false}],
-		[true, {"location_index": 0, "refresh_reward": true}],
-	], 2, 1], "Refresh uses the trigger location, preserves an unused charge, and follows replacements")
+	var passed: bool = assert_test_equal([replacement.fire_count, outcomes], [1, [
+		[true, {"location_index": 0}],
+	]], "Refresh uses the trigger location and follows replacements")
 	runtime.shutdown()
 	return passed
 
-func test_refresh_repeated_fights_track_damage_and_reward_charges() -> bool:
+func test_repeated_fights_use_game_wide_win_rewards() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var location: CombatLocationData = runtime.data.get_combat_location(0)
 	for index: int in range(3):
 		_runtime_creature(runtime, "Reward %d" % index, GameZone.e.DECK_PLAYER, true, 1)
 	_runtime_creature(runtime, "First winner", GameZone.e.COMBAT_PLAYER_1, true, 3)
 	await _runtime_resolve_combat(runtime, 0)
-	runtime.combat.refresh_combat(0, false)
+	if not assert_test_equal(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 1,
+			"The first win draws one card"):
+		runtime.shutdown()
+		return false
+	runtime.combat.refresh_combat(0)
 	var enemy: CardData = _runtime_creature(runtime, "Later winner", GameZone.e.COMBAT_OPPONENT_1, false, 1)
 	await _runtime_resolve_combat(runtime, 0)
 	if not assert_test_equal([runtime.data.fight_result(0), runtime.data.fights_won_this_turn(true),
 			runtime.data.fights_won_this_turn(false), location.opponent_combat_damage_received,
-			location.player_combat_damage_received, location.combat_reward_charges,
+			location.player_combat_damage_received,
 			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()],
-			[-1, 1, 1, 3, 1, 0, 1],
+			[-1, 1, 1, 3, 1, 1],
 			"The second fight uses its own damage despite the first fight's larger cumulative player damage"):
 		runtime.shutdown()
 		return false
 	await runtime.execute_move_card(enemy, GameZone.e.EXILE_OPPONENT)
-	runtime.combat.refresh_combat(0, false)
-	_runtime_creature(runtime, "Unrewarded winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	runtime.combat.refresh_combat(0)
+	_runtime_creature(runtime, "Second winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
 	await _runtime_resolve_combat(runtime, 0)
-	if not assert_test_equal([runtime.data.fights_won_this_turn(true), location.combat_reward_charges,
-			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [2, 0, 1],
-			"Refreshing without a reward permits another win but no extra draw"):
+	var hand: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER)
+	if not assert_test_true(hand.size() == 2 and hand[1].hasType(CardData.CardType.COIN),
+			"The second win creates a coin in hand even at the same location"):
 		runtime.shutdown()
 		return false
-	runtime.combat.refresh_combat(0, false)
-	_runtime_creature(runtime, "Active winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
-	await _runtime_declare_fixture_formation(runtime, 0)
-	runtime.combat.refresh_combat(0, true)
-	runtime.combat.refresh_combat(0, true)
-	if not assert_test_equal([location.isCombatStarted, location.combat_available, location.combat_reward_charges],
-			[true, true, 2], "Refreshing an active fight stacks charges without interrupting it"):
-		runtime.shutdown()
-		return false
-	await _runtime_resolve_combat(runtime, 0)
-	_runtime_creature(runtime, "Refreshed winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
-	await _runtime_resolve_combat(runtime, 0)
-	var copy: GameData = runtime.data.duplicate_state()
-	var serialized: Dictionary = runtime.data.serialize()
-	var passed: bool = assert_test_equal([
-			runtime.data.fights_won_this_turn(true), runtime.data.fights_won_this_turn(false),
-			location.combat_reward_charges, runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
-			copy.fights_won_this_turn(true), serialized["fight_result_history"][0].size()],
-			[4, 1, 0, 3, 4, 5], "Each fight counts and stacked charges award exactly two further draws")
 	runtime.data.start_new_turn()
 	runtime.data.reset_combat_resolution_flags()
-	passed = assert_test_equal([runtime.data.fights_won_this_turn(true), location.combat_reward_charges,
-			location.combat_available, copy.fights_won_this_turn(true)],
-			[0, 1, true, 4], "A new turn resets live results and charges without mutating the snapshot") and passed
+	runtime.combat.refresh_combat(0)
+	_runtime_creature(runtime, "Third winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	await _runtime_resolve_combat(runtime, 0)
+	if not assert_test_equal([runtime.data.channeling_remaining.value,
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [2, 2],
+			"The third game-wide win grants a banked channel, even in a later turn"):
+		runtime.shutdown()
+		return false
+	runtime.combat.refresh_combat(0)
+	_runtime_creature(runtime, "Fourth winner", GameZone.e.COMBAT_PLAYER_1, true, 1)
+	await _runtime_resolve_combat(runtime, 0)
+	var copy: GameData = runtime.data.duplicate_state()
+	var passed: bool = assert_test_equal([
+			runtime.data.total_player_fight_wins, runtime.data.channeling_remaining.value,
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
+			copy.total_player_fight_wins], [4, 2, 2, 4],
+			"Later wins grant no progression rewards and the count survives copying")
+	await runtime.channel_card(hand[0])
+	runtime.data.start_new_turn()
+	passed = assert_test_equal([runtime.data.channeling_remaining.value, runtime.data.total_player_fight_wins],
+			[2, 4], "Unused refreshes carry over without resetting game-wide wins") and passed
 	runtime.shutdown()
 	return passed
 
@@ -8440,6 +8455,68 @@ func test_generic_x_cost_calculation_player_selection_and_cancellation_without_s
 
 	runtime.shutdown()
 	return true
+
+func test_archetype_gold_only_pays_matching_casts_and_not_abilities() -> bool:
+	var port := _XCostPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	runtime.data.selected_archetype_id = "punglynd"
+	runtime.data.player_gold.value = 0
+	runtime.data.add_archetype_gold(2)
+	var matching: CardData = CardLoaderAL.parse_card_data(
+		"Name:Matching gold fixture\nManaCost:1X\nTypes:Creature\nPower:1\nToughness:1")
+	matching.archetype_id = "punglynd"
+	var other: CardData = CardLoaderAL.parse_card_data(
+		"Name:Other gold fixture\nManaCost:1\nTypes:Creature\nPower:1\nToughness:1")
+	other.archetype_id = "necromancer"
+	var other_card: CardData = runtime.createCardData(other, GameZone.e.HAND_PLAYER, true)
+	var source: CardData = runtime.createCardData(matching, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var ability := ActivatedAbility.new(source, EffectType.Type.ADD_GOLD)
+	ability.activation_costs = [{"type": "PayMana", "amount": 1}]
+	ability.effect_parameters = {"Amount": 1}
+	var other_played: bool = await runtime.tryPlayCard(other_card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var activated: bool = await AbilityManagerAL.activateAbility(source, ability, runtime)
+	var passed: bool = assert_test_false(other_played or activated,
+		"Restricted gold must not pay for a different archetype or an activated ability")
+	runtime.data.player_gold.value = 1
+	var fixed: CardData = CardLoaderAL.parse_card_data(
+		"Name:Matching fixed-cost fixture\nManaCost:1\nTypes:Creature\nPower:1\nToughness:1")
+	fixed.archetype_id = "punglynd"
+	var fixed_card: CardData = runtime.createCardData(fixed, GameZone.e.HAND_PLAYER, true)
+	passed = assert_test_true(await runtime.tryPlayCard(fixed_card, GameZone.e.LOCATION_1_PLAYER_CAMP),
+		"A matching fixed-cost card can be played") and passed
+	passed = assert_test_equal([runtime.data.player_gold.value, runtime.data.get_archetype_gold("punglynd")],
+		[1, 1], "A matching cast spends restricted gold before ordinary gold") and passed
+	runtime.data.add_archetype_gold(1)
+	port.selected_x = 2
+	var card: CardData = runtime.createCardData(matching, GameZone.e.HAND_PLAYER, true)
+	var played: bool = await runtime.tryPlayCard(card, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	passed = assert_test_true(played, "Matching cast can combine restricted and ordinary gold") and passed
+	passed = assert_test_equal([port.maximum_seen, card.x_value, runtime.data.player_gold.value,
+			runtime.data.get_archetype_gold("punglynd")], [2, 2, 0, 0],
+			"X affordability and payment must include and spend matching restricted gold") and passed
+	runtime.shutdown()
+	return passed
+
+func test_archetype_gold_loss_fallback_and_state_copy() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	runtime.data.player_gold.value = 1
+	runtime.data.add_archetype_gold(1)
+	var passed: bool = assert_test_equal(runtime.data.player_gold.value, 2,
+		"Without a chosen archetype the coin bonus is ordinary gold")
+	runtime.data.selected_archetype_id = "punglynd"
+	runtime.data.add_archetype_gold(3)
+	var copy: GameData = runtime.data.duplicate_state()
+	var loss: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.LOSE_GOLD, {"Amount": 4, "eventOwner": GameEventScript.Owner.PLAYER}, null, runtime)
+	passed = assert_test_true(loss.success, "The player gold-loss effect must resolve") and passed
+	passed = assert_test_equal([runtime.data.player_gold.value, runtime.data.get_archetype_gold("punglynd"),
+			copy.player_gold.value, copy.get_archetype_gold("punglynd")], [1, 0, 2, 3],
+			"Gold loss consumes restricted first, without changing copied state") and passed
+	runtime.data.reset_game()
+	passed = assert_test_equal([runtime.data.get_archetype_gold("punglynd"), runtime.data.selected_archetype_id],
+		[0, "punglynd"], "Reset clears restricted gold while preserving the run's selection") and passed
+	runtime.shutdown()
+	return passed
 
 class _XTargetPresentation extends _XCostPresentation:
 	var target_counts: Array = []
@@ -10804,6 +10881,38 @@ func _check_lingering_victim_revalidation(runtime: MatchRuntime, scenario: Strin
 
 func _lingering_dsl_spell(definition: String, name: String = "Delayed DSL fixture") -> CardData:
 	return CardLoaderAL.parse_card_data("Name:" + name + "\nManaCost:0\nTypes:Spell\nE:$ " + definition)
+
+func test_next_local_win_lingering_survives_losses_and_draws_once() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = _lingering_dsl_spell(
+		"CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | Lifetime$ OnceThisTurn | Effect$ Draw | Amount$ 1")
+	if not assert_test_true(template != null and template.spell_effects.size() == 1,
+			"Next-win fixture must parse"):
+		runtime.shutdown()
+		return false
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	_runtime_creature(runtime, "Next-win draw", GameZone.e.DECK_PLAYER, true)
+	var cast: bool = await runtime.tryPlayCard(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(cast, "Next-win fixture must cast"):
+		runtime.shutdown()
+		return false
+	await runtime.emit_timing_event(&"CombatCompleted", {"LocationIndex": 0, "Winner": -1})
+	await runtime.emit_timing_event(&"CombatCompleted", {"LocationIndex": 1, "Winner": 1})
+	await runtime.resolve_queue()
+	var passed: bool = assert_test_equal([
+			runtime.lingering_controller.effects.size(),
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [1, 0],
+			"A loss or a win elsewhere must not consume the next-local-win effect")
+	await runtime.emit_timing_event(&"CombatCompleted", {"LocationIndex": 0, "Winner": 1})
+	await runtime.resolve_queue()
+	await runtime.emit_timing_event(&"CombatCompleted", {"LocationIndex": 0, "Winner": 1})
+	await runtime.resolve_queue()
+	passed = assert_test_equal([
+			runtime.lingering_controller.effects.size(),
+			runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [0, 1],
+			"The next local win must draw exactly once") and passed
+	runtime.shutdown()
+	return passed
 
 func test_lki_lingering_dsl_next_turn_draw_from_local_death() -> bool:
 	var port := _RuntimePresentation.new()
@@ -13279,7 +13388,7 @@ func test_danger_increases_only_on_player_conquest() -> bool:
 	data.channeling_remaining.value = 0
 	var turn: int = data.current_turn.value
 	data.start_new_turn()
-	if not assert_test_equal([data.current_turn.value, data.channeling_remaining.value, first.base_danger.value], [turn + 1, 3, 2], "Starting a turn must reset uses without increasing base danger"):
+	if not assert_test_equal([data.current_turn.value, data.channeling_remaining.value, first.base_danger.value], [turn + 1, 1, 2], "Starting a turn must reset uses without increasing base danger"):
 		return false
 	game.runtime.outcomes.apply_location_damage(0, first.opponent_life.value - 1, true)
 	await game.runtime.outcomes.check_captures()
@@ -17084,8 +17193,125 @@ func test_move_effect() -> bool:
 	print("✅ Move effect test passed!")
 	return true
 
-func test_channeling_three_uses_per_turn():
-	"""Test that cards can be channeled 3 times per turn with gold rewards and signal emissions"""
+func _coin_fixture(bonus: String) -> CardData:
+	return CardLoaderAL.parse_card_data("Name:Fixture " + bonus + "\nTypes:Coin\nCoinBonus:" + bonus)
+
+func test_coin_channel_bonus_and_play_restrictions() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var copper: CardData = runtime.createCardData(_coin_fixture("None"), GameZone.e.HAND_PLAYER, true)
+	var gold: CardData = runtime.createCardData(_coin_fixture("Gold"), GameZone.e.HAND_PLAYER, true)
+	var archetype: CardData = runtime.createCardData(_coin_fixture("Archetype"), GameZone.e.HAND_PLAYER, true)
+	runtime.data.selected_archetype_id = "punglynd"
+	runtime.data.add_channel_refresh()
+	runtime.data.add_channel_refresh()
+	var start_gold: int = runtime.data.player_gold.value
+	var played: bool = await runtime.tryPlayCard(gold, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var free: OperationResult = await runtime.casting.cast(gold, GameZone.e.LOCATION_1_PLAYER_CAMP,
+		null, CardCastCoordinator.Mode.FREE)
+	var effect_cast: OperationResult = await runtime.casting.cast(gold, GameZone.e.LOCATION_1_PLAYER_CAMP,
+		null, CardCastCoordinator.Mode.EFFECT)
+	var passed: bool = assert_test_false(played or free.success or effect_cast.success,
+		"Coins cannot be played even for free or by an effect")
+	passed = assert_test_true(await runtime.channel_card(copper), "Copper can be channeled") and passed
+	passed = assert_test_true(await runtime.channel_card(gold), "Gold can be channeled") and passed
+	passed = assert_test_true(await runtime.channel_card(archetype), "A later coin can be channeled") and passed
+	passed = assert_test_equal([runtime.data.player_gold.value - start_gold,
+			runtime.data.get_archetype_gold("punglynd")], [4, 0],
+			"Copper does not count; only the first non-copper coin grants its bonus") and passed
+	runtime.data.start_new_turn()
+	var next: CardData = runtime.createCardData(_coin_fixture("Archetype"), GameZone.e.HAND_PLAYER, true)
+	passed = assert_test_true(await runtime.channel_card(next), "A coin can be channeled on a later turn") and passed
+	passed = assert_test_equal(runtime.data.get_archetype_gold("punglynd"), 1,
+		"The first non-copper bonus resets each turn") and passed
+	runtime.shutdown()
+	return passed
+
+func test_draw_coin_triggers_once_when_hand_becomes_empty() -> bool:
+	for immediate: bool in [true, false]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var coin: CardData = runtime.createCardData(_coin_fixture("Draw"), GameZone.e.HAND_PLAYER, true)
+		var other: CardData = null
+		if not immediate:
+			other = _runtime_creature(runtime, "Other hand card", GameZone.e.HAND_PLAYER, true)
+			runtime.data.add_channel_refresh()
+		_runtime_creature(runtime, "Coin draw", GameZone.e.DECK_PLAYER, true)
+		var passed: bool = assert_test_true(await runtime.channel_card(coin), "Draw coin can be channeled")
+		if not immediate:
+			passed = assert_test_equal(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 1,
+				"The draw effect waits while another card is in hand") and passed
+			passed = assert_test_true(await runtime.channel_card(other), "The remaining card can be channeled") and passed
+		passed = assert_test_equal([runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(),
+				runtime.lingering_controller.effects.size()], [1, 0],
+				"An empty hand triggers and consumes the draw effect") and passed
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_draw_coin_empty_deck_consumes_effect() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var coin: CardData = runtime.createCardData(_coin_fixture("Draw"), GameZone.e.HAND_PLAYER, true)
+	var passed: bool = assert_test_true(await runtime.channel_card(coin), "Draw coin can be channeled")
+	passed = assert_test_equal(runtime.lingering_controller.effects.size(), 0,
+		"The draw effect is consumed even when the deck is empty") and passed
+	_runtime_creature(runtime, "Later deck card", GameZone.e.DECK_PLAYER, true)
+	var other: CardData = _runtime_creature(runtime, "Later hand card", GameZone.e.HAND_PLAYER, true)
+	runtime.data.add_channel_refresh()
+	passed = assert_test_true(await runtime.channel_card(other), "A later card can be channeled") and passed
+	passed = assert_test_true(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).is_empty(),
+		"The spent effect does not draw when the hand becomes empty again") and passed
+	runtime.shutdown()
+	return passed
+
+func test_draw_coin_expiration_and_second_coin_limit() -> bool:
+	for scenario: String in ["next_turn", "second_coin"]:
+		var runtime := MatchRuntime.new(_RuntimePresentation.new())
+		var draw: CardData = runtime.createCardData(_coin_fixture("Draw"), GameZone.e.HAND_PLAYER, true)
+		var other: CardData = _runtime_creature(runtime, "Keep hand nonempty", GameZone.e.HAND_PLAYER, true)
+		_runtime_creature(runtime, "Unused deck card", GameZone.e.DECK_PLAYER, true)
+		runtime.data.add_channel_refresh()
+		if scenario == "second_coin":
+			var gold: CardData = runtime.createCardData(_coin_fixture("Gold"), GameZone.e.HAND_PLAYER, true)
+			if not await runtime.channel_card(gold):
+				runtime.shutdown()
+				return assert_test_true(false, "The first non-copper coin must channel")
+			runtime.data.add_channel_refresh()
+		var passed: bool = assert_test_true(await runtime.channel_card(draw), "Draw coin can be channeled")
+		if scenario == "next_turn":
+			runtime.data.start_new_turn()
+		passed = assert_test_true(await runtime.channel_card(other), "The remaining card can be channeled") and passed
+		passed = assert_test_true(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).is_empty(),
+			"A later-turn or second-non-copper draw effect must not draw") and passed
+		runtime.shutdown()
+		if not passed:
+			return false
+	return true
+
+func test_one_normal_channel_and_banked_refreshes() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var first: CardData = _runtime_creature(runtime, "Normal channel", GameZone.e.HAND_PLAYER, true)
+	var second: CardData = _runtime_creature(runtime, "Refresh channel", GameZone.e.HAND_PLAYER, true)
+	var third: CardData = _runtime_creature(runtime, "Later channel", GameZone.e.HAND_PLAYER, true)
+	var passed: bool = assert_test_true(await runtime.channel_card(first), "The normal channel succeeds")
+	passed = assert_test_false(await runtime.channel_card(second),
+		"A second channel without a refresh fails") and passed
+	runtime.data.add_channel_refresh()
+	runtime.data.add_channel_refresh()
+	passed = assert_test_true(await runtime.channel_card(second), "A refresh permits another channel") and passed
+	runtime.data.start_new_turn()
+	passed = assert_test_equal(runtime.data.channeling_remaining.value, 2,
+		"The unused refresh survives alongside the next turn's normal channel") and passed
+	passed = assert_test_true(await runtime.channel_card(third), "The next turn's normal channel succeeds") and passed
+	runtime.data.start_new_turn()
+	passed = assert_test_equal(runtime.data.channeling_remaining.value, 2,
+		"The normal channel is spent before a banked refresh") and passed
+	runtime.shutdown()
+	return passed
+
+func test_channeling_with_two_refreshes():
+	"""Test channel rewards and signals with the normal use and two refreshes."""
+	game.game_data.add_channel_refresh()
+	game.game_data.add_channel_refresh()
 	
 	# Step 1: Create 4 goblin cards in hand
 	var card1 = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -20815,7 +21041,7 @@ func test_invalid_channel_does_not_invoke_replacements() -> bool:
 	var before: int = game.game_data.player_gold.value
 	game.game_data.channeling_remaining.value = 0
 	var no_uses: bool = await game.channel_card(hand_card)
-	game.game_data.channeling_remaining.value = 3
+	game.game_data.channeling_remaining.value = 1
 	var wrong_zone: OperationResult = await EffectFactory.execute_effect(
 		EffectType.Type.CHANNEL, {"Targets": [grave_card]}, hand_card, game)
 	game.runtime.replacements.unregister_replacement_effect(replacement)
@@ -23274,7 +23500,10 @@ func test_combat_completion_draws_once_before_end_of_combat() -> bool:
 	if not assert_test_equal(second.current_zone, GameZone.e.DECK_PLAYER, "Repeated resolution through the opposite-side alias must not draw twice"):
 		return false
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
-	return assert_test_equal(second.current_zone, GameZone.e.HAND_PLAYER, "A distinct completed location must award its own draw")
+	var hand: Array[CardData] = game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER)
+	return assert_test_true(second.current_zone == GameZone.e.DECK_PLAYER and hand.size() == 2 \
+			and hand[1].hasType(CardData.CardType.COIN),
+			"The second win grants a coin rather than another draw")
 
 func test_combat_draw_is_additional_to_turn_draw() -> bool:
 	for index: int in range(6):
@@ -23283,15 +23512,15 @@ func test_combat_draw_is_additional_to_turn_draw() -> bool:
 		var zone: GameZone.e = GameZone.combat_zone_for(index, true)
 		createCardFromName("Goblin", zone)
 		await game.resolve_combat_for_zone(zone)
-	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 3, "Three fight wins must draw three cards before the turn starts"):
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 2, "Three fight wins grant one draw and one coin before the turn starts"):
 		return false
 	var before: int = game.game_data.current_turn.value
 	await game.onTurnStart()
 	if not assert_test_equal(game.game_data.current_turn.value, before + 1, "Resolved combats must not interrupt the next turn"):
 		return false
-	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 6, "Three combat-win draws must be additional to the three turn-start draws"):
+	if not assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 5, "The combat rewards are additional to the three turn-start draws"):
 		return false
-	return assert_test_true(game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).is_empty(), "Every draw must use the normal player deck")
+	return assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).size(), 2, "Only draws consume the normal player deck")
 
 func test_combat_draw_uses_draw_event_and_survives_empty_deck() -> bool:
 	var observer: CardData = _rest_scenario_creature("Combat Draw Observer", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
@@ -23309,7 +23538,7 @@ func test_combat_draw_uses_draw_event_and_survives_empty_deck() -> bool:
 		return false
 	await game.resolve_combat_for_zone(GameZone.e.COMBAT_PLAYER_2)
 	game.runtime.replacements.unregister_replacement_effect(capture)
-	return assert_test_true(game.game_data.get_combat_location(1).isCombatResolved.value and game.game_data.fight_result(1) == 1 and capture.contexts.size() == 1, "A win with an empty deck must still complete combat without a spurious card-drawn trigger")
+	return assert_test_true(game.game_data.get_combat_location(1).isCombatResolved.value and game.game_data.fight_result(1) == 1 and capture.contexts.size() == 1, "The coin reward must not emit a card-drawn trigger")
 
 func test_combat_flow_resolution_is_idempotent_for_both_sides() -> bool:
 	createCardFromName("Goblin", GameZone.e.COMBAT_PLAYER_2)
@@ -23330,7 +23559,7 @@ func test_combat_flow_resolution_is_idempotent_for_both_sides() -> bool:
 func test_player_combat_and_turn_actions_wait_and_revalidate() -> bool:
 	for location: CombatLocationData in game.game_data.combatLocationDatas:
 		location.isCombatResolved.value = true
-	game.runtime.combat.refresh_combat(0, false)
+	game.runtime.combat.refresh_combat(0)
 	var location: CombatLocationData = game.game_data.get_combat_location(0)
 	var before: int = game.game_data.current_turn.value
 	var lock: PlayerControlLock.Lock = game.playerControlLock.addLock()
@@ -23353,7 +23582,7 @@ func test_player_combat_and_turn_actions_wait_and_revalidate() -> bool:
 		return false
 	location.isCombatStarted = true
 	location.isCombatStarted = false
-	game.runtime.combat.refresh_combat(0, false)
+	game.runtime.combat.refresh_combat(0)
 	game.playerControlLock.removeLock(lock)
 	await _wait_for_player_command(turn)
 	if not assert_test_equal(combat.status, PlayerCommand.Status.REJECTED, "A stale start must not silently become combat resolution"):

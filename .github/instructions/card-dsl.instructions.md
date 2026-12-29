@@ -33,6 +33,11 @@ applyTo: "Cards/**/*.txt"
 - Executable examples and regression tests: `Test/ControllerTestManager.gd` and other focused tests in `Test/`.
 
 Engine-only configuration is not automatically supported card syntax. For delayed effects, trace the DSL through the adapter to the wrapper and nested effect, including when values are bound and when targets are revalidated.
+`CreateCard | Pool$ Coins` creates from the reward-only Copper, Gold, Archetype,
+and Draw Coin files. `Types:Coin` marks a non-playable card and requires exactly
+one `CoinBonus:None`, `CoinBonus:Gold`, `CoinBonus:Archetype`, or
+`CoinBonus:Draw`. `None` is copper's no-bonus exception and does not count
+toward the first non-copper coin each turn. `CoinBonus` is invalid on non-coins.
 Prefer `K:Elusive`; a standalone `Elusive` line in `CardText` is also recognized for legacy cards. Other mentions of the word do not grant the keyword.
 `CreateDelayedEffect` accepts `RemoveOnCapture$ True` or `False` (default `False`) to expire the effect when its bound location is captured.
 Its `TriggerValid$` controller criteria (`YouCtrl`, `OppCtrl`) use the lingering effect's registered controller, not the source card's owner or later controller. Death candidates use their battlefield exit snapshot.
@@ -46,9 +51,10 @@ combatant selectors. At the same location these change participation, not the
 card's physical zone, and do not emit zone-change events. Joining combat through
 an effect requires an active combat and a free column; Elusive only constrains
 the initial declaration, not later effect-driven positions.
-`RefreshCombat | Location$ Source | RefreshReward$ True` makes another combat
-available at the source location and adds one win-reward charge. Omit
-`RefreshReward$` or use `False` to leave charges unchanged.
+`RefreshCombat | Location$ Source` makes another combat available at the source
+location without changing win-reward progression.
+`ControllerWinsCombat` with `Lifetime$ OnceThisTurn` waits for the next win at
+the source location, even if intervening combats are lost.
 `Condition$ Controller.FightsWonThisTurn>=3` checks the source controller's
 fight-win count when the trigger fires; numeric comparisons support integers.
 `Mode$ Phase | Phase$ FightWon` triggers for a creature that participated in

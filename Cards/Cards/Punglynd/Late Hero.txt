@@ -8,10 +8,11 @@ Toughness:4
 CardTextSmall: XXX
 AC:$ CostReduction | Amount$ FightsWonThisTurn
 T:Mode$ CardEnters | ValidCard$ Card.Self | Condition$ Controller.FightsWonThisTurn>=3 | ExhaustsOnUse$ False | Execute$ RefreshBattle
-SVar:RefreshBattle$ RefreshCombat | Location$ Source | RefreshReward$ True
+SVar:RefreshBattle$ RefreshCombat | Location$ Source | SubAbility$ NextWinDraw
+SVar:NextWinDraw$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | Lifetime$ OnceThisTurn | Effect$ Draw | Amount$ 1
 T:Mode$ Phase | Phase$ FightWon | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ FightReward
 SVar:FightReward$ AddGold | Amount$ 1
-CardTextSmall: Costs 1 less per fight won. On entry, refresh combat and its reward after 3 wins. Gain 1 gold when I win a fight.
+CardTextSmall: Costs 1 less per fight won. On entry, refresh combat after 3 wins and draw on your next win here this turn. Gain 1 gold when I win a fight.
 CardText: I cost Y less to be played, where Y is how many fight you won this turn.
-When I enter, if you won three or more fights this turn, refresh combat at this location. It can give rewards once more this turn.
+When I enter, if you won three or more fights this turn, refresh combat at this location. The next time you win a combat here this turn, draw a card.
 When you win a fight I participated in, gain 1 gold.

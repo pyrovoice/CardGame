@@ -23,6 +23,7 @@ func setup_game_data(data: GameData):
 	game_data.player_shield.value_changed.connect(_on_player_shield_changed)
 	game_data.player_points.value_changed.connect(_on_player_points_changed)
 	game_data.player_gold.value_changed.connect(_on_player_gold_changed)
+	game_data.archetype_gold_changed.connect(_update_player_gold)
 	game_data.current_turn.value_changed.connect(_on_turn_changed)
 	for lieutenant in game_data.lieutenant_datas:
 		lieutenant.gold.value_changed.connect(_on_opponent_gold_changed)
@@ -57,9 +58,24 @@ func _on_player_points_changed(new_value: float, old_value: float):
 
 func _on_player_gold_changed(new_value: float, old_value: float):
 	"""Update player gold display"""
-	if player_gold:
-		player_gold.text = str(int(new_value))
+	_update_player_gold()
 	print("Player Gold: ", old_value, " -> ", new_value)
+
+func _update_player_gold() -> void:
+	if not player_gold or not game_data:
+		return
+	var text: String = str(game_data.player_gold.value)
+	var balances: Dictionary = game_data.get_archetype_gold_balances()
+	var keys: Array = balances.keys()
+	keys.sort()
+	var tooltip: String = "Gold: %d" % game_data.player_gold.value
+	for archetype_id: String in keys:
+		var amount: int = int(balances[archetype_id])
+		text += "+%d" % amount
+		tooltip += "\n%s only: %d" % [archetype_id.capitalize(), amount]
+	player_gold.text = text
+	player_gold.tooltip_text = tooltip if not keys.is_empty() else ""
+
 func _on_opponent_gold_changed(_new_value: float, _old_value: float):
 	"""Display the combined Lieutenant budgets"""
 	if opponent_gold and game_data:

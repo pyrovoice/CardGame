@@ -15,7 +15,10 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		push_error("LoseGoldEvent: loss cannot be negative")
 		application_succeeded = false
 		return []
-	owner_gold_pool(game_context).value -= amount
+	if GameEventScript.recipient_owner(event.parameters, event.eventOwner) == GameEventScript.Owner.PLAYER:
+		game_context.game_data.lose_player_gold(amount)
+	else:
+		owner_gold_pool(game_context).value -= amount
 	applied_data = {"amount": amount, "location_index": event.parameters.get("LocationIndex", -1),
 		"timing": event.parameters.get("Timing", "")}
 	if event.source:

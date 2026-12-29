@@ -41,13 +41,15 @@ This file tracks completed and planned work across sub-branches.
 - Reward progression belongs to the whole game, rather than individual
   locations:
   1. First win: one card.
-  2. Second win: one random coin.
+  2. Second win: one random coin in hand.
   3. Third win: one channel refresh.
+- Later wins give no progression reward.
 - By default, the player can channel one card per turn: move it from hand to
   the channel to gain one gold, losing the card.
 - A channel refresh grants one additional, single-use channel. Extra channels
-  are cumulative and allow further channeling after the normal turn's channel
-  has been used.
+  are cumulative, never expire, and are used after the normal turn's channel.
+- Late Hero refreshes combat and separately grants a card on the next win at
+  its location that turn; it does not refresh the progression rewards.
 
 ## Coins
 
@@ -58,13 +60,17 @@ This file tracks completed and planned work across sub-branches.
   non-copper coin channeled that turn.
 - The first non-copper coin channeled each turn grants its bonus:
   - **Gold coin:** gain one extra gold.
-  - **Archetype coin:** gain one coin that can only be spent on the archetype
-    most represented in the player's decklist.
+  - **Archetype coin:** gain one gold that can only be spent to play cards of
+    the archetype chosen at the beginning of the run. If no archetype was
+    chosen, gain ordinary gold instead.
   - **Draw coin:** create a lingering effect for this turn. It checks
     immediately and whenever the hand changes; if the controller's hand is
     empty, draw a card and remove the effect. It can trigger only once.
 - The random coin reward can produce any coin; a dedicated coin sublist can be
-  used for selection.
+  used for selection. Restricted gold is spent before ordinary gold, and generic
+  gold loss also consumes restricted gold first. Activated abilities cannot
+  be paid with restricted gold.
+- Draw coin's effect is consumed if it attempts to draw from an empty deck.
 
 ## Base life
 
@@ -83,9 +89,3 @@ This file tracks completed and planned work across sub-branches.
   in hand and creature attack-position previews.
 - Keep the glow style consistent while adapting its color to the interaction
   or feedback being communicated.
-
-## Details to resolve
-
-- What happens to win rewards after the third win?
-- How are ties, or the absence of an archetype, handled for the archetype coin?
-- What happens if the Draw coin's effect triggers with an empty deck?

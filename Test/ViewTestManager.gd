@@ -11803,7 +11803,7 @@ func test_combat_button_resolves_active_fight_after_refresh() -> bool:
 	if not assert_test_true(location.isCombatStarted and not game.has_pending_player_command(null),
 			"First click must leave a fight active"):
 		return false
-	if not assert_test_true(game.runtime.combat.refresh_combat(0, true), "Active combat can be refreshed"):
+	if not assert_test_true(game.runtime.combat.refresh_combat(0), "Active combat can be refreshed"):
 		return false
 	if not assert_test_equal(zone.resolve_fight_button.resolve_fight.text, "Resolve",
 			"Refreshing an active fight must keep its resolve label"):
