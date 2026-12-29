@@ -6,7 +6,7 @@ var _zone_information: Dictionary[CardData, Dictionary] = {}
 var _battlefield_exits: Dictionary[CardData, LastKnownInformation] = {}
 
 func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
-		leaving_battlefield: bool) -> LastKnownInformation:
+		leaving_battlefield: bool, combat_column: int = -1) -> LastKnownInformation:
 	if not card:
 		push_error("CardHistory.capture_zone requires a card")
 		return null
@@ -21,12 +21,12 @@ func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
 	var effective_keywords: Array[String] = []
 	effective_keywords.assign(card.get("keywords"))
 	var effective_colors: Array[int] = []
-	for card_color: CardData.CardColor in card.colors:
+	for card_color: CardData.CardColor in card.get_effective_colors():
 		effective_colors.append(card_color)
 	var information := LastKnownInformation.new({
 		"power": card.power,
 		"toughness": card.toughness,
-		"cost": card.goldCost,
+		"cost": card.effective_gold_cost(),
 		"countdown": card.countdown,
 		"attacked_this_turn": card.hasAttackedThisTurn,
 		"card_name": card.cardName,
@@ -36,6 +36,8 @@ func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
 		"casting_location": card.casting_location,
 		"played_by_general": card.played_by_general,
 		"was_combatant": GameZone.is_battlefield_zone(zone) and was_combatant,
+		"combat_column": combat_column,
+		"combat_size": card.get_combat_size(),
 		"types": effective_types,
 		"subtypes": effective_subtypes,
 		"keywords": effective_keywords,

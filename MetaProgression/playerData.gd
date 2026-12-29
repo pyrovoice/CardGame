@@ -3,8 +3,10 @@ class_name PlayerData
 
 signal changed
 
+const DEFAULT_UNLOCKED_ARCHETYPES: Array[String] = ["punglynd", "mamorigami"]
+
 # Each ID matches the stem of a file in DeckData/.
-var unlocked_archetypes: Array[String] = ["punglynd"]
+var unlocked_archetypes: Array[String] = DEFAULT_UNLOCKED_ARCHETYPES.duplicate()
 # Lifetime earned is never reduced by purchases.
 var metadataResource: int = 5
 # Derived on demand; never persisted or incremented by purchases.

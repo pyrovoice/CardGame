@@ -371,7 +371,7 @@ static func binding_value_matches(parameter: String, value: Variant) -> bool:
 	if parameter in ["Amount", "NumCard", "NumCards", "Num", "NumDamage", "PowerBonus", "ToughnessBonus"]:
 		return value is int
 	if parameter == "Duration":
-		return (value is String or value is StringName) and value in Effect.DURATIONS
+		return (value is String or value is StringName) and (value in Effect.DURATIONS or value == "UntilPlayed")
 	if parameter in ["TokenScript", "Types", "KW"]:
 		return value is String or value is StringName
 	return true

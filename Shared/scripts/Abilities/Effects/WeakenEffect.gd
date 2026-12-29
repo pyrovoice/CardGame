@@ -5,6 +5,15 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	var candidates: Array[CardData] = targets
 	if candidates.is_empty():
 		candidates = context.affected_cards(parameters)
+	if parameters.get("Strongest", false):
+		var location_index: int = context.source_location(parameters)
+		var source_view: SourceCardView = context.source_view()
+		if not context.valid_location(location_index) or not source_view:
+			_event_creation_failed = true
+			push_error("Weaken: Strongest$ True requires a live source location")
+			return []
+		candidates = context.strongest_opponent_at_location(
+			parameters, location_index, source_view.player_controlled)
 
 	var target_condition: String = parameters.get("TargetCondition", "")
 	var toughness_reduction: int = resolve_numeric(parameters.get("ToughnessBonus", 0), ResolutionContext.from_parameters(parameters))

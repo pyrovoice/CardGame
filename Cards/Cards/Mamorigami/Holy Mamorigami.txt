@@ -1,0 +1,17 @@
+Name:Holy Mamorigami
+Color:Green
+Rarity:Legendary Mythic
+Types:Creature Legendary Mamorigami
+Power:0
+Toughness:1
+AC:$ Replace | ValidCard$ Creature.YouCtrl+Multicolor
+S:AB$ AllColors
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ CreateMamorigami
+SVar:CreateMamorigami$ CreateCard | Pool$ Mamorigami | ValidCard$ Mamorigami+Card.Cost.1 | NumCard$ 1 | Destination$ Battlefield | Location$ Source
+Refresh:Mode$ TurnStart
+
+CardTextSmall: 
+CardText: Replace a multicolore creature to play me.
+When I enter, create a random 1-cost Mamorigami in play.
+I am also blue, red and white while in play.
+Refresh on turn starts

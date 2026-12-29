@@ -10,10 +10,16 @@ class Context:
 	var x: int = 0
 	var selected: Array[CardData] = []
 	var general: bool = false
+	var cast_discount: int = 0
+	var cast_discount_ids: Array[int] = []
 
 	func _init(p_card: CardData, p_game: MatchRuntime) -> void:
 		card = p_card
 		game = p_game
+		if card and game:
+			for discount: Dictionary in game.game_data.get_next_cast_cost_discounts(card):
+				cast_discount += int(discount.get("amount", 0))
+				cast_discount_ids.append(int(discount.get("id", -1)))
 
 class Sacrifice:
 	var definition: Dictionary
@@ -90,7 +96,7 @@ class Replace extends Modifier:
 		return 0
 
 	func amount_for(card: CardData, source: CardData) -> int:
-		var amount: int = card.goldCost
+		var amount: int = card.effective_gold_cost()
 		var selected: Array[CardData] = [card]
 		if _alternative and not _alternative.select(selected, source, null,
 				{"controller_is_player": source.playerControlled}).is_empty():
@@ -187,7 +193,9 @@ func label() -> String:
 	return ", ".join(_labels) if not _labels.is_empty() else "No cost"
 
 func reduction(context: Context) -> int:
-	var total: int = 0
+	var total: int = context.cast_discount
+	if context.card:
+		total += context.card.cost_reduction_amount()
 	for modifier: Modifier in modifiers:
 		total += modifier.reduction(context)
 	return total

@@ -1,0 +1,12 @@
+Name:Mamorigami of Earth
+Color:Green
+Rarity:Common
+ManaCost:1
+Types:Creature Mamorigami
+Power:0
+Toughness:1
+K:Duplicate 2
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ LocationShield
+SVar:LocationShield$ AddLocationShield | NumDmg$ 2 | Location$ Source
+CardTextSmall: Shield 2 on enter
+CardText: When I enter, Shield 2 my location.

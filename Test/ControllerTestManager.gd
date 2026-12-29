@@ -32,6 +32,23 @@ func requires_game(test_method: String) -> bool:
 	return test_method not in [
 		"test_card_text_small_parsing_and_copy",
 		"test_card_loader_effect_parameter_dispatch",
+		"test_card_loader_mamorigami_pool",
+		"test_mamorigami_explicit_elusive_keyword",
+		"test_mamorigami_effect_names_are_generic",
+		"test_mamorigami_all_colors_only_apply_in_play",
+		"test_mamorigami_effect_dsl_parses",
+		"test_mamorigami_starter_deck_configuration",
+		"test_location_shield_prevents_only_its_owner_side",
+		"test_spread_damage_rechecks_nonthreatening_targets",
+		"test_spread_damage_empty_location_uses_opposing_life",
+		"test_explode_reminder_from_card_text",
+		"test_explode_death_trigger_uses_last_location",
+		"test_freeze_power_and_lifecycle",
+		"test_freeze_strike_deals_zero_then_thaws",
+		"test_freeze_entry_selects_strongest_opponent",
+		"test_weaken_targets_random_tied_strongest",
+		"test_death_effect_targets_last_known_front_creature",
+		"test_first_strike_is_a_separate_combat_step",
 		"test_crumbling_skeleton_real_card_parsing",
 		"test_for_those_who_come_after_fixture_parses",
 		"test_crumbling_skeleton_only_own_actual_damage",
@@ -14658,6 +14675,738 @@ func test_card_creation_isolated_scripts():
 		return false
 	return true
 
+func test_mamorigami_explicit_elusive_keyword() -> bool:
+	var loader: CardLoader = CardLoader.new()
+	var card: CardData = loader.parse_card_data(
+			"Name:Keyword Fixture\nTypes:Creature Mamorigami\nPower:1\nToughness:1\nK:Elusive\nK:First Strike\n")
+	loader.free()
+	if not assert_test_not_null(card, "Explicit keyword fixture must parse"):
+		return false
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = runtime.createCardData(card, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var opponent: CardData = _runtime_creature(runtime, "Elusive opponent",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
+	var formation: Dictionary = runtime.combat.get_declaration_snapshot(0)
+	var passed: bool = assert_test_true(source.has_keyword("Elusive") and source.has_keyword("First Strike") \
+			and formation["opponent_columns"].get(opponent, -1) == 1,
+			"Explicit Elusive and First Strike must be registered and Elusive must affect combat assignment")
+	runtime.shutdown()
+	return passed
+
+func test_mamorigami_effect_names_are_generic() -> bool:
+	if not assert_test_equal(EffectType.string_to_type("SpreadDamage"), EffectType.Type.SPREAD_DAMAGE,
+			"Spread damage must have a generic effect type"):
+		return false
+	if not assert_test_equal(EffectType.string_to_type("MamorigamiSpreadDamage"), EffectType.Type.NONE,
+			"Archetype-specific spread damage names must not be supported"):
+		return false
+	if not assert_test_equal(EffectType.string_to_type("MamorigamiAirStrike"), EffectType.Type.NONE,
+			"Air must use the generic Weaken effect"):
+		return false
+	if not assert_test_equal(EffectType.string_to_type("Weaken"), EffectType.Type.WEAKEN,
+			"Air must resolve through the generic Weaken effect"):
+		return false
+	if not assert_test_equal(EffectType.string_to_type("AddCastDiscount"), EffectType.Type.ADD_CAST_DISCOUNT,
+			"Forest must use a generic cast-discount effect"):
+		return false
+	return assert_test_true(EffectFactory.supports(EffectType.Type.SPREAD_DAMAGE)
+			and EffectFactory.supports(EffectType.Type.ADD_CAST_DISCOUNT)
+			and "SpreadDamage" in EffectType.get_all_strings()
+			and "AddCastDiscount" in EffectType.get_all_strings(),
+		"Generic Mamorigami effects must be executable and discoverable")
+
+func test_mamorigami_all_colors_only_apply_in_play() -> bool:
+	var loader: CardLoader = CardLoader.new()
+	var card: CardData = loader.parse_card_data(
+		"Name:All Colors Fixture\nColor:Green\nTypes:Creature Legendary Mamorigami\nRarity:Legendary Mythic\n" \
+		+ "Power:1\nToughness:1\nS:AB$ AllColors\n")
+	loader.free()
+	if not assert_test_not_null(card, "AllColors fixture must parse"):
+		return false
+	if not assert_test_equal([card.rarity, card.hasType(CardData.CardType.LEGENDARY)],
+			[CardData.Rarity.MYTHIC, true], "Legendary Mythic must be an extra-deck legendary"):
+		return false
+	if not assert_test_equal(card.get_effective_colors().size(), 1, "The base color applies outside play"):
+		return false
+	card.current_zone = GameZone.e.LOCATION_1_PLAYER_CAMP
+	if not assert_test_equal(card.get_effective_colors().size(), 5, "All five colors apply while in play"):
+		return false
+	card.current_zone = GameZone.e.GRAVEYARD_PLAYER
+	return assert_test_equal(card.get_effective_colors().size(), 1, "AllColors expires when leaving play")
+
+func test_mamorigami_effect_dsl_parses() -> bool:
+	var loader: CardLoader = CardLoader.new()
+	var definitions: Array[String] = [
+		"Name:Air Fixture\nColor:White\nTypes:Creature Mamorigami\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ Strikes | ValidCard$ Card.Self | Execute$ Air\n" \
+		+ "SVar:Air$ MoveCard | Origin$ Battlefield | Destination$ Hand.TargetController | ValidCards$ Creature.OppCtrl | Location$ Source | Strongest$ True | IfYouDo$ Discount\n" \
+		+ "SVar:Discount$ ReduceCost | Affected$ Card.Remembered | Amount$ 2 | Duration$ UntilPlayed\n",
+		"Name:Forest Fixture\nColor:Green\nTypes:Creature Mamorigami\nPower:0\nToughness:1\n" \
+		+ "T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ Discount\n" \
+		+ "SVar:Discount$ AddCastDiscount | ValidCards$ Creature+Card.Cost.1 | Amount$ 1\n",
+		"Name:Fire Fixture\nColor:Red\nTypes:Creature Mamorigami\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ ReturnAfterWin\n" \
+		+ "SVar:ReturnAfterWin$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | TriggerLocation$ Source | Lifetime$ OnceThisTurn | Effect$ MoveCard | Origin$ Graveyard.Controller | Destination$ Battlefield | Defined$ Self | Location$ Source\n",
+		"Name:Shield Fixture\nColor:Green\nTypes:Creature Mamorigami\nPower:1\nToughness:3\n" \
+		+ "T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ Shield\n" \
+		+ "SVar:Shield$ AddLocationShield | NumDmg$ 3 | Location$ Source\n",
+		"Name:Spread Fixture\nColor:Red\nTypes:Creature Mamorigami\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ Burst\n" \
+		+ "SVar:Burst$ SpreadDamage | NumCard$ 3 | NumDmg$ 1 | Location$ Source\n",
+		"Name:Front Damage Fixture\nColor:Red\nTypes:Creature Mamorigami\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ FrontDamage\n" \
+		+ "SVar:FrontDamage$ DealDamage | Affected$ Card.InFrontOfMe | NumDmg$ 3\n",
+		"Name:Holy Fixture\nColor:Green\nRarity:Legendary Mythic\nTypes:Creature Legendary Mamorigami\n" \
+		+ "Power:0\nToughness:1\nAC:$ Replace | ValidCard$ Creature.YouCtrl+Multicolor\n" \
+		+ "S:AB$ AllColors\n",
+	]
+	for definition: String in definitions:
+		if not assert_test_not_null(loader.parse_card_data(definition),
+				"Each generic Mamorigami effect definition must pass DSL validation"):
+			loader.free()
+			return false
+	loader.free()
+	return true
+
+func test_strike_bounces_and_discounts_strongest_local_opponent() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Bounce strike fixture\nTypes:Creature\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ Strikes | ValidCard$ Card.Self | Execute$ Bounce\n" \
+		+ "SVar:Bounce$ MoveCard | Origin$ Battlefield | Destination$ Hand.TargetController | ValidCards$ Creature.OppCtrl | Location$ Source | Strongest$ True | IfYouDo$ Discount\n" \
+		+ "SVar:Discount$ ReduceCost | Affected$ Card.Remembered | Amount$ 2 | Duration$ UntilPlayed\n")
+	if not assert_test_not_null(template, "Bounce strike fixture must parse"):
+		return false
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var ally: CardData = _runtime_creature(runtime, "Stronger ally", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 9, 5)
+	var first: CardData = _runtime_creature(runtime, "First strongest", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 5, 5)
+	var second: CardData = _runtime_creature(runtime, "Second strongest", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 5, 5)
+	first.lieutenant_role = "aggro"
+	second.lieutenant_role = "control"
+	var weaker: CardData = _runtime_creature(runtime, "Weaker opponent", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 4, 5)
+	var distant: CardData = _runtime_creature(runtime, "Distant opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 10, 5)
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.STRIKE, source)
+	var bounced: Array[CardData] = []
+	for card: CardData in [first, second]:
+		if card.current_zone == runtime.data.get_lieutenant_data_by_role(card.lieutenant_role).hand_zone:
+			bounced.append(card)
+	if not assert_test_true(bounced.size() == 1 and bounced[0].effective_gold_cost() == 3 \
+			and ally.effective_gold_cost() == 5 and weaker.effective_gold_cost() == 5 \
+			and distant.effective_gold_cost() == 5 \
+			and weaker in runtime.data.get_cards_in_zone(GameZone.e.LOCATION_1_OPPONENT_CAMP) \
+			and distant in runtime.data.get_cards_in_zone(GameZone.e.LOCATION_2_OPPONENT_CAMP),
+			"Strike must return and discount exactly one tied strongest local opponent to its lieutenant's hand"):
+		runtime.shutdown()
+		return false
+	var empty_source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_3_PLAYER_CAMP, true)
+	runtime.last_drafted_card = ally
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.STRIKE, empty_source)
+	var passed: bool = assert_test_equal(ally.effective_gold_cost(), 5,
+		"A strike without an eligible opponent must not discount another card")
+	runtime.shutdown()
+	return passed
+
+func test_opponent_strike_bounces_to_player_hand() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Opponent bounce fixture\nTypes:Creature\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ Strikes | ValidCard$ Card.Self | Execute$ Bounce\n" \
+		+ "SVar:Bounce$ MoveCard | Origin$ Battlefield | Destination$ Hand.TargetController | ValidCards$ Creature.OppCtrl | Location$ Source | Strongest$ True | IfYouDo$ Discount\n" \
+		+ "SVar:Discount$ ReduceCost | Affected$ Card.Remembered | Amount$ 2 | Duration$ UntilPlayed\n")
+	if not assert_test_not_null(template, "Opponent bounce strike fixture must parse"):
+		return false
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = runtime.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var target: CardData = _runtime_creature(runtime, "Player target", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 4, 5)
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.STRIKE, source)
+	var passed: bool = assert_test_true(target.current_zone == GameZone.e.HAND_PLAYER \
+			and target.effective_gold_cost() == 3,
+			"An opponent's strike must bounce and discount the player-controlled target")
+	runtime.shutdown()
+	return passed
+
+func test_next_cast_discount_matches_consumes_and_expires() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Forest source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var effect_result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.ADD_CAST_DISCOUNT,
+		{"ValidCards": "Creature+Card.Cost.1", "Amount": 1},
+		source, runtime)
+	if not assert_test_true(effect_result.success, "Forest's generic cast discount must resolve"):
+		runtime.shutdown()
+		return false
+
+	var one_cost_creature: CardData = _runtime_creature(runtime, "One-cost creature",
+		GameZone.e.HAND_PLAYER, true, 1, 1)
+	var two_cost_creature: CardData = _runtime_creature(runtime, "Two-cost creature",
+		GameZone.e.HAND_PLAYER, true, 2, 2)
+	var spell_template: CardData = CardLoaderAL.parse_card_data(
+		"Name:One-cost spell\nManaCost:1\nTypes:Spell\n")
+	if not assert_test_not_null(spell_template, "The one-cost spell fixture must parse"):
+		runtime.shutdown()
+		return false
+	var one_cost_spell: CardData = runtime.createCardData(
+		spell_template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_equal([
+			runtime.payment.calculateActualCost(one_cost_creature),
+			runtime.payment.calculateActualCost(two_cost_creature),
+			runtime.payment.calculateActualCost(one_cost_spell),
+		], [0, 2, 1], "Only a one-cost creature should receive the pending discount"):
+		runtime.shutdown()
+		return false
+
+	runtime.data.player_gold.value = 0
+	var failed_cast: OperationResult = await runtime.casting.pay_and_play(
+		one_cost_spell, MatchSelections.CardPlaySelections.new(), true,
+		GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_false(failed_cast.success,
+			"A failed nonmatching cast must not consume the pending discount"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(runtime.data.next_cast_cost_discounts.size(), 1,
+			"The discount must remain after a failed nonmatching cast"):
+		runtime.shutdown()
+		return false
+
+	var creature_cast: OperationResult = await runtime.casting.pay_and_play(
+		one_cost_creature, MatchSelections.CardPlaySelections.new(), true,
+		GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(creature_cast.success,
+			"A matching creature must be playable for free with no gold"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([
+			runtime.data.next_cast_cost_discounts.size(),
+			runtime.payment.calculateActualCost(two_cost_creature),
+		], [0, 2], "A successful matching cast consumes the discount"):
+		runtime.shutdown()
+		return false
+
+	var expiring_effect: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.ADD_CAST_DISCOUNT,
+		{"ValidCards": "Creature+Card.Cost.1", "Amount": 1},
+		source, runtime)
+	if not assert_test_true(expiring_effect.success, "A new turn test discount must resolve"):
+		runtime.shutdown()
+		return false
+	var expiring_creature: CardData = _runtime_creature(runtime, "Discount expiring creature",
+		GameZone.e.HAND_PLAYER, true, 1, 1)
+	if not assert_test_equal(runtime.payment.calculateActualCost(expiring_creature), 0,
+			"A matching card must receive the newly granted discount before turn reset"):
+		runtime.shutdown()
+		return false
+	runtime.data.start_new_turn()
+	var passed: bool = assert_test_equal([
+			runtime.data.next_cast_cost_discounts.size(),
+			runtime.payment.calculateActualCost(expiring_creature),
+		], [0, 1], "Unspent discounts expire when the next turn begins")
+	runtime.shutdown()
+	return passed
+
+func test_reduce_cost_bounce_until_played() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Discount source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var target: CardData = _runtime_creature(runtime, "Bounced card",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2, 4)
+	var other: CardData = _runtime_creature(runtime, "Other card",
+		GameZone.e.HAND_PLAYER, true, 1, 0)
+	var bounced: OperationResult = await EffectFactory.execute_effect(EffectType.Type.MOVE_CARD, {
+		"Targets": [target], "Origin": "Battlefield", "Destination": "Hand",
+		"subAbility_effect_type": "ReduceCost",
+		"subAbility_parameters": {"Affected": "Card.Remembered", "Amount": 2, "Duration": "UntilPlayed"},
+	}, source, runtime)
+	if not assert_test_true(bounced.success and target.current_zone == GameZone.e.HAND_PLAYER,
+			"Bounce must move the card before its ordinary continuation"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal([target.goldCost, target.effective_gold_cost(),
+			runtime.payment.calculateActualCost(target)], [4, 2, 2],
+			"UntilPlayed must discount the remembered card without changing its base cost"):
+		runtime.shutdown()
+		return false
+	await runtime.execute_move_card(target, GameZone.e.GRAVEYARD_PLAYER)
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, null)
+	runtime.data.start_new_turn()
+	await runtime.execute_move_card(target, GameZone.e.HAND_PLAYER)
+	if not assert_test_equal(target.effective_gold_cost(), 2,
+			"UntilPlayed must survive zone changes and turn cleanup"):
+		runtime.shutdown()
+		return false
+	runtime.data.player_gold.value = 0
+	var failed: OperationResult = await runtime.casting.pay_and_play(target,
+		MatchSelections.CardPlaySelections.new(), true, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var unrelated: OperationResult = await runtime.casting.pay_and_play(other,
+		MatchSelections.CardPlaySelections.new(), true, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	if not assert_test_true(not failed.success and unrelated.success and target.effective_gold_cost() == 2,
+			"Failed and unrelated plays must not consume this card's discount"):
+		runtime.shutdown()
+		return false
+	runtime.data.player_gold.value = 2
+	var played: OperationResult = await runtime.casting.pay_and_play(target,
+		MatchSelections.CardPlaySelections.new(), true, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var passed: bool = assert_test_true(played.success and target.effective_gold_cost() == 4 \
+			and runtime.data.player_gold.value == 0,
+			"A successful paid play uses and then consumes the card's reduction")
+	runtime.shutdown()
+	return passed
+
+func test_reduce_cost_stacking_expiry_and_remembered_cards() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Reduction source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var first: CardData = _runtime_creature(runtime, "First remembered",
+		GameZone.e.HAND_PLAYER, true, 1, 3)
+	var second: CardData = _runtime_creature(runtime, "Second remembered",
+		GameZone.e.GRAVEYARD_PLAYER, true, 1, 1)
+	var expiring: CardData = _runtime_creature(runtime, "Expiring reduction",
+		GameZone.e.HAND_PLAYER, true, 1, 4)
+	runtime.last_drafted_card = expiring
+	var empty_context := ResolutionContext.new()
+	var empty: OperationResult = await EffectFactory.execute_effect(EffectType.Type.REDUCE_COST, {
+		"Affected": "Card.Remembered", "Amount": 1, "Duration": "UntilPlayed",
+		"ResolutionContext": empty_context,
+	}, source, runtime)
+	if not assert_test_true(not empty.success and expiring.effective_gold_cost() == 4,
+			"An empty remembered set must fail rather than discounting the last drafted card"):
+		runtime.shutdown()
+		return false
+	var remembered := ResolutionContext.new()
+	remembered.remembered_cards = [first, second, first]
+	var result: OperationResult = await EffectFactory.execute_effect(EffectType.Type.REDUCE_COST, {
+		"Affected": "Card.Remembered", "Amount": 2, "Duration": "UntilPlayed",
+		"ResolutionContext": remembered,
+	}, source, runtime)
+	if not assert_test_true(result.success and first.effective_gold_cost() == 1 \
+			and second.effective_gold_cost() == 0,
+			"Every distinct remembered card must receive the reduction, clamped at zero"):
+		runtime.shutdown()
+		return false
+	runtime.last_drafted_card = first
+	await EffectFactory.execute_effect(EffectType.Type.REDUCE_COST, {
+		"Defined": "LastDrafted", "Amount": 1, "Duration": "EndOfTurn",
+	}, source, runtime)
+	await EffectFactory.execute_effect(EffectType.Type.REDUCE_COST, {
+		"Defined": "LastDrafted", "Amount": 1,
+	}, source, runtime)
+	runtime.last_drafted_card = expiring
+	await EffectFactory.execute_effect(EffectType.Type.REDUCE_COST, {
+		"Defined": "LastDrafted", "Amount": 1, "Duration": "EndOfTurn",
+	}, source, runtime)
+	second.x_cost_count = 1
+	var pool: Array[CardData] = [first]
+	if not assert_test_true(first.goldCost == 2 and first.effective_gold_cost() == 0 \
+			and runtime.payment.calculateActualCost(first) == 0 \
+			and expiring.effective_gold_cost() == 3 \
+			and runtime.payment.calculateActualCost(second, [], GameZone.e.UNKNOWN, 2) == 1 \
+			and CardFilter.select("Card.Cost.0", pool).has(first),
+			"Reductions stack in payment and filters, including excess reduction applied to X"):
+		runtime.shutdown()
+		return false
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP, null)
+	if not assert_test_equal([first.goldCost, first.effective_gold_cost(), second.effective_gold_cost(),
+			expiring.effective_gold_cost()],
+			[2, 0, 0, 4], "Cleanup removes only the end-of-turn reduction"):
+		runtime.shutdown()
+		return false
+	var free_play: OperationResult = await runtime.casting.pay_and_play(first,
+		MatchSelections.CardPlaySelections.new(), false, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var passed: bool = assert_test_true(free_play.success and first.effective_gold_cost() == 2 \
+			and second.effective_gold_cost() == 0,
+			"A free successful play consumes only that card's until-played reductions")
+	runtime.shutdown()
+	return passed
+
+func test_reduce_cost_dsl_selector_and_duration_validation() -> bool:
+	var loader: CardLoader = CardLoader.new()
+	var prefix: String = "Name:Reduction DSL\nTypes:Spell\n"
+	var valid: CardData = loader.parse_card_data(prefix \
+		+ "E:$ ReduceCost | Affected$ Card.Remembered | Amount$ 1 | Duration$ UntilPlayed\n")
+	var invalid_selector: CardData = loader.parse_card_data(prefix \
+		+ "E:$ ReduceCost | Affected$ Card.NotRemembered | Amount$ 1\n")
+	var invalid_duration: CardData = loader.parse_card_data(prefix \
+		+ "E:$ ReduceCost | Defined$ LastDrafted | Duration$ EndOfCombat\n")
+	var invalid_effect: CardData = loader.parse_card_data(prefix \
+		+ "E:$ Pump | Target$ Self | PowerBonus$ 1 | Duration$ UntilPlayed\n")
+	var passed: bool = assert_test_true(valid != null and invalid_selector == null \
+			and invalid_duration == null and invalid_effect == null,
+			"ReduceCost accepts only its supported selector and durations; UntilPlayed is not generic")
+	loader.free()
+	return passed
+
+func test_mamorigami_fire_return_survives_losing_fight() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Fire return fixture",
+		GameZone.e.GRAVEYARD_PLAYER, true, 1)
+	var event: Effect.GameEventScript = Effect.GameEventScript.new(
+		EffectType.Type.CREATE_DELAYED_EFFECT,
+		{
+			"TriggerEvent": TriggeredAbility.GameEventType.END_OF_COMBAT,
+			"TriggerEventName": "ControllerWinsCombat",
+			"NestedEffectType": EffectType.Type.MOVE_CARD,
+			"NestedParameters": {
+				"Origin": "Graveyard.Controller",
+				"Destination": "Battlefield",
+				"Defined": "Self",
+				"Location": "Source",
+			},
+			"TriggerLocation": "Source",
+			"Lifetime": "OnceThisTurn",
+			"CombatLingering": true,
+			"SourceLocationIndex": 0,
+			CardAbility.SOURCE_ZONES: [GameZone.e.GRAVEYARD_PLAYER],
+			"eventOwner": Effect.GameEventScript.Owner.PLAYER,
+		},
+		source)
+	var lingering: LingeringEffect = DelayedEffectAdapter.from_event(event, runtime)
+	if not assert_test_not_null(lingering,
+			"Fire's return effect must register as a OnceThisTurn combat lingering"):
+		runtime.shutdown()
+		return false
+	if not assert_test_true(lingering.cleanup_at_end_of_turn and not lingering.expire_after_scope_event,
+			"OnceThisTurn must wait through nonmatching combat results and still clean up at turn end"):
+		runtime.shutdown()
+		return false
+	if not assert_test_true(runtime.lingering_controller.register(lingering),
+			"Fire's delayed return must register successfully"):
+		runtime.shutdown()
+		return false
+
+	await runtime.emit_timing_event(&"CombatCompleted", {"LocationIndex": 0, "Winner": -1})
+	if not assert_test_true(lingering in runtime.lingering_controller.effects,
+			"A loss at the source location must not expire the return effect"):
+		runtime.shutdown()
+		return false
+	await runtime.emit_timing_event(&"CombatCompleted", {"LocationIndex": 0, "Winner": 1})
+	var passed: bool = assert_test_equal([
+			source.current_zone,
+			lingering in runtime.lingering_controller.effects,
+		], [GameZone.e.BATTLEFIELD_PLAYER_1, false],
+		"A later win at that location must return Fire and consume its one-shot effect")
+	runtime.shutdown()
+	return passed
+
+func test_mamorigami_starter_deck_configuration() -> bool:
+	var file: FileAccess = FileAccess.open("res://DeckData/Mamorigami.json", FileAccess.READ)
+	if not assert_test_not_null(file, "Mamorigami deck configuration must be available"):
+		return false
+	var json: JSON = JSON.new()
+	var parse_error: Error = json.parse(file.get_as_text())
+	file.close()
+	if not assert_test_equal(parse_error, OK, "Mamorigami deck configuration must be valid JSON"):
+		return false
+	var deck: Dictionary = json.get_data()
+	if not assert_test_equal(deck.get("name"), "Mamorigami", "Deck name must match the archetype ID"):
+		return false
+	var expected: Dictionary = {
+		"Mamorigami of Air": 2,
+		"Mamorigami of Earth": 2,
+		"Mamorigami of Fire": 2,
+		"Mamorigami of Water": 2,
+		"Mamorigami of the Forest": 2,
+		"Holy Mamorigami": 1,
+	}
+	var actual: Dictionary = {}
+	for entry: Dictionary in deck.get("cards", []):
+		actual[entry.get("card", "")] = entry.get("count", -1)
+	return assert_test_equal(actual, expected,
+		"Starter deck must include two of every nonlegendary and one Holy Mamorigami")
+
+func test_location_shield_prevents_only_its_owner_side() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var location: CombatLocationData = runtime.data.get_combat_location(0)
+	var source: CardData = _runtime_creature(runtime, "Location shield source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var shield_result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.ADD_LOCATION_SHIELD,
+		{"NumDamage": 3, "Location": "Source"},
+		source, runtime)
+	var result: bool = assert_test_true(shield_result.success,
+		"Location shield effect must resolve for its source location")
+	var player_side_applied: int = runtime.outcomes.apply_location_damage(0, 2, false)
+	var opponent_side_applied: int = runtime.outcomes.apply_location_damage(0, 2, true)
+	var remainder_applied: int = runtime.outcomes.apply_location_damage(0, 2, false)
+	result = result and assert_test_equal(
+		[player_side_applied, opponent_side_applied, remainder_applied,
+			location.player_life.value, location.opponent_life.value, location.player_location_shield],
+		[0, 2, 1, 9, 8, 0],
+		"Shield must absorb only the first three damage to its owner's location life")
+	location.add_location_shield(true, 2)
+	runtime.data.start_new_turn()
+	result = result and assert_test_equal(
+		[location.player_location_shield, location.opponent_location_shield], [0, 0],
+		"Location shields must clear at the start of the next turn")
+	runtime.shutdown()
+	return result
+
+func test_spread_damage_rechecks_nonthreatening_targets() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Spread source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var lethal: CardData = _runtime_creature(runtime, "Lethal candidate",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 1)
+	var first: CardData = _runtime_creature(runtime, "Spread candidate one",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 2)
+	var second: CardData = _runtime_creature(runtime, "Spread candidate two",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 2)
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.SPREAD_DAMAGE,
+		{"NumCard": 3, "NumDamage": 1, "Location": "Source"},
+		source, runtime)
+	var passed: bool = assert_test_true(result.success, "Spread damage must resolve successfully") \
+		and assert_test_equal(
+			[lethal.damage, first.damage, second.damage, lethal.current_zone, first.current_zone,
+				second.current_zone, runtime.data.get_combat_location(0).opponent_life.value],
+			[0, 1, 1, GameZone.e.BATTLEFIELD_OPPONENT_1,
+				GameZone.e.BATTLEFIELD_OPPONENT_1, GameZone.e.BATTLEFIELD_OPPONENT_1, 9],
+			"Hits avoid lethal targets and deal the remaining damage to opposing location life")
+	runtime.shutdown()
+	return passed
+
+func test_spread_damage_empty_location_uses_opposing_life() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Opponent spread source",
+		GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 1)
+	var location: CombatLocationData = runtime.data.get_combat_location(1)
+	location.add_location_shield(true, 1)
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.SPREAD_DAMAGE,
+		{"NumCard": 3, "NumDamage": 1, "Location": "Source"}, source, runtime)
+	var passed: bool = assert_test_true(result.success, "Spread damage must resolve with no creatures") \
+		and assert_test_equal(
+			[location.player_life.value, location.opponent_life.value, location.player_location_shield,
+				runtime.data.get_combat_location(0).player_life.value],
+			[8, 10, 0, 10],
+			"Remaining damage must hit the opposing location life through its shield")
+	runtime.shutdown()
+	return passed
+
+func test_explode_reminder_from_card_text() -> bool:
+	var card := CardData.new()
+	card.text_box = "When I die, Explode 6."
+	return assert_test_true(KeywordManager.keywords_for_card(card).has("Explode")
+		and not KeywordManager.get_keyword_text("Explode").is_empty(),
+		"Explode in card text must display its reminder")
+
+func test_explode_death_trigger_uses_last_location() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Explode Fixture\nTypes:Creature\nPower:1\nToughness:1\n" \
+		+ "T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ Burst\n" \
+		+ "SVar:Burst$ SpreadDamage | NumCard$ 6 | NumDmg$ 1 | Location$ Source\n")
+	if not assert_test_not_null(template, "Explode death trigger must parse"):
+		return false
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = runtime.createCardData(template, GameZone.e.COMBAT_PLAYER_2, true)
+	if not assert_test_not_null(source, "Explode source must be created"):
+		runtime.shutdown()
+		return false
+	await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
+	await runtime.resolve_queue()
+	var passed: bool = assert_test_equal([
+			runtime.data.get_combat_location(0).opponent_life.value,
+			runtime.data.get_combat_location(1).opponent_life.value,
+		], [10, 4], "Explode must damage the opposing life at the source's last location")
+	runtime.shutdown()
+	return passed
+
+func test_freeze_power_and_lifecycle() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var card: CardData = _runtime_creature(runtime, "Freeze target",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 5)
+	var other: CardData = _runtime_creature(runtime, "Other creature",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 2)
+	var replacement: TemporaryEffect = TemporaryEffect.create_power_boost_effect(
+		9, TemporaryEffect.Duration.PERMANENT, null, true)
+	card.add_temporary_effect(replacement)
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.ADD_KEYWORD, {"Targets": [card], "KW": "Frozen", "Duration": "Permanent"},
+		other, runtime)
+	card.add_temporary_effect(TemporaryEffect.create_power_boost_effect(
+		4, TemporaryEffect.Duration.PERMANENT))
+	var matches: Array[CardData] = CardFilter.select("Creature+Card.Power.0+Card.Frozen", [card], other)
+	var view: SourceCardView = SourceCardView.resolve(card, runtime, [card.current_zone])
+	if not assert_test_true(result.success and card.power == 0 and card.power_for_x(8) == 0 \
+			and card in matches and view != null and view.power == 0,
+			"Freeze must override replacement and later modifiers for power searches and source views"):
+		runtime.shutdown()
+		return false
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.STRIKE, other)
+	if not assert_test_true(card.has_keyword("Frozen"), "Another creature's strike must not thaw this card"):
+		runtime.shutdown()
+		return false
+	await runtime.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
+	if not assert_test_true(not card.has_keyword("Frozen") and card.power == 9,
+			"End of turn must remove Freeze and restore the other modifiers"):
+		runtime.shutdown()
+		return false
+	await EffectFactory.execute_effect(
+		EffectType.Type.ADD_KEYWORD, {"Targets": [card], "KW": "Frozen", "Duration": "Permanent"},
+		other, runtime)
+	await runtime.execute_move_card(card, GameZone.e.GRAVEYARD_PLAYER)
+	var snapshot: LastKnownInformation = runtime.data.card_history.last_battlefield(card)
+	var passed: bool = assert_test_true(not card.has_keyword("Frozen") and card.power == 9 \
+		and snapshot != null and snapshot.power == 0,
+		"Leaving play thaws the card after recording its frozen last-known power")
+	runtime.shutdown()
+	return passed
+
+func test_freeze_strike_deals_zero_then_thaws() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var attacker: CardData = _runtime_creature(runtime, "Frozen attacker",
+		GameZone.e.COMBAT_PLAYER_1, true, 4)
+	var blocker: CardData = _runtime_creature(runtime, "Opposing blocker",
+		GameZone.e.COMBAT_OPPONENT_1, false, 2)
+	await EffectFactory.execute_effect(
+		EffectType.Type.ADD_KEYWORD, {"Targets": [attacker], "KW": "Frozen", "Duration": "Permanent"},
+		blocker, runtime)
+	runtime.data.lock_combat_positions(0)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_true(blocker.damage == 0 and attacker.damage == 2 \
+		and not attacker.has_keyword("Frozen") and attacker.power == 4,
+		"A frozen creature must strike for zero, then thaw")
+	runtime.shutdown()
+	return passed
+
+func test_freeze_entry_selects_strongest_opponent() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Freeze entry fixture\nTypes:Creature\nPower:1\nToughness:3\n" \
+		+ "T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ Chill\n" \
+		+ "SVar:Chill$ AddKeyword | KW$ Frozen | Duration$ Permanent | ValidCards$ Creature.OppCtrl+!Card.Frozen | Strongest$ True | Location$ Source\n")
+	if not assert_test_not_null(template, "Freeze entry instruction must parse"):
+		return false
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var ally: CardData = _runtime_creature(runtime, "Stronger ally", GameZone.e.LOCATION_1_PLAYER_CAMP, true, 8)
+	var first: CardData = _runtime_creature(runtime, "First strongest", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 5)
+	var second: CardData = _runtime_creature(runtime, "Second strongest", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 5)
+	var frozen: CardData = _runtime_creature(runtime, "Already frozen", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 9)
+	var distant: CardData = _runtime_creature(runtime, "Distant opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 10)
+	await EffectFactory.execute_effect(
+		EffectType.Type.ADD_KEYWORD, {"Targets": [frozen], "KW": "Frozen", "Duration": "Permanent"},
+		ally, runtime)
+	var source: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(source, "Freeze source must be created"):
+		runtime.shutdown()
+		return false
+	await runtime.execute_move_card(source, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var selected: int = int(first.has_keyword("Frozen")) + int(second.has_keyword("Frozen"))
+	var passed: bool = assert_test_true(selected == 1 and frozen.has_keyword("Frozen") \
+		and not ally.has_keyword("Frozen") and not distant.has_keyword("Frozen"),
+		"Entry must freeze exactly one randomly tied strongest eligible opponent at its location")
+	runtime.shutdown()
+	return passed
+
+func test_death_effect_targets_last_known_front_creature() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Front damage source",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var front: CardData = _runtime_creature(runtime, "Creature in front",
+		GameZone.e.COMBAT_OPPONENT_1, false, 5)
+	var other: CardData = _runtime_creature(runtime, "Creature beside front",
+		GameZone.e.COMBAT_OPPONENT_1, false, 5)
+	runtime.data.lock_combat_positions(0)
+	var ability: TriggeredAbility = TriggeredAbility.new(
+		source, TriggeredAbility.GameEventType.CARD_DIED, EffectType.Type.DEAL_DAMAGE)
+	ability.trigger_conditions[TriggeredAbility.TriggerCondition.VALID_CARD] = "Card.Self"
+	ability.effect_parameters = {"Affected": "Card.InFrontOfMe", "NumDamage": 3}
+	source.triggered_abilities.append(ability)
+	ability.register_to_game(runtime)
+	await runtime.execute_move_card(source, GameZone.e.GRAVEYARD_PLAYER)
+	await runtime.resolve_queue()
+	var passed: bool = assert_test_equal([front.damage, other.damage], [3, 0],
+		"Death damage must use the source's last-known combat column")
+	runtime.shutdown()
+	return passed
+
+func test_weaken_targets_random_tied_strongest() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var source: CardData = _runtime_creature(runtime, "Air source",
+		GameZone.e.LOCATION_1_PLAYER_CAMP, true, 1)
+	var strongest_one: CardData = _runtime_creature(runtime, "Strongest one",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 4)
+	var strongest_two: CardData = _runtime_creature(runtime, "Strongest two",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 4)
+	var weaker: CardData = _runtime_creature(runtime, "Weaker",
+		GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 3)
+	var result: OperationResult = await EffectFactory.execute_effect(
+		EffectType.Type.WEAKEN,
+		{"ValidCards": "Creature.OppCtrl", "Location": "Source",
+			"Strongest": true, "Duration": "EndOfTurn"},
+		source, runtime)
+	var high_power_after: Array[int] = [strongest_one.power, strongest_two.power]
+	var passed: bool = assert_test_true(result.success, "Air's generic Weaken must resolve") \
+		and assert_test_true(high_power_after.count(0) == 1 and high_power_after.count(4) == 1
+			and weaker.power == 3,
+			"Exactly one randomly tied strongest creature must be weakened, not the weaker creature")
+	runtime.shutdown()
+	return passed
+
+func test_first_strike_is_a_separate_combat_step() -> bool:
+	var runtime: MatchRuntime = MatchRuntime.new(_RuntimePresentation.new())
+	var first_striker: CardData = _runtime_creature(runtime, "First striker",
+		GameZone.e.COMBAT_PLAYER_1, true, 3)
+	first_striker.add_keyword("First Strike")
+	var strike_ability: TriggeredAbility = TriggeredAbility.new(
+		first_striker, TriggeredAbility.GameEventType.STRIKE, EffectType.Type.WEAKEN)
+	strike_ability.effect_parameters = {
+		"ValidCards": "Creature.OppCtrl", "Location": "Source",
+		"Strongest": true, "Duration": "EndOfTurn",
+	}
+	first_striker.triggered_abilities.append(strike_ability)
+	strike_ability.register_to_game(runtime)
+	var blocker: CardData = _runtime_creature(runtime, "Non-first-strike blocker",
+		GameZone.e.COMBAT_OPPONENT_1, false, 2)
+	var regular_attacker: CardData = _runtime_creature(runtime, "Regular attacker",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var unblocked_attacker: CardData = _runtime_creature(runtime, "Unblocked attacker",
+		GameZone.e.COMBAT_PLAYER_1, true, 1)
+	var strongest: CardData = _runtime_creature(runtime, "Strongest opponent",
+		GameZone.e.COMBAT_OPPONENT_1, false, 4)
+	runtime.data.lock_combat_positions(0)
+	await runtime.combat.resolve_combat(GameZone.e.COMBAT_PLAYER_1)
+	var passed: bool = assert_test_true(
+		blocker.current_zone == GameZone.e.GRAVEYARD_OPPONENT
+			and first_striker.damage == 0
+			and regular_attacker.damage == 0
+			and strongest.power == 0
+			and unblocked_attacker in runtime.data.get_cards_in_zone(GameZone.e.COMBAT_PLAYER_1)
+			and runtime.data.get_combat_location(0).player_life.value == 10
+			and runtime.data.get_combat_location(0).opponent_life.value == 9,
+		"First Strike must run state checks and Strike triggers before regular damage without striking twice")
+	runtime.shutdown()
+	return passed
+
+func test_card_loader_mamorigami_pool() -> bool:
+	var root: String = "user://controller_mamorigami_%d_%d" % [get_instance_id(), Time.get_ticks_usec()]
+	var nested: String = root.path_join("Mamorigami")
+	var card_path: String = nested.path_join("fixture.txt")
+	if not assert_test_equal(DirAccess.make_dir_absolute(root), OK, "Synthetic root must be created"):
+		return false
+	var nested_error: Error = DirAccess.make_dir_absolute(nested)
+	var wrote_file: bool = false
+	if assert_test_equal(nested_error, OK, "Mamorigami directory must be created"):
+		var file: FileAccess = FileAccess.open(card_path, FileAccess.WRITE)
+		if assert_test_not_null(file, "Synthetic card must be writable"):
+			wrote_file = true
+			file.store_string("Name:Pool Fixture\nTypes:Creature Mamorigami\nPower:1\nToughness:1\n")
+			file.close()
+			var loader: CardLoader = CardLoader.new()
+			var pool: Array[CardData] = []
+			loader.archetype_pools[CardLoader.Archetype.MAMORIGAMI] = pool
+			var dir: DirAccess = DirAccess.open(root)
+			if assert_test_not_null(dir, "Synthetic root must be readable"):
+				loader._load_cards_from_directory_recursive(root, dir, false, root)
+				var cards: Array[CardData] = loader.get_archetype_pool(CardLoader.Archetype.MAMORIGAMI)
+				if assert_test_equal(cards.size(), 1, "The Mamorigami folder must populate its archetype pool"):
+					assert_test_equal(cards[0].cardName, "Pool Fixture", "The pool must contain the loaded card")
+					assert_test_true(cards[0] in loader.cardData, "The pool card must also be registered normally")
+			loader.free()
+	if wrote_file:
+		assert_test_equal(DirAccess.remove_absolute(card_path), OK, "Synthetic card must be removed")
+	if nested_error == OK:
+		assert_test_equal(DirAccess.remove_absolute(nested), OK, "Synthetic directory must be removed")
+	assert_test_equal(DirAccess.remove_absolute(root), OK, "Synthetic root must be removed")
+	return not current_test_failed
+
 func test_card_loader_recursive_synthetic_directory() -> bool:
 	var root: String = "user://controller_loader_%d_%d" % [get_instance_id(), Time.get_ticks_usec()]
 	var nested: String = root.path_join("Neutral")
@@ -17333,6 +18082,66 @@ func test_fleeting_keyword() -> bool:
 	print("  ✅ Card moved to graveyard")
 	
 	print("✅ Fleeting keyword test passed!")
+	return true
+
+func test_duplicate_creates_ephemeral_copies() -> bool:
+	var template := CardData.new()
+	template.cardName = "Test Duplicate Creature"
+	template.goldCost = 3
+	template.power = 2
+	template.addType(CardData.CardType.CREATURE)
+	template.add_keyword("Duplicate 2")
+	if not assert_test_true(
+			KeywordManager.keywords_for_card(template).has("Duplicate 2"),
+			"Duplicate N should expose its reminder text"):
+		return false
+	for ability: CardAbility in KeywordRegistry.get_all_abilities_for_card(template):
+		template.add_ability(ability)
+
+	var source: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	if not assert_test_not_null(source, "Duplicate source should be created in hand"):
+		return false
+	source.add_temporary_effect(TemporaryEffect.create_power_boost_effect(
+		4, TemporaryEffect.Duration.END_OF_TURN, source))
+	if not assert_test_true(await game.execute_move_card(source, GameZone.e.LOCATION_1_PLAYER_CAMP),
+			"Duplicate source should enter play"):
+		return false
+
+	var copies: Array[CardData] = []
+	for card: CardData in game.game_data.get_cards_in_zone(GameZone.e.HAND_PLAYER):
+		if card.cardName == template.cardName:
+			copies.append(card)
+	if not assert_test_equal(copies.size(), 2, "Duplicate 2 should create two copies in hand"):
+		return false
+	if not assert_test_false(source.has_keyword("Duplicate 2"), "Original should lose Duplicate"):
+		return false
+	if not assert_test_true(
+			KeywordManager.keywords_for_card(copies[0]).has("Ephemeral"),
+			"Ephemeral should have reminder text"):
+		return false
+	for copy: CardData in copies:
+		if not assert_test_equal(copy.goldCost, 0, "Ephemeral copies should cost zero"):
+			return false
+		if not assert_test_true(copy.has_keyword("Ephemeral"), "Copies should have Ephemeral"):
+			return false
+		if not assert_test_false(copy.has_keyword("Duplicate 2"), "Copies should not retain Duplicate"):
+			return false
+		for ability: TriggeredAbility in copy.triggered_abilities:
+			if not assert_test_false(
+					ability.effect_type == EffectType.Type.DUPLICATE,
+					"Copies should not retain a Duplicate trigger"):
+				return false
+		if not assert_test_equal(copy.power, 2, "Copies should not inherit temporary modifiers"):
+			return false
+		if not assert_test_false(await game.channel_card(copy), "Ephemeral copies cannot be channeled"):
+			return false
+
+	await game.emit_game_event(TriggeredAbility.GameEventType.END_OF_TURN, null)
+	for copy: CardData in copies:
+		if not assert_test_true(
+				game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).has(copy),
+				"Ephemeral copies should be discarded at end of turn"):
+			return false
 	return true
 
 func test_delayed_effect_sacrifice() -> bool:
@@ -20901,6 +21710,7 @@ func test_factory_effects_implement_event_creation() -> bool:
 		EffectType.Type.DRAW, EffectType.Type.ADD_TYPE, EffectType.Type.MOVE_CARD,
 		EffectType.Type.SWITCH_POSITIONS, EffectType.Type.SACRIFICE,
 		EffectType.Type.REMOVE_CARD_FROM_PLAY, EffectType.Type.ADD_GOLD,
+		EffectType.Type.ADD_LOCATION_SHIELD, EffectType.Type.SPREAD_DAMAGE,
 		EffectType.Type.DRAFT, EffectType.Type.RECYCLE, EffectType.Type.CHANNEL,
 		EffectType.Type.REDUCE_COST,
 		EffectType.Type.RELIC_DURABILITY_TICK

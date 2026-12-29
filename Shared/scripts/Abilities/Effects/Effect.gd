@@ -242,9 +242,9 @@ static func resolve_affected(parameters: Dictionary, source_card_data: CardData,
 		return ResolutionContext.from_parameters(parameters).remembered_cards
 	if parameters.get("Affected", "") == "Card.InFrontOfMe":
 		var source_view: SourceCardView = resolve_source_view(parameters, source_card_data, game_context)
-		if not source_view or not source_view.is_live:
+		if not source_view:
 			return []
-		return game_context.get_creatures_in_front(source_card_data)
+		return game_context.get_creatures_in_front(source_card_data, source_view)
 	return []
 
 func prepare_continuation(parameters: Dictionary, previous_result: Dictionary) -> Dictionary:
@@ -378,6 +378,8 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 	return GameZone.battlefield_zone_for(0, is_player_controlled)
 
 static func try_parse_destination(destination_str: String, is_player_controlled: bool) -> GameZone.e:
+	if destination_str == "Hand.TargetController":
+		return GameZone.e.HAND_PLAYER if is_player_controlled else GameZone.e.HAND_COMMANDER
 	# Handle explicit .Player / .Opponent / .Controller suffix
 	var explicit_player: bool = is_player_controlled
 	var zone_name: String = destination_str

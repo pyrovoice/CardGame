@@ -77,6 +77,9 @@ func load_data(player_data: PlayerData, path: String = SAVE_PATH) -> bool:
 			ids.append(node_id)
 		nodes[tree_id] = ids
 
+	for default_id: String in PlayerData.DEFAULT_UNLOCKED_ARCHETYPES:
+		if default_id not in archetypes:
+			archetypes.append(default_id)
 	player_data.unlocked_archetypes = archetypes
 	player_data.metadataResource = int(earned)
 	player_data.unlocked_nodes = nodes

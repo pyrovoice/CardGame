@@ -8,6 +8,7 @@ class CastPayment:
 	var sacrifices: Array[CardData] = []
 	var recycle_candidates: Array[CardData] = []
 	var recycle_count: int = 0
+	var cast_discount_ids: Array[int] = []
 
 ## Match-owned service for handling card payment logic (gold costs + additional costs)
 ## This class manages all logic related to checking if cards can be paid for and actually paying for them
@@ -383,6 +384,7 @@ func pay_cast(costs: ActionCosts, context: ActionCosts.Context,
 		context, payment.recycle_candidates, payment.recycle_count, cancellation)
 	if not _pay_cast_gold(context, payment.gold):
 		return OperationResult.new(OperationResult.Status.FAILED)
+	current_game.game_data.consume_next_cast_cost_discounts(payment.cast_discount_ids)
 	# All choices and costs were validated before publishing X or starting payment events.
 	context.card.x_value = context.x
 	if not await _resolve_recycle_payment(events, cancellation) \
@@ -407,6 +409,7 @@ func _plan_cast_payment(costs: ActionCosts, context: ActionCosts.Context,
 		push_warning("Invalid X value for " + context.card.cardName)
 		return null
 	var payment := CastPayment.new()
+	payment.cast_discount_ids = context.cast_discount_ids.duplicate()
 	var multiplier: int = costs.recycle_multiplier()
 	if multiplier > 0 and context.x > 0:
 		payment.recycle_candidates = recycle_candidates(context.card, context.destination, context.general)
@@ -742,14 +745,14 @@ func calculateReplaceCost(card_data: CardData, replacement_target_data: CardData
 	"""Calculate the final cost when using Replace with the given target (Replace reduction only,
 	use calculateActualCost() directly if other reductions like CastDiscount also apply)"""
 	if not card_data or not replacement_target_data:
-		return card_data.goldCost if card_data else 0
+		return card_data.effective_gold_cost() if card_data else 0
 
 	for cost_data in card_data.additionalCosts:
 		if cost_data.get("cost_type", "") == "Replace":
 			var reduction = _calculateReplaceReduction(cost_data, replacement_target_data, card_data)
-			return max(0, card_data.goldCost - reduction)
+			return maxi(0, card_data.effective_gold_cost() - reduction)
 
-	return card_data.goldCost
+	return card_data.effective_gold_cost()
 
 func getValidReplaceTargets(card_data: CardData, replace_cost_data: Dictionary) -> Array[CardData]:
 	"""Get all valid targets for Replace mechanic using provided Replace cost data"""

@@ -1,0 +1,12 @@
+Name:Mamorigami of Water
+Color:Blue
+Rarity:Common
+ManaCost:1
+Types:Creature Mamorigami
+Power:1
+Toughness:3
+K:Duplicate 2
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ FreezeStrongest
+SVar:FreezeStrongest$ AddKeyword | KW$ Frozen | Duration$ Permanent | ValidCards$ Creature.OppCtrl+!Card.Frozen | Strongest$ True | Location$ Source
+CardTextSmall: Freeze on enter
+CardText: When I enter, Freeze the non-frozen opponent creature with the highest strength at this location.

@@ -1,0 +1,14 @@
+Name:Mamorigami of Fire
+Color:Red
+Rarity:Common
+ManaCost:1
+Types:Creature Mamorigami
+Power:0
+Toughness:1
+K:Duplicate 2
+T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ DeathBurst
+SVar:DeathBurst$ SpreadDamage | NumCard$ 3 | NumDmg$ 1 | Location$ Source
+T:Mode$ CardDies | ValidCard$ Card.Self | Execute$ ReturnAfterWin
+SVar:ReturnAfterWin$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | TriggerLocation$ Source | Lifetime$ OnceThisTurn | Effect$ MoveCard | Origin$ Graveyard.Controller | Destination$ Battlefield | Defined$ Self | Location$ Source
+CardTextSmall: Explode for 2 on death, return to play on win
+CardText: When I die, Explode 2. When you win a fight at this location this turn, return me to play.

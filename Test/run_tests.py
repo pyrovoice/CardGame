@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import time
 
 PROJECT = Path(__file__).resolve().parent.parent
 DEFAULT_LOG_ROOT = PROJECT / "Test" / ".test-logs"
+MACOS_GODOT = "/Applications/Godot.app/Contents/MacOS/Godot"
 PREFIX = "CARDGAME_TEST_RESULT:"
 TEST_START_PREFIX = "CARDGAME_TEST_START:"
 ERROR_LINE = re.compile(r"^(?:SCRIPT ERROR|ERROR):", re.MULTILINE)
@@ -40,6 +42,11 @@ EXPECTED_ERRORS = {
         "ERROR: Effect: invalid ChoiceMode 'other'": 1,
         "ERROR: Effect: ChoiceMin cannot be negative": 1,
         "ERROR: Effect: inconsistent player choice bounds": 1,
+    }),
+    ("controller", "test_reduce_cost_dsl_selector_and_duration_validation"): Counter({
+        "ERROR: CardLoader: E: ReduceCost requires Defined$ LastDrafted or Affected$ Card.Remembered on Reduction DSL": 1,
+        "ERROR: CardLoader: E: unsupported ReduceCost duration on Reduction DSL": 1,
+        "ERROR: CardLoader: E: UntilPlayed is only supported by ReduceCost on Reduction DSL": 1,
     }),
     ("controller", "test_lki_lingering_gold_fizzles_without_known_controller"): Counter({
         "ERROR: GameEvent: this operation requires an event owner": 1,
@@ -214,6 +221,23 @@ def run_test_batch(godot, suite, names, timeout):
             for result, log in zip(results, outputs)]
 
 
+def resolve_godot(executable):
+    """Resolve the standard macOS command on Windows and discover a desktop install."""
+    if sys.platform != "win32":
+        return executable
+    if executable == "godot":
+        found = shutil.which(executable)
+        if found:
+            return found
+    elif executable != MACOS_GODOT:
+        return executable
+
+    candidates = sorted((Path.home() / "Desktop").glob("Godot*win64.exe"))
+    if len(candidates) > 1:
+        raise ValueError("Multiple Godot executables found on Desktop; specify one with --godot")
+    return str(candidates[0]) if candidates else executable
+
+
 def main(argv=None):
     started = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -239,6 +263,10 @@ def main(argv=None):
     parser.add_argument("--verbose", action="store_true",
                         help="Print passing tests and complete Godot output")
     args = parser.parse_args(argv)
+    try:
+        args.godot = resolve_godot(args.godot)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.jobs is None:
         args.jobs = min(4 if args.suite == "graphical" else 8, os.cpu_count() or 1)
     if args.timeout <= 0 or not args.timeout < float("inf"):

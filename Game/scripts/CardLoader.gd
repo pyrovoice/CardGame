@@ -21,6 +21,7 @@ enum Archetype {
 	UNKNOWN,
 	PUNGLYND,
 	NECROMANCER,
+	MAMORIGAMI,
 	# Add more archetypes as new folders are created
 }
 
@@ -60,12 +61,12 @@ func _parse_refresh(card: CardData) -> bool:
 		seen[key] = true
 		match key:
 			"Mode":
-				if value != "LoseHeartOrArmor":
+				if value not in ["LoseHeartOrArmor", "TurnStart"]:
 					push_error("CardLoader: unsupported Refresh mode '" + value + "' on " + card.cardName)
 					return false
 				card.refresh_event = value
 			"ValidPlayer":
-				if value != "Player":
+				if value != "Player" or card.refresh_event == "TurnStart":
 					push_error("CardLoader: unsupported Refresh ValidPlayer '" + value + "' on " + card.cardName)
 					return false
 				card.refresh_player_filter = value
@@ -430,6 +431,13 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			"NumDmg":
 				var val: String = spaced_value.strip_edges()
 				parameters["NumDamage"] = int(val) if val.is_valid_int() else val
+			"Strongest":
+				var value: String = spaced_value.to_lower()
+				if value in ["true", "false"]:
+					parameters["Strongest"] = value == "true"
+				else:
+					push_error("CardLoader: invalid Strongest value '" + value + "'")
+					parameters["Strongest"] = value
 			"Num":
 				parameters["Num"] = spaced_value
 			"Pow":
@@ -699,6 +707,9 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 					var base_ability := StaticAbility.new(card_data, EffectType.Type.SET_BASE_STATS)
 					base_ability.effect_parameters = parameters
 					abilities.append(base_ability)
+					continue
+				if parts[0] == "AB$ AllColors":
+					abilities.append(StaticAbility.new(card_data, EffectType.Type.SET_ALL_COLORS))
 					continue
 				if parts[0] != "AB$ Pump" or not parameters.has("CountValid") or not (parameters.has("PowerBonus") or parameters.has("ToughnessBonus")):
 					push_error("Unsupported static stat ability: " + line)
@@ -1013,7 +1024,7 @@ func _parse_rarity(rarity_str: String) -> CardData.Rarity:
 	match rarity_str.to_lower():
 		"uncommon": return CardData.Rarity.UNCOMMON
 		"rare":     return CardData.Rarity.RARE
-		"mythic":   return CardData.Rarity.MYTHIC
+		"mythic", "legendary mythic": return CardData.Rarity.MYTHIC
 		_:          return CardData.Rarity.COMMON
 
 # Parse a single replacement effect
@@ -1656,6 +1667,8 @@ func _extract_archetype_from_path(file_path: String, root_path: String) -> Arche
 			result = Archetype.PUNGLYND
 		"NECROMANCER":
 			result = Archetype.NECROMANCER
+		"MAMORIGAMI":
+			result = Archetype.MAMORIGAMI
 		_:
 			result = Archetype.UNKNOWN
 	return result

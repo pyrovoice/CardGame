@@ -77,7 +77,7 @@ static func from_event(event: Effect.GameEventScript, game: MatchRuntime) -> Lin
 			ability.scope_filters = {"LocationIndex": index}
 		if wins_combat:
 			ability.trigger_filters = {"Winner": 1 if controller == Effect.GameEventScript.Owner.PLAYER else -1}
-			ability.expire_after_scope_event = true
+			ability.expire_after_scope_event = lifetime == "Once"
 		ability.remove_display_on_trigger = true
 		ability.cancel_on_presentation_failure = true
 	elif name == "EndOfTurn" and not text.is_empty():

@@ -92,10 +92,12 @@ func _bind_cost_updates() -> void:
 	if data:
 		_cost_game_data = data
 		data.fight_wins_changed.connect(_on_cost_dependency_changed)
+		data.cast_cost_discounts_changed.connect(_on_cost_dependency_changed)
 
 func _unbind_cost_updates() -> void:
 	if _cost_game_data:
 		_cost_game_data.fight_wins_changed.disconnect(_on_cost_dependency_changed)
+		_cost_game_data.cast_cost_discounts_changed.disconnect(_on_cost_dependency_changed)
 		_cost_game_data = null
 
 func _on_cost_dependency_changed() -> void:
@@ -270,7 +272,7 @@ func get_display_cost() -> int:
 	var game: Game = _find_game()
 	if game:
 		return game.runtime.payment.calculateActualCost(cardData)
-	return cardData.goldCost
+	return cardData.effective_gold_cost()
 
 func get_display_cost_text() -> String:
 	var cost: int = get_display_cost()

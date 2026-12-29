@@ -31,6 +31,11 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 		if card_pool.is_empty():
 			print("⚠️ Archetype pool '", pool, "' has no non-legendary cards")
 			return []
+	if not valid_card.is_empty():
+		card_pool = CardFilter.select(valid_card, card_pool)
+		if card_pool.is_empty():
+			push_error("CreateCardEffect: no cards in pool match ValidCard$ " + valid_card)
+			return []
 	
 	var destination: GameZone.e = GameZone.e.HAND_PLAYER
 	var owner_hand: bool = true
@@ -38,6 +43,16 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	if parameters.has("Destination"):
 		destination = dest_zone
 		owner_hand = GameZone.is_hand_zone(destination)
+		if parameters.get("Destination", "") == "Battlefield" \
+				and parameters.get("Location", "") == "Source":
+			var source_location: int = context.source_location(parameters)
+			if not context.valid_location(source_location):
+				_event_creation_failed = true
+				push_error("CreateCardEffect: Location$ Source requires a valid source location")
+				return []
+			var controller_is_player: bool = event_owner == GameEventScript.Owner.PLAYER
+			destination = GameZone.camp_zone_for_combat(
+				GameZone.combat_zone_for(source_location, controller_is_player))
 	elif recipient == GameEventScript.Owner.OPPONENT:
 		var role: String = context.recipient_role(parameters, event_owner)
 		if role.is_empty() and parameters.get("_SourceControllerMetadataUnavailable", false) \
@@ -75,6 +90,8 @@ func _parse_archetype_pool(pool_string: String) -> CardLoader.Archetype:
 			return CardLoader.Archetype.PUNGLYND
 		"NECROMANCER":
 			return CardLoader.Archetype.NECROMANCER
+		"MAMORIGAMI":
+			return CardLoader.Archetype.MAMORIGAMI
 		_:
 			return CardLoader.Archetype.UNKNOWN
 

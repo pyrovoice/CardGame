@@ -193,12 +193,34 @@ func source_location(parameters: Dictionary) -> int:
 func valid_location(index: int) -> bool:
 	return index >= 0 and index < _game.data.combatLocationDatas.size()
 
+func strongest_opponent_at_location(parameters: Dictionary, index: int,
+		source_controller: bool) -> Array[CardData]:
+	var pool: Array[CardData] = []
+	for zone: GameZone.e in [
+			GameZone.camp_zone_for(index, not source_controller),
+			GameZone.combat_zone_for(index, not source_controller)]:
+		pool.append_array(cards_for_effect(zone, parameters))
+	var candidates: Array[CardData] = CardFilter.select(
+		parameters.get("ValidCards", "Creature.OppCtrl"), pool, null, null,
+		{"controller_is_player": source_controller})
+	if candidates.is_empty():
+		return []
+	var strongest_power: int = candidates[0].power
+	for candidate: CardData in candidates:
+		strongest_power = maxi(strongest_power, candidate.power)
+	var tied: Array[CardData] = candidates.filter(
+		func(card: CardData) -> bool: return card.power == strongest_power)
+	return [tied[randi_range(0, tied.size() - 1)]]
+
 func recipient_role(parameters: Dictionary, owner: GameEventScript.Owner) -> String:
 	return GameEventScript.recipient_role(parameters, owner, _game.data.lieutenant_datas)
 
 func hand_zone_for_role(role: String) -> GameZone.e:
 	var lieutenant: LieutenantData = _game.game_data.get_lieutenant_data_by_role(role)
 	return lieutenant.hand_zone if lieutenant else GameZone.e.HAND_COMMANDER
+
+func controller_hand_zone(card: CardData) -> GameZone.e:
+	return GameZone.e.HAND_PLAYER if card.playerControlled else hand_zone_for_role(card.lieutenant_role)
 
 func last_drafted_card() -> CardData:
 	return _game.last_drafted_card

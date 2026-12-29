@@ -106,6 +106,8 @@ var played_by_general: bool = false
 var casting_location: int = -1
 var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
+var cost_reductions: Array[Dictionary] = []
+var _next_cost_reduction_id: int = 1
 var isToken = false
 var zone_revision: int = 0
 var last_battlefield_location: int = -1
@@ -126,7 +128,9 @@ var is_facedown: bool = true  # Whether the card is face-down
 var _original_stats: Dictionary[String, int] = {}
 
 func power_for_x(value: int) -> int:
-	return _apply_modification_layers("power", value * power_x_coefficient if power_is_x else _power)
+	var modified_power: int = _apply_modification_layers(
+		"power", value * power_x_coefficient if power_is_x else _power)
+	return 0 if has_keyword("Frozen") else modified_power
 
 func _init() -> void:
 	# Intrinsic, lifetime-bound binding also applies to unbound cards and fresh copies.
@@ -142,6 +146,7 @@ func is_equal(other: CardData) -> bool:
 			or not a.get_meta_list().is_empty() or not b.get_meta_list().is_empty():
 		return false
 	if not a.temporary_effects.is_empty() or not b.temporary_effects.is_empty() \
+			or not a.cost_reductions.is_empty() or not b.cost_reductions.is_empty() \
 			or not a.replacement_abilities.is_empty() or not b.replacement_abilities.is_empty() \
 			or not a.display_values.is_empty() or not b.display_values.is_empty() \
 			or not a.zone_query_modifiers.is_empty() or not b.zone_query_modifiers.is_empty():
@@ -282,10 +287,40 @@ func _same_values(a: Variant, b: Variant, depth: int = 0) -> bool:
 func getArt() -> Texture2D:
 	return cardArt if cardArt != null else preload("res://icon.svg")
 
+func cost_reduction_amount() -> int:
+	var total: int = 0
+	for reduction: Dictionary in cost_reductions:
+		total += int(reduction["amount"])
+	return total
+
+func effective_gold_cost() -> int:
+	return maxi(0, goldCost - cost_reduction_amount())
+
+func add_cost_reduction(amount: int, duration: String) -> void:
+	cost_reductions.append({"id": _next_cost_reduction_id, "amount": amount, "duration": duration})
+	_next_cost_reduction_id += 1
+	dirty_data.emit()
+
+func cost_reduction_ids(duration: String) -> Array[int]:
+	var result: Array[int] = []
+	for reduction: Dictionary in cost_reductions:
+		if reduction["duration"] == duration:
+			result.append(int(reduction["id"]))
+	return result
+
+func remove_cost_reductions(ids: Array[int]) -> void:
+	var changed: bool = false
+	for index: int in range(cost_reductions.size() - 1, -1, -1):
+		if int(cost_reductions[index]["id"]) in ids:
+			cost_reductions.remove_at(index)
+			changed = true
+	if changed:
+		dirty_data.emit()
+
 func get_cost_text() -> String:
 	if x_cost_count == 0:
-		return str(goldCost)
-	return (str(goldCost) if goldCost != 0 else "") + "X".repeat(x_cost_count)
+		return str(effective_gold_cost())
+	return (str(effective_gold_cost()) if effective_gold_cost() != 0 else "") + "X".repeat(x_cost_count)
 
 func capture_original_stats() -> void:
 	if _original_stats.is_empty():
@@ -323,6 +358,16 @@ func _static_base_override(stat: String) -> Variant:
 
 func get_remaining_life(deferred_damage: int = 0) -> int:
 	return maxi(0, int(self.toughness) - damage + deferred_damage)
+
+func get_effective_colors() -> Array[CardColor]:
+	for ability: StaticAbility in static_abilities:
+		if ability.effect_type == EffectType.Type.SET_ALL_COLORS and GameZone.is_in_play(current_zone):
+			var all_colors: Array[CardColor] = []
+			for color: CardColor in CardColor.values():
+				if color != CardColor.NONE:
+					all_colors.append(color)
+			return all_colors
+	return colors.duplicate()
 
 func receiveDamage(v: int):
 	damage += v
@@ -644,6 +689,8 @@ func subscribe_to_game_signals(host: Object):
 	if game.has_signal("end_of_turn"):
 		if not game.is_connected("end_of_turn", _on_end_of_turn):
 			game.end_of_turn.connect(_on_end_of_turn)
+	if not game.is_connected("strike", _on_strike):
+		game.strike.connect(_on_strike)
 
 func unsubscribe_from_game_signals(host: Object):
 	var game: MatchRuntime = MatchContext.from_host(host)
@@ -651,9 +698,12 @@ func unsubscribe_from_game_signals(host: Object):
 	if game and is_instance_valid(game):
 		if game.has_signal("end_of_turn") and game.is_connected("end_of_turn", _on_end_of_turn):
 			game.end_of_turn.disconnect(_on_end_of_turn)
+		if game.is_connected("strike", _on_strike):
+			game.strike.disconnect(_on_strike)
 
 func _on_end_of_turn(event_card_data: CardData = null):
 	"""Handle end of turn cleanup for temporary effects"""
+	remove_keyword("Frozen")
 	var effects_to_remove = get_temporary_effects_by_duration(TemporaryEffect.Duration.END_OF_TURN)
 	
 	if effects_to_remove.size() > 0:
@@ -664,8 +714,13 @@ func _on_end_of_turn(event_card_data: CardData = null):
 		
 		dirty_data.emit()
 
+func _on_strike(card: CardData) -> void:
+	if card == self:
+		remove_keyword("Frozen")
+
 func _on_zone_changed(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
 	if GameZone.is_in_play(from_zone) and not GameZone.is_in_play(to_zone):
+		remove_keyword("Frozen")
 		clear_non_permanent_temporary_effects()
 		x_value = 0
 

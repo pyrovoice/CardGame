@@ -479,7 +479,7 @@ func _resolve_condition_value(ref: String, self_card: CardData, target_card: Car
 			match parts[1]:
 				"Power": return target_card.power
 				"Toughness": return target_card.toughness
-				"Cost": return target_card.goldCost
+				"Cost": return target_card.effective_gold_cost()
 				_:
 					push_warning("Unsupported comparison property: " + parts[1])
 					return null

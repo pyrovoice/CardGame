@@ -24,12 +24,20 @@ static func initialize_keywords():
 	keywords["Countdown"] = "This card enters with 3 Countdown counter on it. At the beginning of each turn, remove a Countdown counter. When there is no Countdown counter left, sacrifice this card."
 	keywords["Elusive"] = "Only Elusive creatures can block this opposing creature. Elusive creatures can block either type."
 	keywords["Giant"] = "This creature occupies two combat columns."
+	keywords["Explode"] = "Deal that much damage, one at a time, to random opposing creatures at this location that would survive it. Deal any remaining damage to the opposing location life."
+	keywords["Freeze"] = "A frozen creature has 0 power after all other modifiers. Freeze ends after it strikes, at end of turn, or when it leaves play."
+	keywords["Frozen"] = keywords["Freeze"]
 	keywords["Innert"] = "This creature does not attack or block attacks while innert."
 	keywords["fleeting"] = "This card is discarded at the end of your turn."
+	keywords["Ephemeral"] = "This card cannot be channeled and is discarded at the end of your turn."
 
 static func get_keyword_text(keyword: String) -> String:
 	if keywords.has(keyword):
 		return keywords[keyword]
+	if keyword.begins_with("Duplicate "):
+		var count_text: String = keyword.trim_prefix("Duplicate ")
+		if count_text.is_valid_int() and int(count_text) > 0:
+			return "When this card enters play, create %s free ephemeral copies of it in your hand, then lose Duplicate." % count_text
 	return ""
 
 static func parse_keywords_from_text(card_text: String) -> Array[String]:
@@ -43,7 +51,7 @@ static func parse_keywords_from_text(card_text: String) -> Array[String]:
 static func keywords_for_card(card: CardData) -> Array[String]:
 	var found: Array[String] = parse_keywords_from_text(card.text_box)
 	for keyword: String in card.keywords:
-		if keywords.has(keyword) and keyword not in found:
+		if not get_keyword_text(keyword).is_empty() and keyword not in found:
 			found.append(keyword)
 	return found
 

@@ -80,6 +80,7 @@ const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent
 func _init(presentation_port: MatchPresentation, initial_data: GameData = null) -> void:
 	presentation = presentation_port
 	data = initial_data if initial_data != null else GameData.new()
+	between_turns.connect(_refresh_turn_start_slots)
 	_player_resources_lost_signal = data.player_resources_lost
 	_player_resources_lost_signal.connect(_on_player_resources_lost)
 	outcomes = MatchOutcomeRules.new(self)
@@ -102,6 +103,11 @@ func _on_player_resources_lost(amount: int) -> void:
 				and _matches_refresh_event(slot, "LoseHeartOrArmor", "Player"):
 			slot.refresh_remaining = maxi(0, slot.refresh_remaining - amount)
 	presentation.refresh_highlights()
+
+func _refresh_turn_start_slots() -> void:
+	for slot: CardData in data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
+		if slot.is_extra_deck_slot and slot.refresh_event == "TurnStart":
+			slot.refresh_remaining = 0
 
 func _matches_refresh_event(slot: CardData, event_type: String, event_player: String) -> bool:
 	if slot.refresh_event != event_type:
@@ -304,8 +310,8 @@ func emit_timing_event(name: StringName, context: Dictionary = {}) -> void:
 	trigger_queue.end_batch()
 	await resolve_queue()
 
-func get_creatures_in_front(card: CardData) -> Array[CardData]:
-	return combat.get_creatures_in_front(card)
+func get_creatures_in_front(card: CardData, source_view: SourceCardView = null) -> Array[CardData]:
+	return combat.get_creatures_in_front(card, source_view)
 
 func exchange_card_positions_in_combat(first: CardData, second: CardData) -> bool:
 	return combat.exchange_positions(first, second)
@@ -330,18 +336,19 @@ func _check_battle_end() -> bool:
 		battle_finished.emit(result == MatchOutcomeRules.Result.VICTORY)
 	return true
 
-func apply_location_damage(index: int, damage: int, by_player: bool, source: CardData = null, combat_damage: bool = false) -> void:
+func apply_location_damage(index: int, damage: int, by_player: bool, source: CardData = null, combat_damage: bool = false) -> int:
 	if is_gameplay_cancelled():
-		return
+		return 0
 	var location: CombatLocationData = data.get_combat_location(index)
 	if not location:
-		return
-	outcomes.apply_location_damage(index, damage, by_player, combat_damage)
-	if damage > 0:
+		return 0
+	var applied_damage: int = outcomes.apply_location_damage(index, damage, by_player, combat_damage)
+	if applied_damage > 0:
 		if combat_damage:
-			presentation.combat_location_damage(index, damage, by_player, source)
+			presentation.combat_location_damage(index, applied_damage, by_player, source)
 		else:
-			presentation.location_damage(index, damage, by_player)
+			presentation.location_damage(index, applied_damage, by_player)
+	return applied_damage
 
 func createCardDatas(card_data_templates: Array[CardData], destination_zone: GameZone.e, player_owned: bool) -> Array[CardData]:
 	var new_cards: Array[CardData] = []
@@ -732,6 +739,7 @@ func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data,
 		TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP:
 			end_of_turn_cleanup.emit()
 			lingering_controller.cleanup_end_of_turn()
+			game_data.clear_card_cost_reductions("EndOfTurn")
 		TriggeredAbility.GameEventType.BEGINNING_OF_TURN:
 			beginning_of_turn.emit(card_data)
 		TriggeredAbility.GameEventType.STRIKE:

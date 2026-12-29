@@ -64,6 +64,14 @@ revalidate the selected cards at resolution.
 Both use the same selection mechanism; the source is chosen first so recipient
 counts can depend on `Card.SourceTarget.Power`.
 
+`ReduceCost` accepts `Defined$ LastDrafted` or `Affected$ Card.Remembered`.
+Its `Duration$` is `Permanent` by default, or `EndOfTurn` or `UntilPlayed`.
+Until-played reductions follow each affected card across zones and turns and
+are removed only when that card is successfully played. Reductions stack.
+`MoveCard | Strongest$ True | Location$ Source` selects a random highest-power
+opponent matching `ValidCards$` at the source's location. Use
+`Destination$ Hand.TargetController` to move it to its controller's hand.
+
 Sacrifice costs use one normalized `Sacrifice` instruction with `target`,
 `count`, `location`, and `controller` parameters. `Sac<Self>` sacrifices the source;
 `Sac<N:Filter>` selects N matching battlefield cards controlled by the source's

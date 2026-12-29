@@ -268,8 +268,12 @@ func _resolve_cast(payment_context: ActionCosts.Context, selections: MatchSelect
 			return paid
 	else:
 		card.x_value = 0
-	return await _game._executeCardPlay(card, selections.spell_targets, payment_context.destination, context,
+	var discount_ids: Array[int] = card.cost_reduction_ids("UntilPlayed")
+	var result: OperationResult = await _game._executeCardPlay(card, selections.spell_targets, payment_context.destination, context,
 		selections.spell_source_targets, selections.spell_target_groups, selections.spell_target_parameters)
+	if result.success:
+		_game.game_data.consume_card_cost_reductions(card, discount_ids)
+	return result
 
 func _validate_cast_targets(card: CardData, selections: MatchSelections.CardPlaySelections,
 		requirements: ActionTargets, chosen_x: int) -> bool:

@@ -91,6 +91,18 @@ static func _effect_line(line: String, definitions: Dictionary, loader: CardLoad
 			var zone: GameZone.e = Effect.try_parse_destination(fields[key], true)
 			if GameZone.is_camp_zone(zone) or GameZone.is_combat_zone(zone):
 				return "Camp and Combat selectors require MoveCard"
+		if fields[key] == "Hand.TargetController" \
+				and (key != "Destination" or effect_name != "MoveCard"):
+			return "Hand.TargetController is only supported by MoveCard"
+		if key == "Duration" and fields[key] == "UntilPlayed" and effect_name != "ReduceCost":
+			return "UntilPlayed is only supported by ReduceCost"
+	if effect_name == "ReduceCost":
+		var selector_valid: bool = (fields.get("Defined", "") == "LastDrafted" and not fields.has("Affected")) \
+			or (fields.get("Affected", "") == "Card.Remembered" and not fields.has("Defined"))
+		if not selector_valid:
+			return "ReduceCost requires Defined$ LastDrafted or Affected$ Card.Remembered"
+		if fields.get("Duration", "Permanent") not in ["Permanent", "EndOfTurn", "UntilPlayed"]:
+			return "unsupported ReduceCost duration"
 	return _field_constraints(fields)
 
 static func _effect_field(part: String, definitions: Dictionary, loader: CardLoader) -> String:
@@ -110,7 +122,7 @@ static func _effect_field(part: String, definitions: Dictionary, loader: CardLoa
 	var base_key: String = key.trim_prefix("Alternative")
 	if base_key != "NumTarget" and loader._parse_effect_parameters_from_parts([base_key + "$ " + value]).is_empty():
 		return "unsupported field '" + key + "'"
-	if base_key in ["Mandatory", "Optional", "TrackExile", "RefreshReward"] \
+	if base_key in ["Mandatory", "Optional", "TrackExile", "RefreshReward", "Strongest"] \
 			and value.to_lower() not in ["true", "false"]:
 		return "invalid boolean in '" + key + "'"
 	if base_key in NUMERIC_FIELDS and not value.is_valid_int() and value not in NUMERIC_EXPRESSIONS:
@@ -130,7 +142,7 @@ static func _effect_field(part: String, definitions: Dictionary, loader: CardLoa
 		return "unsupported Choice '" + value + "'"
 	if base_key == "ChoiceMode" and value.to_lower() not in ["exact", "upto", "atleast"]:
 		return "unsupported ChoiceMode '" + value + "'"
-	if base_key == "Duration" and value not in Effect.DURATIONS:
+	if base_key == "Duration" and value not in Effect.DURATIONS and value != "UntilPlayed":
 		return "unsupported Duration '" + value + "'"
 	if base_key in ["Origin", "Destination"] \
 			and Effect.try_parse_destination(value, true) == GameZone.e.UNKNOWN:
@@ -160,7 +172,7 @@ static func _ability_line(kind: String, line: String, definitions: Dictionary, l
 			if key == "ExhaustsOnUse" and value.to_lower() not in ["true", "false"]:
 				return "invalid boolean in ExhaustsOnUse"
 		elif key == "AB":
-			if not _implemented(value) and not (kind == "S" and value == "SetBaseStats"):
+			if not _implemented(value) and not (kind == "S" and value in ["SetBaseStats", "AllColors"]):
 				return "unsupported ability effect '" + value + "'"
 		elif key == "Cost" and kind in ["A", "AA"]:
 			var costs: Array[Dictionary] = loader.parse_activation_costs(value)
@@ -206,6 +218,13 @@ static func _ability_line(kind: String, line: String, definitions: Dictionary, l
 			return "unknown ReplaceWith '" + replacement + "'"
 	elif not fields.has("AB"):
 		return "missing AB"
+	if fields.get("Duration", "") == "UntilPlayed" and fields.get("AB", "") != "ReduceCost":
+		return "UntilPlayed is only supported by ReduceCost"
+	if fields.get("AB", "") == "ReduceCost":
+		var selector_valid: bool = (fields.get("Defined", "") == "LastDrafted" and not fields.has("Affected")) \
+			or (fields.get("Affected", "") == "Card.Remembered" and not fields.has("Defined"))
+		if not selector_valid or fields.get("Duration", "Permanent") not in ["Permanent", "EndOfTurn", "UntilPlayed"]:
+			return "invalid ReduceCost selector or duration"
 	return _field_constraints(fields)
 
 static func _field_constraints(fields: Dictionary) -> String:

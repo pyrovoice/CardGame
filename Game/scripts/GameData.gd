@@ -28,6 +28,34 @@ var _fight_results: Dictionary = {}
 var _fight_result_history: Dictionary = {}
 var fight_results_revision: int = 0
 signal fight_wins_changed
+signal cast_cost_discounts_changed
+var next_cast_cost_discounts: Array[Dictionary] = []
+var _next_cast_cost_discount_id: int = 1
+var _cards_with_cost_reductions: Array[CardData] = []
+
+func add_card_cost_reduction(card: CardData, amount: int, duration: String) -> void:
+	if card not in _cards_with_cost_reductions:
+		_cards_with_cost_reductions.append(card)
+	card.add_cost_reduction(amount, duration)
+	cast_cost_discounts_changed.emit()
+
+func clear_card_cost_reductions(duration: String) -> void:
+	var changed: bool = false
+	for card: CardData in _cards_with_cost_reductions.duplicate():
+		var ids: Array[int] = card.cost_reduction_ids(duration)
+		card.remove_cost_reductions(ids)
+		changed = changed or not ids.is_empty()
+		if card.cost_reductions.is_empty():
+			_cards_with_cost_reductions.erase(card)
+	if changed:
+		cast_cost_discounts_changed.emit()
+
+func consume_card_cost_reductions(card: CardData, ids: Array[int]) -> void:
+	card.remove_cost_reductions(ids)
+	if card.cost_reductions.is_empty():
+		_cards_with_cost_reductions.erase(card)
+	if not ids.is_empty():
+		cast_cost_discounts_changed.emit()
 
 ## One result per combat generation; fight_result exposes the latest at a location.
 func record_fight_result(index: int, player_damage: int, opponent_damage: int, generation: int = -1) -> bool:
@@ -61,6 +89,52 @@ func fights_won_this_turn(player_side: bool) -> int:
 			if entry["result"] == winner:
 				count += 1
 	return count
+
+func add_next_cast_cost_discount(controller_is_player: bool, valid_cards: String, amount: int) -> int:
+	if amount <= 0 or not CardFilter.is_valid(valid_cards):
+		push_error("GameData: invalid next-cast cost discount")
+		return -1
+	var discount_id: int = _next_cast_cost_discount_id
+	_next_cast_cost_discount_id += 1
+	next_cast_cost_discounts.append({
+		"id": discount_id,
+		"controller_is_player": controller_is_player,
+		"valid_cards": valid_cards,
+		"amount": amount,
+	})
+	cast_cost_discounts_changed.emit()
+	return discount_id
+
+func get_next_cast_cost_discounts(card: CardData) -> Array[Dictionary]:
+	var matching: Array[Dictionary] = []
+	if not card:
+		return matching
+	var candidates: Array[CardData] = [card]
+	for discount: Dictionary in next_cast_cost_discounts:
+		if bool(discount.get("controller_is_player", false)) != card.playerControlled:
+			continue
+		var filter: CardFilter.Compiled = CardFilter.compile(str(discount.get("valid_cards", "")))
+		if filter and filter.select(candidates, card, null,
+				{"controller_is_player": card.playerControlled}).has(card):
+			matching.append(discount.duplicate(true))
+	return matching
+
+func consume_next_cast_cost_discounts(discount_ids: Array[int]) -> void:
+	var changed: bool = false
+	for discount_id: int in discount_ids:
+		for index: int in range(next_cast_cost_discounts.size()):
+			if int(next_cast_cost_discounts[index].get("id", -1)) == discount_id:
+				next_cast_cost_discounts.remove_at(index)
+				changed = true
+				break
+	if changed:
+		cast_cost_discounts_changed.emit()
+
+func clear_next_cast_cost_discounts() -> void:
+	if next_cast_cost_discounts.is_empty():
+		return
+	next_cast_cost_discounts.clear()
+	cast_cost_discounts_changed.emit()
 
 func discard_fight_result(index: int, revision: int, generation: int = -1) -> void:
 	if revision != fight_results_revision or not _fight_result_history.has(index):
@@ -430,8 +504,10 @@ func get_gold_pool(card_data: CardData) -> SignalInt:
 func start_new_turn():
 	"""Start a new turn and reset channeling uses"""
 	_reset_fight_results()
+	clear_next_cast_cost_discounts()
 	for location: CombatLocationData in combatLocationDatas:
 		location.reset_turn_damage()
+		location.reset_location_shields()
 		location.combat_reward_charges = 1
 	current_turn.value += 1
 	# Reset channeling uses
@@ -460,6 +536,8 @@ func reset_game():
 	"""Reset the game to initial state"""
 	resetting.emit()
 	card_history.clear()
+	clear_card_cost_reductions("EndOfTurn")
+	clear_card_cost_reductions("UntilPlayed")
 	var had_fight_wins: bool = _reset_fight_results(false)
 	player_life.value = 3
 	player_shield.value = 3
@@ -473,10 +551,13 @@ func reset_game():
 	for c: CombatLocationData in combatLocationDatas:
 		c.reset_life()
 		c.reset_turn_damage()
+		c.reset_location_shields()
 		c.combat_reward_charges = 1
 		c.clear_lingering()
 		c.base_danger.value = 0
 		c.accumulated_danger.value = 0
+	clear_next_cast_cost_discounts()
+	_next_cast_cost_discount_id = 1
 	reset_combat_resolution_flags()
 	
 	# New combat: reset each Lieutenant's since-last-conquest refill counter
@@ -693,7 +774,8 @@ func _detach_card_from_zone(card_data: CardData, destination: GameZone.e) -> boo
 	if not _cards_by_zone.has(zone) or not _cards_by_zone[zone].has(card_data):
 		return false
 	if not card_history.capture_zone(card_data, zone, _combat_columns.has(card_data),
-			GameZone.is_in_play(zone) and not GameZone.is_in_play(destination)):
+			GameZone.is_in_play(zone) and not GameZone.is_in_play(destination),
+			get_combat_column(card_data)):
 		push_error("GameData: failed to capture card history before removal")
 		return false
 
@@ -1140,6 +1222,9 @@ func duplicate_state() -> GameData:
 	copy._fight_result_history = _fight_result_history.duplicate(true)
 	copy.fight_results_revision = fight_results_revision
 	copy.card_history = card_history.duplicate_state()
+	copy.next_cast_cost_discounts = next_cast_cost_discounts.duplicate(true)
+	copy._next_cast_cost_discount_id = _next_cast_cost_discount_id
+	copy._cards_with_cost_reductions = _cards_with_cost_reductions.duplicate()
 	copy.combatLocationDatas.clear()
 	for location: CombatLocationData in combatLocationDatas:
 		var copied_location: CombatLocationData = location.duplicate_state()

@@ -112,17 +112,18 @@ func _limit_for_card(card: CardData) -> int:
 	var rarity = card.rarity
 	var best := 0
 
-	if card.colors.is_empty():
+	var colors: Array[CardData.CardColor] = card.get_effective_colors()
+	if colors.is_empty():
 		# Colorless: use highest limit across all non-NONE colors for this rarity
 		for color_val in CardData.CardColor.values():
 			best = max(best, get_limit(color_val as CardData.CardColor, rarity))
 		return best
 
-	if card.colors.size() == 1:
-		return get_limit(card.colors[0], rarity)
+	if colors.size() == 1:
+		return get_limit(colors[0], rarity)
 
 	# Multi-color: use highest limit among the card's own colors
-	for color in card.colors:
+	for color in colors:
 		best = max(best, get_limit(color, rarity))
 	return best
 
