@@ -1,8 +1,8 @@
 # Branch goals
 
-This branch defines the following goals before the work is split into sub-branches.
+This file tracks completed and planned work across sub-branches.
 
-## Combat assignments
+## Combat assignments (completed)
 
 - Creatures remain in their side's battlefield at a location; camp and combat
   are not separate game zones. Combatants are tracked separately during combat.
@@ -34,7 +34,7 @@ This branch defines the following goals before the work is split into sub-branch
 - Opponent attacks and combat strikes otherwise remain unchanged. Trample
   retains its existing excess-damage behavior. Remove Defender for now.
 
-## Win rewards and channeling
+## Win rewards and channeling (next)
 
 - Wins continue to be determined as before: by the highest damage dealt since
   combat started.
