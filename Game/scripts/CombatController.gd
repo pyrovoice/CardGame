@@ -7,6 +7,7 @@ var _game: MatchRuntime:
 		return _game_ref.get_ref() as MatchRuntime
 var _resolving_locations: Dictionary = {}
 var _combat_depth: int = 0
+signal draft_invalidated(index: int)
 
 func is_resolving_combat() -> bool:
 	return _combat_depth > 0
@@ -26,6 +27,204 @@ func restore_ending_context(context: Dictionary) -> void:
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
 	_resolver = CombatResolver.new(game)
+	game.game_data.zone_card_changed.connect(_on_zone_card_changed)
+	game.game_data.combat_positions_changed.connect(_on_positions_changed)
+	game.game_data.battlefield_characteristics_changed.connect(_on_battlefield_characteristics_changed)
+	game.game_data.game_reset.connect(_on_game_reset)
+	for index: int in range(game.game_data.combatLocationDatas.size()):
+		var location: CombatLocationData = game.game_data.get_combat_location(index)
+		location.combat_started_changed.connect(_on_location_changed.bind(index))
+		location.isCombatResolved.value_changed.connect(_on_location_resolved_changed.bind(index))
+
+func shutdown() -> void:
+	if not _game:
+		return
+	var data: GameData = _game.game_data
+	if data.zone_card_changed.is_connected(_on_zone_card_changed):
+		data.zone_card_changed.disconnect(_on_zone_card_changed)
+	if data.combat_positions_changed.is_connected(_on_positions_changed):
+		data.combat_positions_changed.disconnect(_on_positions_changed)
+	if data.battlefield_characteristics_changed.is_connected(_on_battlefield_characteristics_changed):
+		data.battlefield_characteristics_changed.disconnect(_on_battlefield_characteristics_changed)
+	if data.game_reset.is_connected(_on_game_reset):
+		data.game_reset.disconnect(_on_game_reset)
+	for index: int in range(data.combatLocationDatas.size()):
+		var location: CombatLocationData = data.get_combat_location(index)
+		var started: Callable = _on_location_changed.bind(index)
+		var resolved: Callable = _on_location_resolved_changed.bind(index)
+		if location.combat_started_changed.is_connected(started):
+			location.combat_started_changed.disconnect(started)
+		if location.isCombatResolved.value_changed.is_connected(resolved):
+			location.isCombatResolved.value_changed.disconnect(resolved)
+
+func _on_location_changed(index: int) -> void:
+	if _game:
+		draft_invalidated.emit(index)
+
+func _on_location_resolved_changed(_resolved: bool, index: int) -> void:
+	_on_location_changed(index)
+
+func _on_game_reset() -> void:
+	if _game:
+		for index: int in range(_game.game_data.combatLocationDatas.size()):
+			draft_invalidated.emit(index)
+
+func _on_battlefield_characteristics_changed(index: int) -> void:
+	if index >= 0 and _game:
+		draft_invalidated.emit(index)
+		_game.presentation.combatants_changed(index)
+
+func _on_zone_card_changed(zone: GameZone.e, _card: CardData, _added: bool, _deferred: bool) -> void:
+	var index: int = GameZone.location_index_of(zone)
+	if index >= 0 and _game:
+		draft_invalidated.emit(index)
+		_game.presentation.combatants_changed(index)
+
+func _on_positions_changed(zone: GameZone.e) -> void:
+	var index: int = GameZone.location_index_of(zone)
+	if index >= 0 and _game:
+		draft_invalidated.emit(index)
+		_game.presentation.combatants_changed(index)
+
+func get_combatants(index: int, player_side: bool) -> Dictionary:
+	return _game.game_data.get_combatants(index, player_side)
+
+func get_declaration_snapshot(index: int) -> Dictionary:
+	var data: GameData = _game.game_data
+	if index < 0 or index >= data.combatLocationDatas.size():
+		return {}
+	var location: CombatLocationData = data.get_combat_location(index)
+	var players: Array[CardData] = []
+	var opponents: Array[CardData] = []
+	var roster: Array[CardData] = []
+	for side: bool in [true, false]:
+		for card: CardData in data.get_cards_in_zone(GameZone.battlefield_zone_for(index, side)):
+			if card.hasType(CardData.CardType.CREATURE):
+				roster.append(card)
+				if side and card.playerControlled:
+					players.append(card)
+				elif not side:
+					opponents.append(card)
+	roster.sort_custom(func(a: CardData, b: CardData) -> bool:
+		return a.get_instance_id() < b.get_instance_id())
+	opponents.sort_custom(func(a: CardData, b: CardData) -> bool:
+		if a.has_keyword("Elusive") != b.has_keyword("Elusive"):
+			return a.has_keyword("Elusive")
+		return a.get_instance_id() < b.get_instance_id())
+	var characteristics: Array = []
+	for card: CardData in roster:
+		characteristics.append([card.get_instance_id(), card.current_zone, card.zone_revision,
+			card.playerControlled, card.hasType(CardData.CardType.CREATURE),
+			card.get_combat_size(), card.has_keyword("Elusive")])
+	var reserve: int = 0
+	for card: CardData in players:
+		if card.has_keyword("Elusive"):
+			reserve += card.get_combat_size()
+	return {
+		"revision": [data.get_instance_id(), location.get_instance_id(), location.reset_revision,
+			location.combat_generation, location.isCombatStarted, location.isCombatResolved.value,
+			location.combat_available, characteristics],
+		"player_creatures": players,
+		"opponent_creatures": opponents,
+		"opponent_columns": _lineup_columns(opponents, reserve),
+	}
+
+func validate_formation(index: int, player_columns: Dictionary, opponent_columns: Dictionary,
+		revision: Variant) -> Dictionary:
+	var snapshot: Dictionary = get_declaration_snapshot(index)
+	if snapshot.is_empty() or revision != snapshot["revision"]:
+		return {"status": "STALE_OR_IMPOSSIBLE", "reason": "Combat state changed"}
+	var location: CombatLocationData = _game.game_data.get_combat_location(index)
+	if location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
+			or _resolving_locations.has(index):
+		return {"status": "STALE_OR_IMPOSSIBLE", "reason": "Combat is unavailable"}
+	var players: Array = snapshot["player_creatures"]
+	var opponents: Array = snapshot["opponent_creatures"]
+	if opponent_columns.size() != opponents.size():
+		return {"status": "STALE_OR_IMPOSSIBLE", "reason": "Opponent roster changed"}
+	var limit: int = 0
+	for card: CardData in players + opponents:
+		limit += card.get_combat_size()
+	for row_index: int in range(2):
+		var row: Dictionary = player_columns if row_index == 0 else opponent_columns
+		var eligible: Array = players if row_index == 0 else opponents
+		for card: Variant in row:
+			if not card is CardData or not is_instance_valid(card) or card not in eligible \
+					or not row[card] is int or row[card] < 0 or row[card] > limit:
+				return {"status": "STALE_OR_IMPOSSIBLE", "reason": "Invalid combat participant or column"}
+			for other: Variant in row:
+				if other != card and other is CardData and is_instance_valid(other) \
+						and row[other] is int and _overlaps(card, row[card], other, row[other]):
+					return {"status": "STALE_OR_IMPOSSIBLE", "reason": "Combatants overlap"}
+	var ordered: Array[CardData] = []
+	ordered.assign(opponent_columns.keys())
+	ordered.sort_custom(func(a: CardData, b: CardData) -> bool:
+		return opponent_columns[a] < opponent_columns[b])
+	var expected_column: int = 0
+	for player: CardData in players:
+		if player.has_keyword("Elusive"):
+			expected_column += player.get_combat_size()
+	var regular_seen: bool = false
+	for card: CardData in ordered:
+		if opponent_columns[card] != expected_column:
+			return {"status": "STALE_OR_IMPOSSIBLE", "reason": "Opponent formation cannot have gaps or be shifted"}
+		expected_column += card.get_combat_size()
+		if card.has_keyword("Elusive") and regular_seen:
+			return {"status": "RULE_INVALID", "reason": "Elusive opponents must be leftmost"}
+		if not card.has_keyword("Elusive"):
+			regular_seen = true
+	if not _player_row_legal(player_columns, opponent_columns):
+		return {"status": "RULE_INVALID", "reason": "Invalid combat formation"}
+	return {"status": "VALID", "reason": ""}
+
+func declare_formation(index: int, player_columns: Dictionary, opponent_columns: Dictionary,
+		revision: Variant) -> Dictionary:
+	if _game.is_gameplay_cancelled():
+		return {"status": "CANCELLED", "reason": "Game stopped"}
+	var validation: Dictionary = validate_formation(index, player_columns, opponent_columns, revision)
+	if validation["status"] != "VALID":
+		return validation
+	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
+	validation = validate_formation(index, player_columns, opponent_columns, revision)
+	if _game.is_gameplay_cancelled() or validation["status"] != "VALID":
+		_game.playerControlLock.removeLock(lock)
+		return {"status": "CANCELLED", "reason": "Game stopped"} if _game.is_gameplay_cancelled() else validation
+	var data: GameData = _game.game_data
+	var location: CombatLocationData = data.get_combat_location(index)
+	var reset_revision: int = location.reset_revision
+	var generation: int = location.combat_generation
+	data.commit_combatants(index, player_columns, opponent_columns)
+	data.reserve_combat_deployment_columns(index, opponent_columns)
+	for card: CardData in player_columns:
+		card.hasAttackedThisTurn = true
+	data.lock_combat_positions(index)
+	location.combat_available = false
+	location.isCombatStarted = true
+	if not _game.is_gameplay_cancelled() and _game.game_data == data \
+			and location.isCombatStarted and location.reset_revision == reset_revision \
+			and location.combat_generation == generation + 1:
+		_game.presentation.combatants_changed(index)
+		if location.isCombatStarted and location.reset_revision == reset_revision \
+				and location.combat_generation == generation + 1 and not _game.is_gameplay_cancelled():
+			_game.presentation.combat_location_started(index)
+			if _game.game_data == data and location.isCombatStarted \
+					and location.reset_revision == reset_revision \
+					and location.combat_generation == generation + 1 and not _game.is_gameplay_cancelled():
+				await _resolver.declare_attackers(GameZone.combat_zone_for(index, true))
+	if not _game.is_gameplay_cancelled() and _game.game_data == data \
+			and location.reset_revision == reset_revision and location.combat_generation == generation + 1:
+		await _game.resolveStateBasedAction()
+		if not _game.is_gameplay_cancelled() and _game.game_data == data \
+				and location.reset_revision == reset_revision and location.combat_generation == generation + 1 \
+				and location.isCombatStarted \
+				and data.get_combatants(index, true).is_empty() and data.get_combatants(index, false).is_empty():
+			await resolve_combat(GameZone.combat_zone_for(index, true))
+	if _game.game_data == data and location.reset_revision != reset_revision \
+			and location.combat_generation == generation + 1 and location.isCombatStarted:
+		location.combat_available = true
+		location.isCombatStarted = false
+	_game.playerControlLock.removeLock(lock)
+	return {"status": "COMMITTED", "reason": ""}
 
 ## Enable one future declaration. Reward charges stack independently of availability.
 func refresh_combat(location_index: int, refresh_reward: bool) -> bool:
@@ -38,6 +237,7 @@ func refresh_combat(location_index: int, refresh_reward: bool) -> bool:
 		location.combat_reward_charges += 1
 	if not location.isCombatStarted and not _resolving_locations.has(location_index):
 		location.isCombatResolved.value = false
+	_on_location_changed(location_index)
 	return true
 
 func resolve_all() -> void:
@@ -60,22 +260,13 @@ func resolve_unresolved() -> void:
 	_game.playerControlLock.removeLock(lock)
 
 func declare_attackers(zone: GameZone.e) -> bool:
-	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
-	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
-	var declared: bool = await _declare_attackers(zone)
 	var index: int = GameZone.location_index_of(zone)
-	if declared and not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and index >= 0:
-		await _game.resolveStateBasedAction()
-		if not cancellation.is_cancelled() and not _game.is_gameplay_cancelled():
-			var has_fighters: bool = false
-			for player_side: bool in [true, false]:
-				for card: CardData in _game.game_data.get_cards_in_zone(GameZone.combat_zone_for(index, player_side)):
-					if card.hasType(CardData.CardType.CREATURE):
-						has_fighters = true
-			if not has_fighters:
-				await resolve_combat(zone)
-	_game.playerControlLock.removeLock(lock)
-	return declared and not cancellation.is_cancelled() and not _game.is_gameplay_cancelled()
+	var snapshot: Dictionary = get_declaration_snapshot(index)
+	if snapshot.is_empty():
+		return false
+	var result: Dictionary = await declare_formation(index, get_combatants(index, true),
+		snapshot["opponent_columns"], snapshot["revision"])
+	return result["status"] == "COMMITTED"
 
 func has_active_combat() -> bool:
 	for location: CombatLocationData in _game.game_data.combatLocationDatas:
@@ -83,165 +274,15 @@ func has_active_combat() -> bool:
 			return true
 	return false
 
-func prepare_end_turn() -> bool:
-	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
-	if cancellation.is_cancelled() or _game.finished or has_active_combat():
-		return false
+func has_available_combat() -> bool:
+	return first_available_combat_index() >= 0
+
+func first_available_combat_index() -> int:
 	for index: int in range(_game.game_data.combatLocationDatas.size()):
-		if cancellation.is_cancelled() or _game.is_gameplay_cancelled() or _game.finished:
-			return false
 		var location: CombatLocationData = _game.game_data.get_combat_location(index)
-		if location.isCombatResolved.value:
-			continue
-		var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
-		var generation: int = location.combat_generation
-		var reset_revision: int = location.reset_revision
-		if not await declare_attackers(player_zone):
-			return false
-		if cancellation.is_cancelled() or _game.is_gameplay_cancelled() or _game.finished:
-			return false
-		if location.isCombatResolved.value:
-			continue
-		# An empty fight may have completed and refreshed during declaration.
-		# Do not implicitly consume its newly available future fight here.
-		if not location.isCombatStarted and location.combat_generation != generation \
-				and location.reset_revision == reset_revision:
-			continue
-		for card: CardData in _game.game_data.get_cards_in_zone(player_zone):
-			if card.hasType(CardData.CardType.CREATURE):
-				return false
-		await resolve_combat(player_zone)
-	return not cancellation.is_cancelled() and not _game.is_gameplay_cancelled() and not _game.finished
-
-## Ordered camp fighters eligible to deploy now. Call again after any awaited move.
-func get_opponent_combat_formation(index: int) -> Array[CardData]:
-	var fighters: Array[CardData] = []
-	for card: CardData in _opponent_lineup(index):
-		if card.current_zone == GameZone.camp_zone_for(index, false):
-			fighters.append(card)
-	return fighters
-
-## Includes deployed fighters and the camp preview, in their eventual column order.
-func get_opponent_preview_columns(index: int) -> Dictionary:
-	var offset: int = _ensure_left_reserve(index)
-	return _lineup_columns(_selected_opponent_lineup(index), offset)
-
-## Reserve nonnegative space to the left of the opposing row. Growing it moves
-## both rows as a unit before combat, preserving previously assigned matchups.
-func _ensure_left_reserve(index: int) -> int:
-	var data: GameData = _game.game_data
-	if index < 0 or index >= data.combatLocationDatas.size():
-		return 0
-	var current: int = data._combat_left_reserve.get(index, 0)
-	var location: CombatLocationData = data.get_combat_location(index)
-	if location.isCombatStarted or location.isCombatResolved.value:
-		return current
-	var needed: int = 0
-	for zone: GameZone.e in [GameZone.camp_zone_for(index, true), GameZone.combat_zone_for(index, true)]:
-		for card: CardData in data.get_cards_in_zone(zone):
-			if card.hasType(CardData.CardType.CREATURE) and _is_elusive(card):
-				needed += card.get_combat_size()
-	if needed > current:
-		var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
-		data.materialize_combat_row(player_zone)
-		for card: CardData in data.get_cards_in_zone(player_zone):
-			data._combat_columns[card] += needed - current
-		data._combat_left_reserve[index] = needed
-		data.combat_positions_changed.emit(player_zone)
-		data.combat_positions_changed.emit(GameZone.combat_zone_for(index, false))
-		return needed
-	return current
-
-func _opponent_lineup(index: int) -> Array[CardData]:
-	var result: Array[CardData] = []
-	if index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return result
-	var data: GameData = _game.game_data
-	var eligible: Array[CardData] = []
-	for zone: GameZone.e in [GameZone.combat_zone_for(index, false), GameZone.camp_zone_for(index, false)]:
-		for card: CardData in data.get_cards_in_zone(zone):
-			if card.hasType(CardData.CardType.CREATURE):
-				eligible.append(card)
-	var manual: Dictionary = data._opponent_formation_order.get(index, {})
-	if not manual.is_empty() and manual.get("reset_revision", -1) != data.get_combat_location(index).reset_revision:
-		data._opponent_formation_order.erase(index)
-		manual = {}
-	var previous: Array = manual.get("cards", [])
-	var ordered: Array[CardData] = []
-	for card: CardData in previous:
-		if card in eligible and card not in ordered:
-			ordered.append(card)
-	for card: CardData in eligible:
-		if card not in ordered:
-			ordered.append(card)
-	for elusive: bool in [true, false]:
-		for card: CardData in ordered:
-			if _is_elusive(card) == elusive:
-				result.append(card)
-	return result
-
-## Merge the overridable camp selection with already-deployed fighters. Preserve
-## the selection's order within each Elusive category and the model's mixed
-## camp/deployed slots; the base selection itself only calls _opponent_lineup.
-func _selected_opponent_lineup(index: int) -> Array[CardData]:
-	var result: Array[CardData] = []
-	if index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return result
-	var selected: Array[CardData] = get_opponent_combat_formation(index)
-	var lineup: Array[CardData] = _opponent_lineup(index)
-	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
-	for elusive: bool in [true, false]:
-		var camp_fighters: Array[CardData] = []
-		for card: CardData in selected:
-			if card in lineup and card.current_zone == camp \
-					and _is_elusive(card) == elusive and card not in camp_fighters:
-				camp_fighters.append(card)
-		var camp_index: int = 0
-		for card: CardData in lineup:
-			if _is_elusive(card) != elusive:
-				continue
-			if card.current_zone == camp:
-				if card in camp_fighters:
-					result.append(camp_fighters[camp_index])
-					camp_index += 1
-			else:
-				result.append(card)
-	return result
-
-func reorder_opponent_formation(card: CardData, target: CardData) -> bool:
-	if not is_instance_valid(card) or not is_instance_valid(target) or card == target:
-		return false
-	var index: int = GameZone.location_index_of(card.current_zone)
-	if index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return false
-	var location: CombatLocationData = _game.game_data.get_combat_location(index)
-	if location.isCombatStarted or location.isCombatResolved.value or _resolving_locations.has(index):
-		return false
-	var offset: int = _ensure_left_reserve(index)
-	if location.isCombatStarted or location.isCombatResolved.value or _resolving_locations.has(index):
-		return false
-	var lineup: Array[CardData] = _selected_opponent_lineup(index)
-	if card not in lineup or target not in lineup:
-		return false
-	var target_index: int = lineup.find(target)
-	lineup.erase(card)
-	lineup.insert(target_index, card)
-	var seen_regular: bool = false
-	for fighter: CardData in lineup:
-		if _is_elusive(fighter):
-			if seen_regular:
-				return false
-		else:
-			seen_regular = true
-	var columns: Dictionary = _lineup_columns(lineup, offset)
-	if not _player_elusive_overlaps_legal(
-			_game.game_data.combat_row_columns(GameZone.combat_zone_for(index, true)), columns):
-		return false
-	_game.game_data._opponent_formation_order[index] = {
-		"cards": lineup.duplicate(), "reset_revision": location.reset_revision,
-	}
-	_game.game_data.combat_positions_changed.emit(GameZone.combat_zone_for(index, false))
-	return true
+		if location.combat_available and not location.isCombatResolved.value:
+			return index
+	return -1
 
 func _lineup_columns(lineup: Array[CardData], offset: int = 0) -> Dictionary:
 	var columns: Dictionary = {}
@@ -257,21 +298,6 @@ func _overlaps(first: CardData, first_column: int, second: CardData, second_colu
 
 func _is_elusive(card: CardData) -> bool:
 	return card.has_keyword("Elusive")
-
-## Effects may still move fighters in combat, but cannot create a prohibited block.
-func is_elusive_overlap_allowed(card: CardData, zone: GameZone.e, column: int) -> bool:
-	if not GameZone.is_combat_zone(zone):
-		return true
-	var player_side: bool = GameZone.is_player_zone(zone)
-	if player_side == _is_elusive(card):
-		return true
-	var opposite: GameZone.e = GameZone.combat_zone_for(GameZone.location_index_of(zone), not player_side)
-	var columns: Dictionary = _game.game_data.combat_row_columns(opposite)
-	for other: CardData in columns:
-		if _is_elusive(other) == player_side \
-				and _overlaps(card, column, other, columns[other]):
-			return false
-	return true
 
 func _assignment_legal(card: CardData, column: int, player_columns: Dictionary,
 		opponent_columns: Dictionary) -> bool:
@@ -296,236 +322,32 @@ func _assignment_legal(card: CardData, column: int, player_columns: Dictionary,
 			return false
 	return true
 
-func _existing_player_assignments_legal(index: int, opponent_columns: Dictionary) -> bool:
-	var player_columns: Dictionary = _game.game_data.combat_row_columns(GameZone.combat_zone_for(index, true))
-	return _player_row_legal(player_columns, opponent_columns)
-
-func _player_elusive_overlaps_legal(player_columns: Dictionary, opponent_columns: Dictionary) -> bool:
-	for player: CardData in player_columns:
-		if not _placement_elusive_overlap_legal(player, player_columns[player], opponent_columns):
-			return false
-	return true
-
-func _placement_elusive_overlap_legal(card: CardData, column: int, opponent_columns: Dictionary) -> bool:
-	if _is_elusive(card):
-		return true
-	for opponent: CardData in opponent_columns:
-		if _is_elusive(opponent) and _overlaps(card, column, opponent, opponent_columns[opponent]):
-			return false
-	return true
-
 func _player_row_legal(player_columns: Dictionary, opponent_columns: Dictionary) -> bool:
 	for player: CardData in player_columns:
 		if not _assignment_legal(player, player_columns[player], player_columns, opponent_columns):
 			return false
 	return true
 
-func can_retreat_player_assignment(card: CardData, index: int) -> bool:
-	if index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return false
-	var players: Dictionary = _game.game_data.combat_row_columns(GameZone.combat_zone_for(index, true))
-	return players.has(card)
-
-## Placement may temporarily leave direct attackers invalid; declaration checks
-## the complete formation after the player has finished arranging it.
-func get_player_placement_columns(card: CardData, index: int) -> Array[int]:
-	var result: Array[int] = []
-	if not is_instance_valid(card) or index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return result
-	var data: GameData = _game.game_data
-	var location: CombatLocationData = data.get_combat_location(index)
-	var zone: GameZone.e = GameZone.combat_zone_for(index, true)
-	var camp: GameZone.e = GameZone.camp_zone_for(index, true)
-	if location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or _resolving_locations.has(index) or data.is_combat_position_locked(zone) \
-			or not card.playerControlled or not card.hasType(CardData.CardType.CREATURE) \
-			or card.current_zone not in [camp, zone] or card not in data.get_cards_in_zone(card.current_zone):
-		return result
-	var opponents: Dictionary = get_opponent_preview_columns(index)
-	if _game.game_data != data or location.isCombatStarted or location.isCombatResolved.value \
-			or not location.combat_available or _resolving_locations.has(index) \
-			or data.is_combat_position_locked(zone) or card.current_zone not in [camp, zone] \
-			or card not in data.get_cards_in_zone(card.current_zone) \
-			or not card.playerControlled or not card.hasType(CardData.CardType.CREATURE):
-		return result
-	var players: Dictionary = data.combat_row_columns(zone)
-	var end: int = 0
-	for fighter: CardData in players:
-		end = maxi(end, players[fighter] + fighter.get_combat_size())
-	for fighter: CardData in opponents:
-		end = maxi(end, opponents[fighter] + fighter.get_combat_size())
-	for column: int in range(end + 1):
-		if _placement_elusive_overlap_legal(card, column, opponents):
-			result.append(column)
-	return result
-
-func is_player_placement_unopposed(card: CardData, index: int, column: int) -> bool:
-	if not is_instance_valid(card) or column < 0 or index < 0 \
-			or index >= _game.game_data.combatLocationDatas.size():
-		return false
-	var columns: Dictionary = get_opponent_preview_columns(index)
-	for opponent: CardData in columns:
-		if _overlaps(card, column, opponent, columns[opponent]):
-			return false
-	return true
-
-func is_player_formation_valid(index: int) -> bool:
-	if index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return false
-	return _existing_player_assignments_legal(index, get_opponent_preview_columns(index))
-
-## All non-overlapping starts through the first free direct-attack position.
-func get_player_assignment_columns(card: CardData, index: int) -> Array[int]:
-	var result: Array[int] = []
-	if not is_instance_valid(card) or index < 0 or index >= _game.game_data.combatLocationDatas.size():
-		return result
-	var data: GameData = _game.game_data
-	var location: CombatLocationData = data.get_combat_location(index)
-	if location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or _resolving_locations.has(index) or not card.playerControlled \
-			or not card.hasType(CardData.CardType.CREATURE) \
-			or card.current_zone != GameZone.camp_zone_for(index, true) \
-			or card not in data.get_cards_in_zone(card.current_zone):
-		return result
-	var zone: GameZone.e = GameZone.combat_zone_for(index, true)
-	var opponents: Dictionary = get_opponent_preview_columns(index)
-	if location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or _resolving_locations.has(index) or card.current_zone != GameZone.camp_zone_for(index, true) \
-			or card not in data.get_cards_in_zone(card.current_zone):
-		return result
-	var players: Dictionary = data.combat_row_columns(zone)
-	var end: int = 0
-	for fighter: CardData in players:
-		end = maxi(end, players[fighter] + fighter.get_combat_size())
-	for fighter: CardData in opponents:
-		end = maxi(end, opponents[fighter] + fighter.get_combat_size())
-	for column: int in range(end + 1):
-		if data.is_combat_column_free(card, zone, column) \
-				and _assignment_legal(card, column, players, opponents):
-			var proposed: Dictionary = players.duplicate()
-			proposed[card] = column
-			if _player_row_legal(proposed, opponents):
-				result.append(column)
-	return result
-
-func _declare_attackers(zone: GameZone.e) -> bool:
-	if _game.is_gameplay_cancelled():
-		return false
-	var index: int = GameZone.location_index_of(zone)
-	if index < 0 or index >= _game.game_data.combatLocationDatas.size() or not GameZone.is_combat_zone(zone):
-		push_error("CombatController: attacker declaration requires a combat location")
-		return false
-	var data: GameData = _game.game_data
-	var location: CombatLocationData = data.get_combat_location(index)
-	if location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or _resolving_locations.has(index):
-		return false
-	var offset: int = _ensure_left_reserve(index)
-	if location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or _resolving_locations.has(index):
-		return false
-	var lineup: Array[CardData] = _selected_opponent_lineup(index)
-	var preview_columns: Dictionary = _lineup_columns(lineup, offset)
-	if not _existing_player_assignments_legal(index, preview_columns):
-		return false
-	var opponent_zone: GameZone.e = GameZone.combat_zone_for(index, false)
-	for fighter: CardData in data.get_cards_in_zone(opponent_zone):
-		if preview_columns.has(fighter):
-			data._combat_columns[fighter] = preview_columns[fighter]
-	data.reserve_combat_deployment_columns(index, preview_columns)
-	location.combat_available = false
-	location.isCombatStarted = true
-	var generation: int = location.combat_generation
-	var reset_revision: int = location.reset_revision
-	_game.presentation.combat_location_started(index)
-	_game.game_data.lock_combat_positions(index)
-	var camp: GameZone.e = GameZone.camp_zone_for(index, false)
-	var combat: GameZone.e = GameZone.combat_zone_for(index, false)
-	_game.presentation.begin_movement_batch()
-	var deployment_failed: bool = false
-	var intentionally_undeployed: Dictionary = {}
-	for card: CardData in lineup:
-		if _game.is_gameplay_cancelled() or _game.game_data != data or location.reset_revision != reset_revision \
-				or location.combat_generation != generation:
-			break
-		if card.current_zone != camp:
-			continue
-		# Earlier moves can change the controller's eligibility decision.
-		if card not in get_opponent_combat_formation(index):
-			continue
-		var request := MoveRequest.new(card, combat)
-		request.origin = camp
-		request.combat_column = preview_columns[card]
-		var result: OperationResult = await _game.movement.resolve_move(request)
-		if _game.is_gameplay_cancelled() or _game.game_data != data or location.reset_revision != reset_revision \
-				or location.combat_generation != generation:
-			break
-		if result.status == OperationResult.Status.CANCELLED \
-				or (result.was_replaced and result.status == OperationResult.Status.FAILED):
-			deployment_failed = true
-			break
-		if result.status in [OperationResult.Status.PREVENTED, OperationResult.Status.REPLACED] \
-				or (result.was_replaced and result.status == OperationResult.Status.DECLINED):
-			intentionally_undeployed[card] = card.zone_revision
-			continue
-		if card.current_zone == camp and card in get_opponent_combat_formation(index):
-			deployment_failed = true
-			break
-	await _game.presentation.finish_movement_batch()
-	if not deployment_failed and not _game.is_gameplay_cancelled() and _game.game_data == data \
-			and location.reset_revision == reset_revision and location.combat_generation == generation:
-		var still_eligible: Array[CardData] = get_opponent_combat_formation(index)
-		for card: CardData in lineup:
-			if card.current_zone == camp and card in still_eligible \
-					and (not intentionally_undeployed.has(card) \
-						or intentionally_undeployed[card] != card.zone_revision):
-				deployment_failed = true
-				break
-	if deployment_failed and not _game.is_gameplay_cancelled() and _game.game_data == data \
-			and location.reset_revision == reset_revision and location.combat_generation == generation:
-		push_warning("Combat declaration aborted: an eligible fighter could not deploy")
-		# Already resolved movement effects are not rolled back. Leave the
-		# precombat assignments intact so the player can fix and retry.
-		location.combat_available = false
-		data.release_combat_positions_for_retry(index)
-		location.isCombatStarted = false
-		if _game.game_data == data and location.reset_revision == reset_revision \
-				and location.combat_generation == generation and not location.isCombatStarted:
-			location.combat_available = true
-			data.combat_positions_changed.emit(GameZone.combat_zone_for(index, true))
-			data.combat_positions_changed.emit(GameZone.combat_zone_for(index, false))
-		return false
-	if not _game.is_gameplay_cancelled() and _game.game_data == data and location.reset_revision == reset_revision \
-			and location.combat_generation == generation:
-		await _resolver.declare_attackers(zone)
-	if _game.game_data == data and location.reset_revision != reset_revision \
-			and location.combat_generation == generation and location.isCombatStarted:
-		location.combat_available = true
-		location.isCombatStarted = false
-		data.unlock_combat_positions(index)
-	return not _game.is_gameplay_cancelled() and _game.game_data == data \
-		and location.reset_revision == reset_revision and location.combat_generation == generation
-
 func resolve_combat(zone: GameZone.e) -> void:
 	var cancellation: InteractionCoordinator.CancellationScope = _game.interactions.cancellation_scope()
 	if cancellation.is_cancelled() or _game.is_gameplay_cancelled():
 		return
-	var player_zone: GameZone.e = zone
-	if not GameZone.is_combat_zone(zone):
+	if not GameZone.is_battlefield_zone(zone):
 		return
-	if zone >= GameZone.e.COMBAT_OPPONENT_1 and zone <= GameZone.e.COMBAT_OPPONENT_3:
-		player_zone = (zone - 3) as GameZone.e
+	var player_zone: GameZone.e = GameZone.combat_zone_for(GameZone.location_index_of(zone), true)
 	var location: CombatLocationData = _game.game_data.get_combat_location(GameZone.location_index_of(player_zone))
 	var index: int = GameZone.location_index_of(player_zone)
 	if not location or location.isCombatResolved.value or _resolving_locations.has(index) \
 			or (not location.isCombatStarted and not location.combat_available):
 		return
+	if not location.isCombatStarted:
+		if not await declare_attackers(player_zone):
+			return
+		if _game.is_gameplay_cancelled() or location.isCombatResolved.value or not location.isCombatStarted:
+			return
 	_resolving_locations[index] = true
 	_combat_depth += 1
-	var implicit_start: bool = not location.isCombatStarted
-	if implicit_start:
-		location.combat_available = false
-		location.isCombatStarted = true
+	var implicit_start: bool = false
 	var result_revision: int = _game.game_data.fight_results_revision
 	var initial_reset_revision: int = location.reset_revision
 	var combat_generation: int = location.combat_generation
@@ -560,7 +382,7 @@ func resolve_combat(zone: GameZone.e) -> void:
 	# Pre-strike events of a nested combat do not belong to its caller's
 	# already-ending combat.
 	restore_ending_context({})
-	await _resolver.resolve_combat(zone, defer_capture_cleanup, begin_post_combat, implicit_start,
+	await _resolver.resolve_combat(player_zone, defer_capture_cleanup, begin_post_combat, implicit_start,
 		record_fight, commit_fight_triggers)
 	if cancellation.is_cancelled() or _game.is_gameplay_cancelled() \
 			or result_revision != _game.game_data.fight_results_revision \
@@ -711,14 +533,22 @@ func resolve_encounter(zone: GameZone.e) -> void:
 	if _game.is_gameplay_cancelled():
 		return
 	var data: GameData = _game.game_data
-	var location: CombatLocationData = data.get_combat_location(GameZone.location_index_of(zone))
+	var index: int = GameZone.location_index_of(zone)
+	if index < 0:
+		return
+	var location: CombatLocationData = data.get_combat_location(index)
+	if not location.isCombatStarted:
+		if not await declare_attackers(GameZone.combat_zone_for(index, true)):
+			return
+		if _game.is_gameplay_cancelled() or location.isCombatResolved.value or not location.isCombatStarted:
+			return
 	var generation: int = location.combat_generation
 	var reset_revision: int = location.reset_revision
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
 	_combat_depth += 1
 	var previous_ending: Dictionary = ending_context()
 	restore_ending_context({})
-	await _resolver.resolve_combat(zone)
+	await _resolver.resolve_combat(GameZone.combat_zone_for(index, true))
 	if not _game.is_gameplay_cancelled() and _game.game_data == data \
 			and location.combat_generation == generation and location.reset_revision == reset_revision \
 			and not location.isCombatStarted and not location.isCombatResolved.value:
@@ -731,34 +561,10 @@ func resolve_encounter(zone: GameZone.e) -> void:
 func get_creatures_in_front(card: CardData) -> Array[CardData]:
 	return _resolver.get_creatures_in_front(card)
 
-func _exchange_preserves_elusive_rule(first: CardData, second: CardData, zone: GameZone.e) -> bool:
-	var row: Dictionary = _game.game_data.combat_row_columns(zone)
-	var left: CardData = first if row[first] < row[second] else second
-	var right: CardData = second if left == first else first
-	var left_column: int = row[left]
-	var right_column: int = row[right]
-	var difference: int = right.get_combat_size() - left.get_combat_size()
-	for card: CardData in row:
-		if card != left and card != right and row[card] > left_column and row[card] < right_column:
-			row[card] += difference
-	row[right] = left_column
-	row[left] = right_column + difference
-	var player_side: bool = GameZone.is_player_zone(zone)
-	var opposite: GameZone.e = GameZone.combat_zone_for(GameZone.location_index_of(zone), not player_side)
-	var others: Dictionary = _game.game_data.combat_row_columns(opposite)
-	for card: CardData in row:
-		for other: CardData in others:
-			var player: CardData = card if player_side else other
-			var opponent: CardData = other if player_side else card
-			if not _is_elusive(player) and _is_elusive(opponent) \
-					and _overlaps(card, row[card], other, others[other]):
-				return false
-	return true
-
 func exchange_positions(first: CardData, second: CardData) -> bool:
 	var first_zone: GameZone.e = _game.game_data.get_card_zone(first)
 	var second_zone: GameZone.e = _game.game_data.get_card_zone(second)
-	if not GameZone.is_combat_zone(first_zone) or not GameZone.is_combat_zone(second_zone):
+	if _game.game_data.get_combat_column(first) < 0 or _game.game_data.get_combat_column(second) < 0:
 		print("❌ Cannot exchange positions - both cards must be in combat zones")
 		return false
 	if first_zone != second_zone:
@@ -769,12 +575,6 @@ func exchange_positions(first: CardData, second: CardData) -> bool:
 	if first_index == -1 or second_index == -1:
 		print("❌ Cannot exchange positions - cards not found in combat zone")
 		return false
-	if _game.game_data.is_combat_position_locked(first_zone) \
-			and not _exchange_preserves_elusive_rule(first, second, first_zone):
-		return false
-	var cards: Array[CardData] = _game.game_data.get_cards_in_zone(first_zone)
-	cards[first_index] = second
-	cards[second_index] = first
 	_game.game_data.exchange_combat_columns(first, second)
 	_game.presentation.exchange_positions(first, second, first_index, second_index)
 	return true

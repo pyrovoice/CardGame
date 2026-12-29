@@ -201,11 +201,12 @@ func shutdown() -> void:
 	resolution.shutdown()
 	outcomes.cancel_pending_captures()
 	lingering_controller.shutdown()
+	combat.shutdown()
 	if _player_resources_lost_signal.get_object() \
 			and _player_resources_lost_signal.is_connected(_on_player_resources_lost):
 		_player_resources_lost_signal.disconnect(_on_player_resources_lost)
 	for zone: GameZone.e in GameZone.e.values():
-		if zone != GameZone.e.UNKNOWN:
+		if zone != GameZone.e.UNKNOWN and not GameZone.is_camp_zone(zone) and not GameZone.is_combat_zone(zone):
 			for card: CardData in data.get_cards_in_zone(zone):
 				unregister_card_abilities(card)
 	replacements.clear_all()
@@ -241,13 +242,13 @@ func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZo
 		defer_draw_view: bool = false, allowed_columns: Variant = null,
 		placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED,
 		compartment_source: CardData = null, context: ResolutionContext = null, combat_return: bool = false,
-		combat_end_context: Dictionary = {}) -> bool:
+		combat_end_context: Dictionary = {}, logical_origin: Dictionary = {}) -> bool:
 	return await movement.apply_move(card, destination, origin, index, defer_draw_view, allowed_columns,
-		placement_owner, compartment_source, context, combat_return, combat_end_context)
+		placement_owner, compartment_source, context, combat_return, combat_end_context, logical_origin)
 
 func choose_combat_column(card: CardData, zone: GameZone.e, columns: Array[int], player_chooses: bool) -> Variant:
 	if not player_chooses:
-		return columns.back()
+		return columns.front()
 	return await interactions.run(InteractionCoordinator.Kind.PLACEMENT,
 		_present_combat_placement.bind(card, zone, columns), card, interactions.current())
 
@@ -378,12 +379,12 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 		return null
 
 	# Create view
-	presentation.create_card(new_card_data, destination_zone)
+	presentation.create_card(new_card_data, new_card_data.current_zone)
 
 	# Subscribe to game signals (registers triggered abilities, applies static/replacement abilities)
 	# For battlefield zones, this will properly register all abilities
 	new_card_data.subscribe_to_game_signals(self)
-	movement.synchronize_zone_abilities(new_card_data, destination_zone)
+	movement.synchronize_zone_abilities(new_card_data, new_card_data.current_zone)
 
 	return new_card_data
 
@@ -433,7 +434,7 @@ func _default_combat_zone_for_opponent_card(cardData: CardData) -> GameZone.e:
 		"control": index = 1
 		"combo": index = 2
 		_: index = 0
-	return (GameZone.e.COMBAT_OPPONENT_1 + index) as GameZone.e
+	return GameZone.battlefield_zone_for(index, false)
 
 
 func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData],
@@ -498,12 +499,12 @@ func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardDa
 	elif cardData.playerControlled:
 		# Player permanents always join their Camp at the target location - never straight into combat
 		var location_zone = destination_zone if GameZone.is_battlefield_zone(destination_zone) else GameZone.e.LOCATION_1_PLAYER_CAMP
-		var dest_zone = GameZone.camp_zone_for_combat(location_zone)
+		var dest_zone: GameZone.e = GameZone.battlefield_zone_for(GameZone.location_index_of(location_zone), true)
 		return await _resolve_permanent_play(cardData, dest_zone, movement_source, context)
 	else:
 		# Opponent permanents also join their Camp at the target location (or their Lieutenant's default location)
 		var location_zone = destination_zone if GameZone.is_battlefield_zone(destination_zone) else _default_combat_zone_for_opponent_card(cardData)
-		var dest_zone: GameZone.e = GameZone.camp_zone_for(GameZone.location_index_of(location_zone), false)
+		var dest_zone: GameZone.e = GameZone.battlefield_zone_for(GameZone.location_index_of(location_zone), false)
 		return await _resolve_permanent_play(cardData, dest_zone, movement_source, context)
 
 

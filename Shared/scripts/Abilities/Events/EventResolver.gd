@@ -77,11 +77,6 @@ func resolve(event: GameEventScript, host: Object, applied_replacements: Array =
 	if context.is_cancelled():
 		event.result = OperationResult.new(OperationResult.Status.CANCELLED)
 		return []
-	if event.event_type == EffectType.Type.MOVE_CARD:
-		await game_context.movement.publish_pending_assignment_transitions(context)
-		if context.is_cancelled() or game_context.is_gameplay_cancelled():
-			event.result = OperationResult.new(OperationResult.Status.CANCELLED)
-			return []
 	if not supports_event(event.event_type):
 		push_error("EventResolver: no rule registered for " + EffectType.type_to_string(event.event_type))
 		event.result = OperationResult.new(OperationResult.Status.FAILED)

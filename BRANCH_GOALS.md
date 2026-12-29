@@ -4,25 +4,33 @@ This branch defines the following goals before the work is split into sub-branch
 
 ## Combat assignments
 
-- Before combat starts, the player can reorder opposing creatures and drag
-  their own creatures from camp or another combat position to specific combat
-  positions. Hovering a valid destination shows a rectangular glow; a thin
-  blue line identifies a direct attack. Once combat starts, manual movement and
-  reordering are locked; effects can still move creatures.
+- Creatures remain in their side's battlefield at a location; camp and combat
+  are not separate game zones. Combatants are tracked separately during combat.
+- Before combat starts, the player can reorder eligible opposing creatures and
+  arrange their own creatures in a view-only formation draft. Hovering a valid
+  destination shows a rectangular glow; a thin blue line identifies a direct
+  attack. Draft changes do not change game data or trigger effects.
 - Dropping a creature onto occupied friendly positions sends the overlapping
-  creatures back to camp; a Giant can replace two creatures. A formation can
-  temporarily contain invalid assignments, but combat cannot start until it is
-  valid. Attempting to start it displays an error above the combat button.
-- Normal movement stays within the creature's current location; effects can
-  move creatures between locations.
-- Opposing Elusive creatures are arranged on the left. The player cannot move
-  an Elusive creature to the right of a non-Elusive opponent.
+  creatures back to the draft bench; a Giant can replace two creatures. The
+  backend validates combatant positions when combat is declared: an invalid
+  formation remains editable, while stale or impossible data refreshes the
+  draft. Bench order has no gameplay meaning.
+- All eligible opposing creatures participate. Once combat starts, manual
+  reordering is locked, but effects can add or remove combatants and move
+  creatures between locations. Combatant status clears when combat ends.
+- End turn is blocked while any fight is active or available. Each fight,
+  including an empty or refreshed one, must be resolved explicitly.
+- Opposing Elusive creatures are arranged on the left. The player can place
+  their Elusive creatures anywhere, including in an unopposed position once
+  all opposing Elusive creatures are blocked.
 - Elusive creatures can only be blocked by Elusive creatures. An Elusive player
   creature may block a non-Elusive opponent, but is not required to do so.
+  This restriction applies to declaration only; combatants facing each other
+  afterward fight normally, including after an effect changes their positions.
 - A creature may occupy an unopposed position once all opposing creatures of
   its own Elusive/non-Elusive category are blocked. A non-Elusive creature must
-  never overlap an opposing Elusive creature, including with a Giant's second
-  column. Giants occupy two columns and can block one or two creatures.
+  not be declared overlapping an opposing Elusive creature, including with a
+  Giant's second column. Giants occupy two columns and can block one or two creatures.
 - Opponent attacks and combat strikes otherwise remain unchanged. Trample
   retains its existing excess-damage behavior. Remove Defender for now.
 
@@ -68,6 +76,13 @@ This branch defines the following goals before the work is split into sub-branch
 - Make room for general information near the top of the screen, including
   hands, graveyards, and graveyard card counts.
 - Focus this branch on the movement and layout; further view changes can follow.
+
+## Consistent interaction glow (new branch)
+
+- Reuse the blue glow for interaction highlights everywhere, especially cards
+  in hand and creature attack-position previews.
+- Keep the glow style consistent while adapting its color to the interaction
+  or feedback being communicated.
 
 ## Details to resolve
 

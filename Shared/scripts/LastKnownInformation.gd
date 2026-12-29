@@ -2,47 +2,90 @@ extends RefCounted
 class_name LastKnownInformation
 
 ## Effective characteristics captured immediately before a card leaves a zone.
-var power: int
-var toughness: int
-var cost: int
-var countdown: int
-var attacked_this_turn: bool
-var card_name: String
-var is_token: bool
-var has_replace: bool
-var casting_location: int = -1
-var played_by_general: bool
-var types: Array[int] = []
-var subtypes: Array[String] = []
-var keywords: Array[String] = []
-var colors: Array[int] = []
-var zone: GameZone.e
-var battlefield_zone: GameZone.e
-var location_index: int
-var player_controlled: bool
-var player_owned: bool
-var lieutenant_role: String
-var zone_revision: int
+var _values: Dictionary = {}:
+	set(value):
+		if not _values.is_empty():
+			_reject_mutation()
+			return
+		_values = value
 
-static func capture(p_power: int, p_toughness: int, p_types: Array[int],
-		p_subtypes: Array[String], p_keywords: Array[String], p_colors: Array[int],
-		zone: GameZone.e, p_player_controlled: bool, p_player_owned: bool,
-		p_lieutenant_role: String, revision: int) -> LastKnownInformation:
-	if zone == GameZone.e.UNKNOWN:
-		push_error("LastKnownInformation.capture requires a known source zone")
-		return null
-	var information := LastKnownInformation.new()
-	information.power = p_power
-	information.toughness = p_toughness
-	information.types.assign(p_types)
-	information.subtypes.assign(p_subtypes)
-	information.keywords.assign(p_keywords)
-	information.colors.assign(p_colors)
-	information.zone = zone
-	information.battlefield_zone = zone if GameZone.is_in_play(zone) else GameZone.e.UNKNOWN
-	information.location_index = GameZone.location_index_of(zone)
-	information.player_controlled = p_player_controlled
-	information.player_owned = p_player_owned
-	information.lieutenant_role = p_lieutenant_role
-	information.zone_revision = revision
-	return information
+var power: int:
+	get: return _values["power"]
+	set(_value): _reject_mutation()
+var toughness: int:
+	get: return _values["toughness"]
+	set(_value): _reject_mutation()
+var cost: int:
+	get: return _values["cost"]
+	set(_value): _reject_mutation()
+var countdown: int:
+	get: return _values["countdown"]
+	set(_value): _reject_mutation()
+var attacked_this_turn: bool:
+	get: return _values["attacked_this_turn"]
+	set(_value): _reject_mutation()
+var card_name: String:
+	get: return _values["card_name"]
+	set(_value): _reject_mutation()
+var is_token: bool:
+	get: return _values["is_token"]
+	set(_value): _reject_mutation()
+var has_replace: bool:
+	get: return _values["has_replace"]
+	set(_value): _reject_mutation()
+var casting_location: int:
+	get: return _values["casting_location"]
+	set(_value): _reject_mutation()
+var played_by_general: bool:
+	get: return _values["played_by_general"]
+	set(_value): _reject_mutation()
+var was_combatant: bool:
+	get: return _values["was_combatant"]
+	set(_value): _reject_mutation()
+var types: Array[int]:
+	get: return _values["types"].duplicate()
+	set(_value): _reject_mutation()
+var subtypes: Array[String]:
+	get: return _values["subtypes"].duplicate()
+	set(_value): _reject_mutation()
+var keywords: Array[String]:
+	get: return _values["keywords"].duplicate()
+	set(_value): _reject_mutation()
+var colors: Array[int]:
+	get: return _values["colors"].duplicate()
+	set(_value): _reject_mutation()
+var zone: GameZone.e:
+	get: return _values["zone"]
+	set(_value): _reject_mutation()
+var battlefield_zone: GameZone.e:
+	get: return _values["battlefield_zone"]
+	set(_value): _reject_mutation()
+var location_index: int:
+	get: return _values["location_index"]
+	set(_value): _reject_mutation()
+var player_controlled: bool:
+	get: return _values["player_controlled"]
+	set(_value): _reject_mutation()
+var player_owned: bool:
+	get: return _values["player_owned"]
+	set(_value): _reject_mutation()
+var lieutenant_role: String:
+	get: return _values["lieutenant_role"]
+	set(_value): _reject_mutation()
+var zone_revision: int:
+	get: return _values["zone_revision"]
+	set(_value): _reject_mutation()
+
+func _init(values: Dictionary) -> void:
+	var frozen: Dictionary = values.duplicate(true)
+	for key: String in ["types", "subtypes", "keywords", "colors"]:
+		var entries: Array = frozen[key]
+		entries.make_read_only()
+	frozen.make_read_only()
+	_values = frozen
+
+func duplicate_snapshot() -> LastKnownInformation:
+	return LastKnownInformation.new(_values)
+
+func _reject_mutation() -> void:
+	push_warning("LastKnownInformation snapshots are immutable")

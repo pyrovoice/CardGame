@@ -17,7 +17,7 @@ const INSTRUCTION_BINDINGS: Array[String] = [
 	"_EffectRecipient", "_RecipientLocationIndex",
 	"EventContext", "TriggeredCardData", "ReplacedCard", "Cause",
 	"GeneralControllerIsPlayer", "SourceLocationIndex", CardAbility.SOURCE_ZONES,
-	"CombatEndingContext", "CombatEndContext", "RestSnapshot",
+	"CombatEndingContext", "CombatEndContext",
 ]
 
 func bind_interaction(coordinator: InteractionCoordinator) -> void:

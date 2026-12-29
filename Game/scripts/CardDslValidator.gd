@@ -87,6 +87,10 @@ static func _effect_line(line: String, definitions: Dictionary, loader: CardLoad
 		var error: String = _effect_field(part, definitions, loader)
 		if not error.is_empty():
 			return error
+		if key in ["Origin", "Destination"] and effect_name != "MoveCard":
+			var zone: GameZone.e = Effect.try_parse_destination(fields[key], true)
+			if GameZone.is_camp_zone(zone) or GameZone.is_combat_zone(zone):
+				return "Camp and Combat selectors require MoveCard"
 	return _field_constraints(fields)
 
 static func _effect_field(part: String, definitions: Dictionary, loader: CardLoader) -> String:

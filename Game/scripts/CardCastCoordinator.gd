@@ -99,7 +99,7 @@ func _cast_location(card: CardData, destination: GameZone.e) -> int:
 func _resolve_destination(card: CardData, destination: GameZone.e) -> GameZone.e:
 	if destination != GameZone.e.UNKNOWN:
 		return destination
-	return GameZone.e.LOCATION_1_PLAYER_CAMP if card.playerControlled \
+	return GameZone.battlefield_zone_for(0, true) if card.playerControlled \
 		else _game._default_combat_zone_for_opponent_card(card)
 
 func _can_start_cast(card: CardData, destination: GameZone.e, mode: Mode) -> bool:

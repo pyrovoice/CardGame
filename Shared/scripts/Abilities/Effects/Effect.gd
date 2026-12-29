@@ -375,7 +375,7 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 	if zone != GameZone.e.UNKNOWN:
 		return zone
 	push_warning("Effect.parse_destination: unknown destination '" + destination_str + "', defaulting to Battlefield")
-	return GameZone.e.LOCATION_1_PLAYER_CAMP if is_player_controlled else GameZone.e.LOCATION_1_OPPONENT_CAMP
+	return GameZone.battlefield_zone_for(0, is_player_controlled)
 
 static func try_parse_destination(destination_str: String, is_player_controlled: bool) -> GameZone.e:
 	# Handle explicit .Player / .Opponent / .Controller suffix
@@ -394,7 +394,11 @@ static func try_parse_destination(destination_str: String, is_player_controlled:
 	
 	match zone_name:
 		"Battlefield":
-			return GameZone.e.LOCATION_1_PLAYER_CAMP if explicit_player else GameZone.e.LOCATION_1_OPPONENT_CAMP
+			return GameZone.battlefield_zone_for(0, explicit_player)
+		"Camp":
+			return GameZone.camp_zone_for(0, explicit_player)
+		"Combat":
+			return GameZone.combat_zone_for(0, explicit_player)
 		"Graveyard":
 			return GameZone.e.GRAVEYARD_PLAYER if explicit_player else GameZone.e.GRAVEYARD_OPPONENT
 		"Hand":

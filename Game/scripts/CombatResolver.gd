@@ -20,11 +20,16 @@ func declare_attackers(zone: GameZone.e) -> void:
 	var generation: int = location.combat_generation
 	var fighters: Array[Dictionary] = []
 	for player_side: bool in [true, false]:
-		var combat_zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
-		for card: CardData in data.get_cards_in_zone(combat_zone):
+		var columns: Dictionary = data.get_combatants(index, player_side)
+		var ordered: Array[CardData] = []
+		ordered.assign(columns.keys())
+		ordered.sort_custom(func(first: CardData, second: CardData) -> bool:
+			return columns[first] < columns[second])
+		for card: CardData in ordered:
 			if not card.hasType(CardData.CardType.CREATURE):
 				continue
-			fighters.append({"card": card, "zone": combat_zone, "revision": card.zone_revision})
+			fighters.append({"card": card, "zone": card.current_zone, "revision": card.zone_revision,
+				"participation_revision": data.get_participation_revision(card)})
 			if player_side:
 				card.hasAttackedThisTurn = true
 	_game.trigger_queue.begin_batch()
@@ -33,7 +38,9 @@ func declare_attackers(zone: GameZone.e) -> void:
 				or location.reset_revision != reset_revision or location.combat_generation != generation:
 			break
 		var card: CardData = entry["card"]
-		if card.zone_revision != entry["revision"] or data.get_card_zone(card) != entry["zone"]:
+		if card.zone_revision != entry["revision"] or data.get_card_zone(card) != entry["zone"] \
+				or data.get_combat_column(card) < 0 \
+				or data.get_participation_revision(card) != entry["participation_revision"]:
 			continue
 		await _game.emit_game_event(TriggeredAbility.GameEventType.ATTACK_DECLARED, card)
 	_game.trigger_queue.end_batch()
@@ -95,6 +102,9 @@ func _resolve_combat(
 		player_zone = (zone - 3) as GameZone.e
 	var player_cards: Array[CardData] = _game.game_data.get_cards_in_zone(player_zone).duplicate()
 	var opponent_cards: Array[CardData] = _game.game_data.get_cards_in_zone(opponent_zone).duplicate()
+	var participation_revisions: Dictionary = {}
+	for card: CardData in player_cards + opponent_cards:
+		participation_revisions[card] = [_game.game_data.get_participation_revision(card), card.zone_revision]
 	var location_index: int = GameZone.location_index_of(player_zone)
 	var location: CombatLocationData = _game.game_data.get_combat_location(location_index)
 	var initial_reset_revision: int = location.reset_revision
@@ -110,14 +120,14 @@ func _resolve_combat(
 			return
 	# Keep strike, death and post-combat triggers waiting through the combat step.
 	_game.trigger_queue.begin_batch()
-	await _resolve_combat_step(player_cards, opponent_cards, player_zone, opponent_zone,
+	await _resolve_combat_step(player_cards, opponent_cards, participation_revisions, player_zone, opponent_zone,
 		location_index, location, initial_reset_revision, initial_generation,
 		on_strikes_start, on_damage_resolved, on_fight_metadata, on_fight_completed)
 	_game.trigger_queue.end_batch()
 	if not _game.is_gameplay_cancelled():
 		await _game.resolve_queue()
 
-func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[CardData],
+func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[CardData], participation_revisions: Dictionary,
 		player_zone: GameZone.e, opponent_zone: GameZone.e, location_index: int,
 		location: CombatLocationData, initial_reset_revision: int, initial_generation: int,
 		on_strikes_start: Callable, on_damage_resolved: Callable, on_fight_metadata: Callable,
@@ -130,11 +140,13 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	var live_player_cards: Array[CardData] = []
 	var live_opponent_cards: Array[CardData] = []
 	if not captured_before_strikes:
-		for card: CardData in player_cards:
-			if _game.game_data.get_card_zone(card) == player_zone:
+		for card: CardData in _game.game_data.get_cards_in_zone(player_zone):
+			if not participation_revisions.has(card) \
+					or [_game.game_data.get_participation_revision(card), card.zone_revision] == participation_revisions[card]:
 				live_player_cards.append(card)
-		for card: CardData in opponent_cards:
-			if _game.game_data.get_card_zone(card) == opponent_zone:
+		for card: CardData in _game.game_data.get_cards_in_zone(opponent_zone):
+			if not participation_revisions.has(card) \
+					or [_game.game_data.get_participation_revision(card), card.zone_revision] == participation_revisions[card]:
 				live_opponent_cards.append(card)
 	player_cards = live_player_cards
 	opponent_cards = live_opponent_cards
@@ -151,16 +163,18 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 				or location.combat_generation != initial_generation:
 			break
 		var player_entry: Dictionary = _entry_at_column(player_entries, column)
-		if not player_entry.is_empty() and player_entry["card"] not in resolved:
+		if not player_entry.is_empty() and player_entry["card"] not in resolved \
+				and _combat_entry_is_current(player_entry, location_index, true):
 			resolved.append(player_entry["card"])
-			await _resolve_strike(player_entry["card"], _find_overlapping(player_entry, opponent_entries), true, location_index, initial_reset_revision, initial_generation)
+			await _resolve_strike(player_entry["card"], _find_live_overlapping(player_entry, opponent_entries, location_index, false), true, location_index, initial_reset_revision, initial_generation)
 			if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
 					or location.combat_generation != initial_generation:
 				break
 		var opponent_entry: Dictionary = _entry_at_column(opponent_entries, column)
-		if not opponent_entry.is_empty() and opponent_entry["card"] not in resolved:
+		if not opponent_entry.is_empty() and opponent_entry["card"] not in resolved \
+				and _combat_entry_is_current(opponent_entry, location_index, false):
 			resolved.append(opponent_entry["card"])
-			await _resolve_strike(opponent_entry["card"], _find_overlapping(opponent_entry, player_entries), false, location_index, initial_reset_revision, initial_generation)
+			await _resolve_strike(opponent_entry["card"], _find_live_overlapping(opponent_entry, player_entries, location_index, true), false, location_index, initial_reset_revision, initial_generation)
 	# Presentation completion also releases collection state on cancellation.
 	await _game.presentation.finish_combat()
 	_game.state_based_defer_depth -= 1
@@ -188,24 +202,10 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	await _rest_camped_creatures(combat_context)
 	if _game.is_gameplay_cancelled() or not _combat_end_is_current(combat_context):
 		return
-	_game.presentation.begin_movement_batch()
-	for entry: Dictionary in combat_context["returns"]:
-		if _game.is_gameplay_cancelled() or not _combat_end_is_current(combat_context):
-			break
-		var card: CardData = entry["card"]
-		var frontline: GameZone.e = entry["zone"]
-		if card.zone_revision != entry["revision"] or _game.game_data.get_card_zone(card) != frontline:
-			continue
-		var request := MoveRequest.new(card, GameZone.camp_zone_for_combat(frontline))
-		request.origin = frontline
-		request.combat_return = on_damage_resolved.is_valid()
-		request.combat_end_context = combat_context
-		await _game.execute_move_request(request)
-	await _game.presentation.finish_movement_batch()
+	_game.game_data.unlock_combat_positions(GameZone.location_index_of(player_zone))
 	if _game.is_gameplay_cancelled() or not _combat_end_is_current(combat_context):
 		return
 	_game.game_data.get_combat_location(GameZone.location_index_of(player_zone)).isCombatStarted = false
-	_game.game_data.unlock_combat_positions(GameZone.location_index_of(player_zone))
 	if not _game.is_gameplay_cancelled() and _combat_end_is_current(combat_context) \
 			and on_fight_completed.is_valid():
 		on_fight_completed.call()
@@ -213,7 +213,7 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 func _snapshot_combat_end(index: int) -> Dictionary:
 	var context: Dictionary = {
 		"zone": GameZone.combat_zone_for(index, true),
-		"participants": [], "camp": [], "returns": [],
+		"participants": [], "camp": [],
 		"location_index": index,
 		"reset_revision": _game.game_data.get_combat_location(index).reset_revision,
 		"combat_generation": _game.game_data.get_combat_location(index).combat_generation,
@@ -221,17 +221,11 @@ func _snapshot_combat_end(index: int) -> Dictionary:
 	}
 	for player_side: bool in [true, false]:
 		for card: CardData in _game.game_data.get_cards_in_zone(GameZone.combat_zone_for(index, player_side)):
-			context["returns"].append({"card": card, "zone": card.current_zone, "revision": card.zone_revision})
 			if card.hasType(CardData.CardType.CREATURE):
 				context["participants"].append(card)
 		for card: CardData in _game.game_data.get_cards_in_zone(GameZone.camp_zone_for(index, player_side)):
 			if card.hasType(CardData.CardType.CREATURE):
-				context["camp"].append({
-					"card": card, "zone": card.current_zone, "revision": card.zone_revision,
-					"location_index": index, "reset_revision": context["reset_revision"],
-					"combat_generation": context["combat_generation"],
-					"fight_results_revision": context["fight_results_revision"],
-				})
+				context["camp"].append(card)
 	return context
 
 func _combat_end_is_current(context: Dictionary) -> bool:
@@ -245,15 +239,16 @@ static func combat_end_is_current(game: MatchRuntime, context: Dictionary) -> bo
 
 func _rest_camped_creatures(context: Dictionary) -> void:
 	var creatures: Array[CardData] = []
-	var snapshots: Dictionary = {}
-	for entry: Dictionary in context["camp"]:
-		var card: CardData = entry["card"]
-		if card.zone_revision == entry["revision"] and _game.game_data.get_card_zone(card) == entry["zone"]:
-			creatures.append(card)
-			snapshots[card] = entry
+	creatures.assign(context["camp"])
 	if not creatures.is_empty():
 		var effect: Effect = RestGameEffectScript.new()
-		await effect.resolve({"Targets": creatures, "RestSnapshots": snapshots}, null, _game)
+		var combat_end_context: Dictionary = {
+			"location_index": context["location_index"],
+			"reset_revision": context["reset_revision"],
+			"combat_generation": context["combat_generation"],
+			"fight_results_revision": context["fight_results_revision"],
+		}
+		await effect.resolve({"Targets": creatures, "CombatEndContext": combat_end_context}, null, _game)
 
 func _assign_columns(cards: Array[CardData]) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
@@ -263,7 +258,9 @@ func _assign_columns(cards: Array[CardData]) -> Array[Dictionary]:
 		var column: int = _game.game_data.get_combat_column(card)
 		if column < 0:
 			column = cursor
-		result.append({"card": card, "start": column, "end": column + width})
+		result.append({"card": card, "start": column, "end": column + width,
+			"participation_revision": _game.game_data.get_participation_revision(card),
+			"zone_revision": card.zone_revision})
 		cursor = maxi(cursor, column + width)
 	return result
 
@@ -286,13 +283,29 @@ static func _find_overlapping(entry: Dictionary, others: Array[Dictionary]) -> A
 			result.append(other["card"])
 	return result
 
+func _combat_entry_is_current(entry: Dictionary, index: int, player_side: bool) -> bool:
+	var card: CardData = entry["card"]
+	return _game.game_data.get_combatants(index, player_side).has(card) \
+		and _game.game_data.get_participation_revision(card) == entry["participation_revision"] \
+		and card.zone_revision == entry["zone_revision"]
+
+func _find_live_overlapping(entry: Dictionary, others: Array[Dictionary],
+		index: int, player_side: bool) -> Array[CardData]:
+	var result: Array[CardData] = []
+	for other: Dictionary in others:
+		if _combat_entry_is_current(other, index, player_side) \
+				and entry["start"] < other["end"] and other["start"] < entry["end"]:
+			result.append(other["card"])
+	return result
+
 func get_creatures_in_front(card: CardData) -> Array[CardData]:
 	var zone: GameZone.e = _game.game_data.get_card_zone(card)
-	if not GameZone.is_combat_zone(zone):
+	if _game.game_data.get_combat_column(card) < 0:
 		return []
 	var index: int = GameZone.location_index_of(zone)
-	var player_side: bool = zone in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3]
-	var own: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(zone))
+	var player_side: bool = GameZone.is_player_zone(zone)
+	var own_zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
+	var own: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(own_zone))
 	var opposite: GameZone.e = GameZone.combat_zone_for(index, not player_side)
 	var others: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(opposite))
 	for entry: Dictionary in own:

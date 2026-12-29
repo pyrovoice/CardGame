@@ -13,7 +13,7 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	
 	# Verify source card is in a combat zone
 	var source_zone: GameZone.e = context.source_live_zone()
-	if not GameZone.is_combat_zone(source_zone):
+	if not context.source_is_combatant():
 		print("⚠️ Source card is not in a combat zone")
 		return []
 	
@@ -36,7 +36,7 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	
 	# Verify target card is in a combat zone
 	var target_zone: GameZone.e = context.target_zone(target_card_data)
-	if not GameZone.is_combat_zone(target_zone):
+	if not context.is_combatant(target_card_data):
 		print("⚠️ Triggered card is not in a combat zone")
 		return []
 	

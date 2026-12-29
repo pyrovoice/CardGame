@@ -9,9 +9,9 @@ func _move_card_event(card: CardData, parameters: Dictionary, context: EffectExe
 	if parameters.has("DestinationZone"):
 		event_params["DestinationZone"] = parameters["DestinationZone"]
 	else:
-		event_params["DestinationZone"] = dest_zone
+		event_params["DestinationZone"] = context.resolve_combat_selector(dest_zone, parameters, card, true)
 		event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
-		event_params["OwnerDestinationZone"] = dest_zone
+		event_params["OwnerDestinationZone"] = event_params["DestinationZone"]
 	var actual_origin: GameZone.e = context.target_zone(card)
 	event_params["OriginZone"] = from_zone if from_zone != GameZone.e.UNKNOWN else actual_origin
 	event_params["Cause"] = parameters.get("Cause", "Search" if GameZone.is_deck_zone(event_params["OriginZone"]) and choice_type == "Player" else "Move")
@@ -37,8 +37,19 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	if parameters.get("Affected", "") == "Card.Triggered":
 		var details: Dictionary = parameters.get("EventContext", {})
 		var card: CardData = parameters.get("TriggeredCardData")
-		if not card or context.target_zone(card) != details.get("destination_zone", GameZone.e.UNKNOWN) \
-				or card.zone_revision != details.get("zone_revision", -1):
+		if not card or card.zone_revision != details.get("zone_revision", -1):
+			return []
+		if details.get("event_type") == TriggeredAbility.GameEventType.ATTACK_DECLARED:
+			if not context.is_combatant(card) or context.participation_revision(card) \
+					!= details.get("participation_revision", -1):
+				return []
+			var card_zone: GameZone.e = context.target_zone(card)
+			var triggered_parameters: Dictionary = parameters.duplicate()
+			triggered_parameters["LogicalOriginZone"] = GameZone.combat_zone_for(
+				GameZone.location_index_of(card_zone), GameZone.is_player_zone(card_zone))
+			triggered_parameters["OriginParticipationRevision"] = context.participation_revision(card)
+			return [_move_card_event(card, triggered_parameters, context)]
+		elif context.target_zone(card) != details.get("destination_zone", GameZone.e.UNKNOWN):
 			return []
 		return [_move_card_event(card, parameters, context)]
 	
@@ -76,21 +87,39 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 			push_error("MoveCardEffect: Self requires an original source")
 			return []
 		var self_params: Dictionary = parameters.duplicate()
+		var self_origin: GameZone.e = context.resolve_combat_selector(origin_zone, parameters)
+		if self_origin == GameZone.e.UNKNOWN or not context.source_is_in_zone(self_origin):
+			return []
 		if parameters.has("DestinationZone"):
 			self_params["DestinationZone"] = parameters["DestinationZone"]
 		else:
-			self_params["DestinationZone"] = dest_zone
+			var source_zone: GameZone.e = context.source_live_zone()
+			var destination: GameZone.e = context.resolve_combat_selector(dest_zone, parameters)
+			if GameZone.is_camp_zone(destination) or GameZone.is_combat_zone(destination):
+				if GameZone.is_battlefield_zone(source_zone):
+					var side: bool = GameZone.is_player_zone(destination)
+					if str(parameters.get("Destination", "")) in ["Camp", "Combat"]:
+						side = GameZone.is_player_zone(source_zone)
+					destination = GameZone.combat_zone_for(GameZone.location_index_of(source_zone), side) \
+						if GameZone.is_combat_zone(destination) else \
+						GameZone.camp_zone_for(GameZone.location_index_of(source_zone), side)
+			self_params["DestinationZone"] = destination
 			self_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
-			self_params["OwnerDestinationZone"] = dest_zone
-		self_params["OriginZone"] = origin_zone
+			self_params["OwnerDestinationZone"] = destination
+		self_params["OriginZone"] = context.source_live_zone()
+		if GameZone.is_camp_zone(self_origin) or GameZone.is_combat_zone(self_origin):
+			self_params["LogicalOriginZone"] = self_origin
+			self_params["OriginParticipationRevision"] = context.source_participation_revision()
 		self_params["Cause"] = parameters.get("Cause", "Search" if GameZone.is_deck_zone(origin_zone) and choice_type == "Player" else "Move")
 		return [context.source_move_event(self_params)]
 	
 	# Get cards from origin zone using GameData
-	var origin_cards: Array[CardData] = context.cards_for_effect(origin_zone, parameters)
+	var selection_zone: GameZone.e = context.resolve_combat_selector(origin_zone, parameters)
+	var origin_cards: Array[CardData] = context.cards_for_effect(selection_zone, parameters)
 	var selection_origins: Dictionary = {}
 	for card: CardData in origin_cards:
-		selection_origins[card] = [context.target_zone(card), card.zone_revision]
+		selection_origins[card] = [context.target_zone(card), card.zone_revision,
+			context.participation_revision(card)]
 	
 	# Filter and select cards using base class method
 	var selected_cards: Array[CardData] = await context.filter_and_select(self, origin_cards, parameters)
@@ -101,16 +130,22 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	
 	# Move all selected cards
 	var moved: Array[GameEventScript] = []
-	var current_candidates: Array[CardData] = context.cards_for_effect(origin_zone, parameters)
+	var current_candidates: Array[CardData] = context.cards_for_effect(selection_zone, parameters)
 	for selected_card in selected_cards:
 		var snapshot: Array = selection_origins.get(selected_card, [])
 		if snapshot.is_empty() or selected_card not in current_candidates \
 				or context.target_zone(selected_card) != snapshot[0] \
-				or selected_card.zone_revision != snapshot[1]:
+				or selected_card.zone_revision != snapshot[1] \
+				or ((GameZone.is_camp_zone(selection_zone) or GameZone.is_combat_zone(selection_zone)) \
+					and context.participation_revision(selected_card) != snapshot[2]):
 			push_warning("MoveCardEffect: selected card is no longer in its original zone")
 			continue
 		print("📦 Moving ", selected_card.cardName, " to destination")
-		moved.append(_move_card_event(selected_card, parameters, context, snapshot[0]))
+		var selected_parameters: Dictionary = parameters.duplicate()
+		if GameZone.is_camp_zone(selection_zone) or GameZone.is_combat_zone(selection_zone):
+			selected_parameters["LogicalOriginZone"] = selection_zone
+			selected_parameters["OriginParticipationRevision"] = snapshot[2]
+		moved.append(_move_card_event(selected_card, selected_parameters, context, snapshot[0]))
 	
 	return moved
 
@@ -141,6 +176,8 @@ func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> boo
 			return false
 	if parameters.get("Affected", "") == "Card.Triggered":
 		return parameters.get("TriggeredCardData") != null
+	if parameters.get("Affected", "") in ["Card.Remembered", "Card.InFrontOfMe"]:
+		return not context.affected_cards(parameters).is_empty()
 
 	# If base class returned true and we have pre-selected targets, we're good
 	if not targets.is_empty():
@@ -155,7 +192,8 @@ func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> boo
 		print("  ❌ Unknown origin zone - returning false")
 		return false
 
-	var origin_cards: Array[CardData] = context.cards_for_effect(origin_zone, parameters)
+	var selection_zone: GameZone.e = context.resolve_combat_selector(origin_zone, parameters)
+	var origin_cards: Array[CardData] = context.cards_for_effect(selection_zone, parameters)
 	print("  origin_cards count: ", origin_cards.size())
 
 	if valid_card.is_empty():

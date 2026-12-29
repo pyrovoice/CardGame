@@ -16,7 +16,7 @@ func setup(slot_column: int, width: int) -> void:
 	var outline := ImmediateMesh.new()
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(1.0, 0.85, 0.2)
+	material.albedo_color = Color(0.35, 0.8, 1.0, 0.55)
 	var half_width: float = (0.55 + (width - 1) * 0.6) / 2.0
 	var corners: Array[Vector3] = [Vector3(-half_width, 0, -0.445),
 		Vector3(half_width, 0, -0.445), Vector3(half_width, 0, 0.445),
@@ -73,7 +73,7 @@ func update_overflow() -> void:
 	if not _clip_material:
 		_clip_material = ShaderMaterial.new()
 		_clip_material.shader = load("res://Assets/shaders/card_overflow_color.gdshader")
-		_clip_material.set_shader_parameter("tint", Color(1.0, 0.85, 0.2))
+		_clip_material.set_shader_parameter("tint", Color(0.35, 0.8, 1.0, 0.55))
 		_visual.material_override = _clip_material
 	var bounds: Vector2 = grid.get_overflow_bounds()
 	var normal: Vector3 = (grid.global_basis.inverse().transposed() * Vector3.RIGHT).normalized()

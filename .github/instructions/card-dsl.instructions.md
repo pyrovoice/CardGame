@@ -38,9 +38,14 @@ Prefer `K:Elusive`; a standalone `Elusive` line in `CardText` is also recognized
 Its `TriggerValid$` controller criteria (`YouCtrl`, `OppCtrl`) use the lingering effect's registered controller, not the source card's owner or later controller. Death candidates use their battlefield exit snapshot.
 
 `Mode$ AttackerDeclaration` fires for fighters at the declared location on the
-first combat-button click, after opponent deployment. `StartAttack` remains a
+first combat-button click, after the formation is committed. `StartAttack` remains a
 legacy alias. `WouldFight` and `Strikes` fire in the second-click combat step;
 `Phase$ EndOfCombat` fires during post-combat, before the capture step.
+`MoveCard` accepts `Camp` and `Combat` as location-relative noncombatant and
+combatant selectors. At the same location these change participation, not the
+card's physical zone, and do not emit zone-change events. Joining combat through
+an effect requires an active combat and a free column; Elusive only constrains
+the initial declaration, not later effect-driven positions.
 `RefreshCombat | Location$ Source | RefreshReward$ True` makes another combat
 available at the source location and adds one win-reward charge. Omit
 `RefreshReward$` or use `False` to leave charges unchanged.

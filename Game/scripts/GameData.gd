@@ -1,6 +1,8 @@
 extends RefCounted
 class_name GameData
 
+const CardHistoryScript = preload("res://Shared/scripts/CardHistory.gd")
+
 ## GameData - Single Source of Truth for All Game State
 ## 
 ## This class maintains all game state as pure data:
@@ -101,16 +103,51 @@ var _compartment_sources: Dictionary[CardData, CardData] = {}
 var _tracked_exile_cards: Dictionary[CardData, Array] = {}
 var _tracked_exile_sources: Dictionary[CardData, CardData] = {}
 var _combat_columns: Dictionary[CardData, int] = {}
+var _participation_revisions: Dictionary[CardData, int] = {}
+var card_history: CardHistoryScript = CardHistoryScript.new()
+var _battlefield_signatures: Dictionary[CardData, Array] = {}
+var _battlefield_callbacks: Dictionary[CardData, Callable] = {}
 var _locked_combat_zones: Array[GameZone.e] = []
-var _opponent_formation_order: Dictionary = {} # Explicit player order and its location reset revision.
-var _combat_left_reserve: Dictionary = {}
 var _combat_deployment_ends: Dictionary = {}
-var _player_placement_reservations: Dictionary[RefCounted, Dictionary] = {}
 signal combat_positions_changed(zone: GameZone.e)
+signal battlefield_characteristics_changed(index: int)
 signal zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred_draw: bool)
 signal compartments_changed
 signal game_reset
 signal player_resources_lost(amount: int)
+
+func _battlefield_signature(card: CardData) -> Array:
+	return [card.playerControlled, card.hasType(CardData.CardType.CREATURE),
+		card.get_combat_size(), card.has_keyword("Elusive")]
+
+func _observe_battlefield_card(card: CardData) -> void:
+	_battlefield_signatures[card] = _battlefield_signature(card)
+	var callback: Callable = _on_battlefield_card_changed.bind(weakref(card))
+	_battlefield_callbacks[card] = callback
+	if not card.dirty_data.is_connected(callback):
+		card.dirty_data.connect(callback)
+	if not card.command_state_changed.is_connected(callback):
+		card.command_state_changed.connect(callback)
+
+func _unobserve_battlefield_card(card: CardData) -> void:
+	if not _battlefield_callbacks.has(card):
+		return
+	var callback: Callable = _battlefield_callbacks[card]
+	if card.dirty_data.is_connected(callback):
+		card.dirty_data.disconnect(callback)
+	if card.command_state_changed.is_connected(callback):
+		card.command_state_changed.disconnect(callback)
+	_battlefield_signatures.erase(card)
+	_battlefield_callbacks.erase(card)
+
+func _on_battlefield_card_changed(reference: WeakRef) -> void:
+	var card: CardData = reference.get_ref() as CardData
+	if not card or not _battlefield_signatures.has(card):
+		return
+	var signature: Array = _battlefield_signature(card)
+	if signature != _battlefield_signatures[card]:
+		_battlefield_signatures[card] = signature
+		battlefield_characteristics_changed.emit(GameZone.location_index_of(card.current_zone))
 
 func lock_combat_positions(index: int) -> void:
 	var player_zone: GameZone.e = GameZone.combat_zone_for(index, true)
@@ -138,10 +175,9 @@ func unlock_combat_positions(index: int) -> void:
 		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
 		for card: CardData in get_cards_in_zone(zone):
 			_combat_columns.erase(card)
+			_participation_revisions[card] = get_participation_revision(card) + 1
 		_locked_combat_zones.erase(zone)
-	_combat_left_reserve.erase(index)
 	_combat_deployment_ends.erase(index)
-	_opponent_formation_order.erase(index)
 	for player_side: bool in [true, false]:
 		var zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
 		combat_positions_changed.emit(zone)
@@ -155,6 +191,62 @@ func release_combat_positions_for_retry(index: int) -> void:
 
 func get_combat_column(card: CardData) -> int:
 	return _combat_columns.get(card, -1)
+
+func get_participation_revision(card: CardData) -> int:
+	return _participation_revisions.get(card, 0)
+
+## Combat membership is independent of the physical battlefield array.
+func get_combatants(index: int, player_side: bool) -> Dictionary:
+	var result: Dictionary = {}
+	var zone: GameZone.e = GameZone.battlefield_zone_for(index, player_side)
+	if zone == GameZone.e.UNKNOWN:
+		return result
+	for card: CardData in get_cards_in_zone(zone):
+		if _combat_columns.has(card):
+			result[card] = _combat_columns[card]
+	return result
+
+func set_combatant_column(card: CardData, column: int) -> bool:
+	if not is_instance_valid(card) or column < 0 or not card.hasType(CardData.CardType.CREATURE):
+		return false
+	var physical: GameZone.e = get_card_zone(card)
+	var index: int = GameZone.location_index_of(physical)
+	if index < 0 or physical != GameZone.battlefield_zone_for(index, GameZone.is_player_zone(physical)):
+		return false
+	var row: GameZone.e = GameZone.combat_zone_for(index, GameZone.is_player_zone(physical))
+	if not is_combat_column_free(card, row, column):
+		return false
+	if not _combat_columns.has(card):
+		_participation_revisions[card] = get_participation_revision(card) + 1
+	_combat_columns[card] = column
+	combat_positions_changed.emit(row)
+	return true
+
+func remove_combatant(card: CardData) -> bool:
+	if not _combat_columns.has(card):
+		return false
+	var physical: GameZone.e = get_card_zone(card)
+	_combat_columns.erase(card)
+	_participation_revisions[card] = get_participation_revision(card) + 1
+	var index: int = GameZone.location_index_of(physical)
+	if index >= 0:
+		combat_positions_changed.emit(GameZone.combat_zone_for(index, GameZone.is_player_zone(physical)))
+	return true
+
+func commit_combatants(index: int, players: Dictionary, opponents: Dictionary) -> void:
+	for side: bool in [true, false]:
+		for card: CardData in get_combatants(index, side):
+			_combat_columns.erase(card)
+			_participation_revisions[card] = get_participation_revision(card) + 1
+	for card: CardData in players:
+		_combat_columns[card] = players[card]
+		_participation_revisions[card] = get_participation_revision(card) + 1
+	for card: CardData in opponents:
+		_combat_columns[card] = opponents[card]
+		_participation_revisions[card] = get_participation_revision(card) + 1
+
+func _on_combat_location_reset(index: int) -> void:
+	unlock_combat_positions(index)
 
 func is_combat_position_locked(zone: GameZone.e) -> bool:
 	return zone in _locked_combat_zones
@@ -200,7 +292,7 @@ func _combat_column_limit(card: CardData, zone: GameZone.e) -> int:
 	return end
 
 func _opponent_preview_extent(index: int) -> int:
-	var end: int = _combat_left_reserve.get(index, 0)
+	var end: int = 0
 	for zone: GameZone.e in [GameZone.combat_zone_for(index, false), GameZone.camp_zone_for(index, false)]:
 		for fighter: CardData in get_cards_in_zone(zone):
 			if fighter.hasType(CardData.CardType.CREATURE):
@@ -213,72 +305,11 @@ func materialize_combat_row(zone: GameZone.e) -> void:
 	for card: CardData in columns:
 		_combat_columns[card] = columns[card]
 
-## Keep a bounded placement valid while its existing occupants are benched.
-func reserve_player_combat_placement(card: CardData, zone: GameZone.e, column: int) -> RefCounted:
-	if not is_instance_valid(card) or not GameZone.is_combat_zone(zone) or not GameZone.is_player_zone(zone) \
-			or column < 0 or not card.playerControlled or not card.hasType(CardData.CardType.CREATURE):
-		return null
-	var index: int = GameZone.location_index_of(zone)
-	if index < 0 or index >= combatLocationDatas.size():
-		return null
-	var location: CombatLocationData = get_combat_location(index)
-	var origin: GameZone.e = card.current_zone
-	if origin not in [zone, GameZone.camp_zone_for(index, true)] or card not in get_cards_in_zone(origin) \
-			or location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or is_combat_position_locked(zone):
-		return null
-	var row: Dictionary = combat_row_columns(zone)
-	var source_column: int = row.get(card, -1)
-	var limit: int = _combat_column_limit(card, zone)
-	if source_column >= 0:
-		limit = maxi(limit, source_column + card.get_combat_size())
-	if column > limit:
-		return null
-	var token := RefCounted.new()
-	_player_placement_reservations[token] = {
-		"card": card, "zone": zone, "origin": origin, "revision": card.zone_revision,
-		"source_column": source_column, "column": column, "width": card.get_combat_size(),
-		"reset_revision": location.reset_revision, "generation": location.combat_generation,
-	}
-	return token
-
-func cancel_player_combat_placement(token: RefCounted) -> void:
-	_player_placement_reservations.erase(token)
-
-func commit_player_combat_placement(token: RefCounted, index: int = -1) -> bool:
-	var reservation: Dictionary = _player_placement_reservations.get(token, {})
-	_player_placement_reservations.erase(token)
-	if reservation.is_empty():
-		return false
-	var card: CardData = reservation["card"]
-	var zone: GameZone.e = reservation["zone"]
-	var origin: GameZone.e = reservation["origin"]
-	var column: int = reservation["column"]
-	var location: CombatLocationData = get_combat_location(GameZone.location_index_of(zone))
-	if not is_instance_valid(card) or card.current_zone != origin or card not in get_cards_in_zone(origin) \
-			or card.zone_revision != reservation["revision"] or not card.playerControlled \
-			or not card.hasType(CardData.CardType.CREATURE) or card.get_combat_size() != reservation["width"] \
-			or location.isCombatStarted or location.isCombatResolved.value or not location.combat_available \
-			or location.reset_revision != reservation["reset_revision"] \
-			or location.combat_generation != reservation["generation"] or is_combat_position_locked(zone) \
-			or not is_combat_column_free(card, zone, column):
-		return false
-	if origin == zone:
-		var columns: Dictionary = combat_row_columns(zone)
-		if columns.get(card, -1) != reservation["source_column"]:
-			return false
-		materialize_combat_row(zone)
-		if columns[card] != column:
-			_combat_columns[card] = column
-			combat_positions_changed.emit(zone)
-		return true
-	return _commit_card_to_zone(card, zone, index, column, false) >= 0
-
 func get_available_combat_columns(card: CardData, zone: GameZone.e) -> Array[int]:
 	var result: Array[int] = []
 	if not is_combat_position_locked(zone):
 		return result
-	var end: int = 0
+	var end: int = _combat_column_limit(card, zone)
 	var occupants: Array[CardData] = get_cards_in_zone(zone)
 	for other: CardData in occupants:
 		if other != card:
@@ -306,12 +337,14 @@ func exchange_combat_columns(first: CardData, second: CardData) -> void:
 	var right_column: int = _combat_columns[right]
 	var width_difference: int = right.get_combat_size() - left.get_combat_size()
 	# Swapping differently sized spans moves the intervening spans, preserving gaps.
-	for card: CardData in get_cards_in_zone(first.current_zone):
+	var zone: GameZone.e = GameZone.combat_zone_for(
+		GameZone.location_index_of(first.current_zone), GameZone.is_player_zone(first.current_zone))
+	for card: CardData in get_cards_in_zone(zone):
 		if card != left and card != right and _combat_columns[card] > left_column and _combat_columns[card] < right_column:
 			_combat_columns[card] += width_difference
 	_combat_columns[right] = left_column
 	_combat_columns[left] = right_column + width_difference
-	combat_positions_changed.emit(first.current_zone)
+	combat_positions_changed.emit(zone)
 
 func _init():
 	# Initialize SignalInt values
@@ -321,8 +354,10 @@ func _init():
 	player_gold = SignalInt.new(3)  # Starting gold
 	channeling_remaining = SignalInt.new(3)  # Channeling uses per turn
 	current_turn = SignalInt.new(1)
-	for _index: int in range(3):
-		combatLocationDatas.append(CombatLocationData.new())
+	for index: int in range(3):
+		var location := CombatLocationData.new()
+		location.location_reset.connect(_on_combat_location_reset.bind(index))
+		combatLocationDatas.append(location)
 	
 	# Initialize empty deck lists (will be populated in game.gd)
 	playerDeckList = DeckList.new([])
@@ -337,7 +372,7 @@ func _init():
 	
 	# Initialize all zone arrays
 	for zone in GameZone.e.values():
-		if zone != GameZone.e.UNKNOWN:
+		if zone != GameZone.e.UNKNOWN and not GameZone.is_camp_zone(zone) and not GameZone.is_combat_zone(zone):
 			var zone_cards: Array[CardData] = []
 			_cards_by_zone[zone] = zone_cards
 
@@ -424,6 +459,7 @@ func get_game_state() -> Dictionary:
 func reset_game():
 	"""Reset the game to initial state"""
 	resetting.emit()
+	card_history.clear()
 	var had_fight_wins: bool = _reset_fight_results(false)
 	player_life.value = 3
 	player_shield.value = 3
@@ -456,7 +492,6 @@ func reset_game():
 
 func reset_combat_resolution_flags():
 	"""Reset all combat resolution flags at start of turn"""
-	_player_placement_reservations.clear()
 	for index: int in range(combatLocationDatas.size()):
 		unlock_combat_positions(index)
 		var c: CombatLocationData = combatLocationDatas[index]
@@ -524,18 +559,9 @@ func get_location_strength(location_index: int, player_controlled: bool) -> int:
 ## Get all cards currently in play (Camp + combat)
 func get_cards_in_play() -> Array[CardData]:
 	var result: Array[CardData] = []
-	
-	# Add Camp cards for both sides at every location
-	for zone in [GameZone.e.LOCATION_1_PLAYER_CAMP, GameZone.e.LOCATION_1_OPPONENT_CAMP,
-				 GameZone.e.LOCATION_2_PLAYER_CAMP, GameZone.e.LOCATION_2_OPPONENT_CAMP,
-				 GameZone.e.LOCATION_3_PLAYER_CAMP, GameZone.e.LOCATION_3_OPPONENT_CAMP]:
-		result.append_array(get_cards_in_zone(zone))
-	
-	# Add combat zone cards
-	for zone in [GameZone.e.COMBAT_PLAYER_1, GameZone.e.COMBAT_PLAYER_2, GameZone.e.COMBAT_PLAYER_3,
-				 GameZone.e.COMBAT_OPPONENT_1, GameZone.e.COMBAT_OPPONENT_2, GameZone.e.COMBAT_OPPONENT_3]:
-		result.append_array(get_cards_in_zone(zone))
-	
+	for index: int in range(combatLocationDatas.size()):
+		for player_side: bool in [true, false]:
+			result.append_array(get_cards_in_zone(GameZone.battlefield_zone_for(index, player_side)))
 	return result
 
 ## Get cards controlled by player
@@ -566,6 +592,10 @@ func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1, de
 	if not card_data:
 		push_error("GameData.add_card_to_zone: card_data is null")
 		return -1
+	if not validate_card_destination(card_data, zone):
+		return -1
+	if GameZone.is_camp_zone(zone) or GameZone.is_combat_zone(zone):
+		zone = GameZone.battlefield_zone_for(GameZone.location_index_of(zone), GameZone.is_player_zone(zone))
 	if not _cards_by_zone.has(zone):
 		push_error("GameData.add_card_to_zone: Cannot add to UNKNOWN or invalid zone")
 		return -1
@@ -585,25 +615,29 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 	if from_zone != GameZone.e.UNKNOWN \
 			and (not _cards_by_zone.has(from_zone) or not _cards_by_zone[from_zone].has(card_data)):
 		return -1
-	if from_zone != GameZone.e.UNKNOWN and from_zone != zone:
-		card_data.capture_last_known_zone_information(from_zone,
-			GameZone.is_in_play(from_zone) and not GameZone.is_in_play(zone))
-	
+	if from_zone == zone:
+		_cards_by_zone[zone].erase(card_data)
+		if index >= 0 and index < _cards_by_zone[zone].size():
+			_cards_by_zone[zone].insert(index, card_data)
+		else:
+			_cards_by_zone[zone].append(card_data)
+		if combat_column >= 0 and get_combat_column(card_data) != combat_column:
+			if not _combat_columns.has(card_data):
+				_participation_revisions[card_data] = get_participation_revision(card_data) + 1
+			_combat_columns[card_data] = combat_column
+			combat_positions_changed.emit(GameZone.combat_zone_for(
+				GameZone.location_index_of(zone), GameZone.is_player_zone(zone)))
+		return _cards_by_zone[zone].find(card_data)
 	# Remove from previous zone if exists
 	if from_zone != GameZone.e.UNKNOWN:
-		var removalSuccess: bool = _detach_card_from_zone(card_data)
+		var removalSuccess: bool = _detach_card_from_zone(card_data, zone)
 		if !removalSuccess:
 			return -1
 	# Add to zone array
 	# Insert at specified index or append to end
-	if zone in _locked_combat_zones or (GameZone.is_combat_zone(zone) and combat_column >= 0):
-		materialize_combat_row(zone)
-		var column: int = 0
-		for existing: CardData in get_cards_in_zone(zone):
-			column = maxi(column, _combat_columns[existing] + existing.get_combat_size())
-		_combat_columns[card_data] = column
 	if combat_column >= 0:
 		_combat_columns[card_data] = combat_column
+		_participation_revisions[card_data] = get_participation_revision(card_data) + 1
 	var result: int
 	if compartment_source:
 		index = -1
@@ -621,6 +655,9 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 		result = _cards_by_zone[zone].size()
 	# Controller/location observers may query membership synchronously.
 	card_data.current_zone = zone
+	if GameZone.is_battlefield_zone(zone) and card_data.current_zone == zone \
+			and _cards_by_zone[zone].has(card_data):
+		_observe_battlefield_card(card_data)
 	if compartment_source:
 		_track_compartment_card(card_data, compartment_source)
 	# Publish only the real transition, after membership and placement are committed.
@@ -639,15 +676,14 @@ func remove_card_from_zone(card_data: CardData, destination: GameZone.e = GameZo
 	if from_zone == GameZone.e.UNKNOWN or not _cards_by_zone.has(from_zone) \
 			or not _cards_by_zone[from_zone].has(card_data):
 		return false
-	card_data.capture_last_known_zone_information(from_zone, GameZone.is_in_play(from_zone))
-	if not _detach_card_from_zone(card_data):
+	if not _detach_card_from_zone(card_data, GameZone.e.UNKNOWN):
 		return false
 	card_data.zone_changed.emit(from_zone, GameZone.e.UNKNOWN)
 	return true
 
 ## Internal detachment preserves membership notifications without publishing a
 ## transient UNKNOWN transition during a move.
-func _detach_card_from_zone(card_data: CardData) -> bool:
+func _detach_card_from_zone(card_data: CardData, destination: GameZone.e) -> bool:
 	if not card_data:
 		return false
 	
@@ -656,10 +692,17 @@ func _detach_card_from_zone(card_data: CardData) -> bool:
 		return false
 	if not _cards_by_zone.has(zone) or not _cards_by_zone[zone].has(card_data):
 		return false
-	
+	if not card_history.capture_zone(card_data, zone, _combat_columns.has(card_data),
+			GameZone.is_in_play(zone) and not GameZone.is_in_play(destination)):
+		push_error("GameData: failed to capture card history before removal")
+		return false
+
 	# Remove from zone array
+	if GameZone.is_battlefield_zone(zone):
+		_unobserve_battlefield_card(card_data)
 	_cards_by_zone[zone].erase(card_data)
 	_combat_columns.erase(card_data)
+	_participation_revisions.erase(card_data)
 	_untrack_compartment_card(card_data)
 	untrack_exiled_card(card_data)
 	
@@ -674,11 +717,16 @@ func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat
 	if not card_data:
 		push_error("GameData.move_card: card_data is null")
 		return -1
+	if not validate_card_destination(card_data, to_zone):
+		return -1
+	if GameZone.is_camp_zone(to_zone) or GameZone.is_combat_zone(to_zone):
+		to_zone = GameZone.battlefield_zone_for(GameZone.location_index_of(to_zone), GameZone.is_player_zone(to_zone))
 	if not _cards_by_zone.has(to_zone):
 		push_error("GameData.move_card: Cannot move to UNKNOWN or invalid zone")
 		return -1
-	if combat_column >= 0 and (not is_combat_column_free(card_data, to_zone, combat_column) \
-			or combat_column > _combat_column_limit(card_data, to_zone)):
+	var row: GameZone.e = GameZone.combat_zone_for(GameZone.location_index_of(to_zone), GameZone.is_player_zone(to_zone))
+	if combat_column >= 0 and (not is_combat_column_free(card_data, row, combat_column) \
+			or combat_column > _combat_column_limit(card_data, row)):
 		push_warning("GameData.move_card: selected combat column is no longer available")
 		return -1
 	if card_data.current_zone == GameZone.e.UNKNOWN:
@@ -730,8 +778,21 @@ func get_card_zone(card_data: CardData) -> GameZone.e:
 		push_warning("GameData.get_card_zone: Card '%s' found in zone %s. Updating card's zone tracking." % [card_data.cardName, GameZone.get_as_string(actual_zone)])
 		card_data.current_zone = actual_zone
 		return actual_zone
-	
 	return GameZone.e.UNKNOWN
+
+func card_matches_zone_selector(card: CardData, zone: GameZone.e, selector: GameZone.e) -> bool:
+	if zone == selector:
+		return true
+	if not card or not (GameZone.is_camp_zone(selector) or GameZone.is_combat_zone(selector)):
+		return false
+	var physical: GameZone.e = GameZone.battlefield_zone_for(
+		GameZone.location_index_of(selector), GameZone.is_player_zone(selector))
+	if zone != physical:
+		return false
+	if get_card_zone(card) == zone:
+		return _combat_columns.has(card) == GameZone.is_combat_zone(selector)
+	var snapshot: LastKnownInformation = card_history.last_in_zone(card, zone)
+	return snapshot != null and snapshot.was_combatant == GameZone.is_combat_zone(selector)
 
 ## Search all zones to find a card (slow - only called when verification fails)
 func _find_card_in_zones(card_data: CardData) -> GameZone.e:
@@ -745,13 +806,33 @@ func get_card_combat_index(card_data: CardData) -> int:
 	var zone = get_card_zone(card_data)
 	if not GameZone.is_battlefield_zone(zone):
 		return -1
+	if _combat_columns.has(card_data):
+		var cards: Array[CardData] = []
+		cards.assign(get_combatants(GameZone.location_index_of(zone), GameZone.is_player_zone(zone)).keys())
+		cards.sort_custom(func(a: CardData, b: CardData) -> bool:
+			return _combat_columns[a] < _combat_columns[b])
+		return cards.find(card_data)
 	return get_cards_in_zone(zone).find(card_data)
 
-## Get cards in a specific zone
+## Get a snapshot of the card order in a specific zone.
 func get_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
+	if GameZone.is_camp_zone(zone) or GameZone.is_combat_zone(zone):
+		var result: Array[CardData] = []
+		var physical: GameZone.e = GameZone.battlefield_zone_for(
+			GameZone.location_index_of(zone), GameZone.is_player_zone(zone))
+		for card: CardData in _cards_by_zone.get(physical, []):
+			if _combat_columns.has(card) == GameZone.is_combat_zone(zone):
+				result.append(card)
+		return result
 	if not _cards_by_zone.has(zone):
 		return []
-	return _cards_by_zone[zone] as Array[CardData]
+	return (_cards_by_zone[zone] as Array[CardData]).duplicate()
+
+func shuffle_deck(zone: GameZone.e) -> void:
+	if not GameZone.is_deck_zone(zone) or not _cards_by_zone.has(zone):
+		push_error("GameData.shuffle_deck: invalid deck zone")
+		return
+	_cards_by_zone[zone].shuffle()
 
 func get_visible_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
 	var result: Array[CardData] = []
@@ -762,7 +843,7 @@ func get_visible_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
 
 func get_cards_for_effect(zone: GameZone.e, source: CardData, general_controller: Variant = null,
 		source_zones: Variant = null) -> Array[CardData]:
-	var result: Array[CardData] = get_cards_in_zone(zone).duplicate()
+	var result: Array[CardData] = get_cards_in_zone(zone)
 	if (not source and not general_controller is bool) \
 			or zone not in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
 		return result
@@ -957,7 +1038,7 @@ func parse_zone_string_to_enum(zone_str: String, from_player_perspective: bool) 
 		"ExtraDeck.Player":
 			return GameZone.e.EXTRA_DECK_PLAYER
 		"Battlefield.Player":
-			return GameZone.e.LOCATION_1_PLAYER_CAMP
+			return GameZone.battlefield_zone_for(0, true)
 		_:
 			push_error("Unknown zone string: ", zone_str, " (resolved to: ", resolved_zone, ")")
 			return GameZone.e.UNKNOWN
@@ -989,6 +1070,8 @@ func serialize() -> Dictionary:
 	# Serialize each zone (use GameZone.get_as_string() for keys)
 	for zone in _cards_by_zone:
 		data["zones"][GameZone.get_as_string(zone)] = _serialize_card_array(_cards_by_zone[zone])
+	for card: CardData in _combat_columns:
+		data["combat_spots"][str(card.get_instance_id())] = _combat_columns[card]
 	for source: CardData in _compartment_cards:
 		var tracked_cards: Array[CardData] = []
 		for card: CardData in _compartment_cards[source]:
@@ -1056,9 +1139,12 @@ func duplicate_state() -> GameData:
 	copy._fight_results = _fight_results.duplicate()
 	copy._fight_result_history = _fight_result_history.duplicate(true)
 	copy.fight_results_revision = fight_results_revision
+	copy.card_history = card_history.duplicate_state()
 	copy.combatLocationDatas.clear()
 	for location: CombatLocationData in combatLocationDatas:
-		copy.combatLocationDatas.append(location.duplicate_state())
+		var copied_location: CombatLocationData = location.duplicate_state()
+		copied_location.location_reset.connect(copy._on_combat_location_reset.bind(copy.combatLocationDatas.size()))
+		copy.combatLocationDatas.append(copied_location)
 	for lieutenant: LieutenantData in lieutenant_datas:
 		var copied_lieutenant: LieutenantData = copy.get_lieutenant_data_by_role(lieutenant.role)
 		copied_lieutenant.gold.value = lieutenant.gold.value
@@ -1067,14 +1153,16 @@ func duplicate_state() -> GameData:
 		copied_lieutenant.player_wins = lieutenant.player_wins
 		copied_lieutenant.lieutenant_wins = lieutenant.lieutenant_wins
 	copy._combat_columns = _combat_columns.duplicate()
+	copy._participation_revisions = _participation_revisions.duplicate()
 	copy._locked_combat_zones = _locked_combat_zones.duplicate()
-	copy._opponent_formation_order = _opponent_formation_order.duplicate(true)
-	copy._combat_left_reserve = _combat_left_reserve.duplicate()
 	copy._combat_deployment_ends = _combat_deployment_ends.duplicate()
 	
 	# Deep copy all zone arrays
 	for zone in _cards_by_zone:
 		copy._cards_by_zone[zone] = _cards_by_zone[zone].duplicate()
+		if GameZone.is_battlefield_zone(zone):
+			for card: CardData in copy._cards_by_zone[zone]:
+				copy._observe_battlefield_card(card)
 	copy._compartment_cards = _compartment_cards.duplicate(true)
 	copy._compartment_sources = _compartment_sources.duplicate()
 	copy._tracked_exile_cards = _tracked_exile_cards.duplicate(true)

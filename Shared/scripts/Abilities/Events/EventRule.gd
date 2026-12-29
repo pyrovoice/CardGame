@@ -12,12 +12,10 @@ var failure_status: OperationResult.Status = OperationResult.Status.FAILED
 ## Replacements inherited from the enclosing operation, before this event's own replacements.
 var inherited_lineage: Array = []
 var active_lineage: Array = []
-var rest_snapshot: Dictionary = {}
 var combat_end_context: Dictionary = {}
 
 func _init(p_event: GameEventScript) -> void:
 	event = p_event
-	rest_snapshot = event.parameters.get("RestSnapshot", {}).duplicate()
 	combat_end_context = event.parameters.get("CombatEndContext", {}).duplicate()
 
 static func numeric_parameters(_type: EffectType.Type) -> Dictionary:
@@ -29,21 +27,11 @@ func resolve_numeric(value: Variant) -> int:
 func prepare_event(_game_context: MatchRuntime) -> GameEventScript:
 	return null
 
-func can_begin(_game_context: MatchRuntime) -> bool:
-	return true
+func can_begin(game_context: MatchRuntime) -> bool:
+	return can_continue(game_context)
 
 func can_continue(game_context: MatchRuntime) -> bool:
-	return (rest_snapshot.is_empty() or CombatResolver.combat_end_is_current(game_context, rest_snapshot)) \
-		and (combat_end_context.is_empty() or CombatResolver.combat_end_is_current(game_context, combat_end_context))
-
-func rest_snapshot_is_current(game_context: MatchRuntime) -> bool:
-	var snapshot: Dictionary = rest_snapshot
-	if snapshot.is_empty():
-		return true
-	var card: CardData = snapshot["card"]
-	return card.zone_revision == snapshot["revision"] \
-		and game_context.game_data.get_card_zone(card) == snapshot["zone"] \
-		and CombatResolver.combat_end_is_current(game_context, snapshot)
+	return combat_end_context.is_empty() or CombatResolver.combat_end_is_current(game_context, combat_end_context)
 
 func apply(_game_context: MatchRuntime) -> Array[CardData]:
 	push_error("EventRule.apply() must be implemented")

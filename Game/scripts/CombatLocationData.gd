@@ -13,6 +13,7 @@ var player_effect_damage_received: int = 0
 var opponent_combat_damage_received: int = 0
 var opponent_effect_damage_received: int = 0
 var reset_revision: int = 0
+signal location_reset
 var isCombatResolved: SignalBool = SignalBool.new(false)
 ## Availability is consumed at declaration; refreshing it never interrupts a fight.
 var combat_available: bool = true
@@ -59,6 +60,7 @@ func configure_player_base_life(base_life: int) -> void:
 
 func reset_life() -> void:
 	reset_revision += 1
+	location_reset.emit()
 	player_life.value = player_base_life
 	opponent_life.value = STARTING_LIFE
 

@@ -12,12 +12,12 @@ func _init(game: MatchRuntime) -> void:
 func populate() -> void:
 	replenish(GameZone.e.DECK_PLAYER, 2)
 	add_consumables(GameZone.e.DECK_PLAYER)
-	_game.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER).shuffle()
+	_game.game_data.shuffle_deck(GameZone.e.DECK_PLAYER)
 	replenish(GameZone.e.EXTRA_DECK_PLAYER)
 	for zone: GameZone.e in [GameZone.e.DECK_OPPONENT, GameZone.e.DECK_AGGRO, GameZone.e.DECK_CONTROL, GameZone.e.DECK_COMBO]:
 		replenish(zone)
 		add_consumables(zone)
-		_game.game_data.get_cards_in_zone(zone).shuffle()
+		_game.game_data.shuffle_deck(zone)
 
 static func build_default_opponent_deck() -> Array[CardData]:
 	# TODO: Replace with OpponentData system.

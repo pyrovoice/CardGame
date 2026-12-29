@@ -159,6 +159,9 @@ func register_to_game(host: Object):
 	var callback: Callable = _event_callback()
 	if not game.is_connected(signal_name, callback):
 		game.connect(signal_name, callback)
+	if game_event_trigger == GameEventType.CARD_CHANGED_ZONES and _has_combat_destination_filter():
+		if not game.attack_declared.is_connected(_on_combatant_declared):
+			game.attack_declared.connect(_on_combatant_declared)
 	
 	if refreshes_on_turn_start and not game.is_connected("between_turns", _on_refresh_signal):
 		game.connect("between_turns", _on_refresh_signal)
@@ -170,6 +173,8 @@ func unregister_from_game(host: Object):
 	var callback: Callable = _event_callback()
 	if not signal_name.is_empty() and game.has_signal(signal_name) and game.is_connected(signal_name, callback):
 		game.disconnect(signal_name, callback)
+	if game.attack_declared.is_connected(_on_combatant_declared):
+		game.attack_declared.disconnect(_on_combatant_declared)
 	
 	if game.is_connected("between_turns", _on_refresh_signal):
 		game.disconnect("between_turns", _on_refresh_signal)
@@ -182,6 +187,31 @@ func _on_refresh_signal() -> void:
 func _on_contextual_event(event_card_data: CardData, event_details: Dictionary) -> void:
 	_queue_game_event(event_card_data, null, null, event_details)
 
+func _has_combat_destination_filter() -> bool:
+	for part: String in str(trigger_conditions.get(TriggerCondition.DESTINATION, "")).split(","):
+		if part.strip_edges() == "Combat":
+			return true
+	return false
+
+func _on_combatant_declared(card: CardData) -> void:
+	if not is_instance_valid(card):
+		return
+	var game: MatchRuntime = game_ref.get_ref() if game_ref else null
+	if not game:
+		return
+	var physical: GameZone.e = card.current_zone
+	var index: int = GameZone.location_index_of(physical)
+	if index < 0:
+		return
+	var selector: GameZone.e = GameZone.combat_zone_for(index, GameZone.is_player_zone(physical))
+	var prepared: Dictionary = _prepare_game_event(card, physical, selector, {
+		"OriginLocationIndex": index, "zone_revision": card.zone_revision,
+		"participation_revision": game.game_data.get_participation_revision(card),
+	})
+	if not prepared.is_empty():
+		prepared["context"]["EventContext"]["event_type"] = GameEventType.ATTACK_DECLARED
+		enqueue_prepared_event(prepared)
+
 func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone = null):
 	"""Called when the relevant game event fires
 	
@@ -193,9 +223,13 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 		event_details["origin_zone"] = from_zone
 		event_details["OriginLocationIndex"] = GameZone.location_index_of(from_zone)
 	elif game_event_trigger == GameEventType.CARD_DIED and event_card_data:
-		var event_lki: LastKnownInformation = event_card_data.last_known_battlefield_information
-		event_details["OriginLocationIndex"] = event_lki.location_index if event_lki != null \
-			else event_card_data.last_battlefield_location
+		var event_game: MatchRuntime
+		if game_ref:
+			event_game = game_ref.get_ref() as MatchRuntime
+		var event_lki: LastKnownInformation
+		if event_game:
+			event_lki = event_game.game_data.card_history.last_battlefield(event_card_data)
+		event_details["OriginLocationIndex"] = event_lki.location_index if event_lki != null else -1
 	if to_zone != null:
 		event_details["destination_zone"] = to_zone
 	if event_card_data:
@@ -203,6 +237,8 @@ func _on_game_event(event_card_data: CardData = null, from_zone = null, to_zone 
 		event_details["zone_revision"] = game.zone_event_revision \
 			if game_event_trigger == GameEventType.CARD_CHANGED_ZONES and game and game.zone_event_revision >= 0 \
 			else event_card_data.zone_revision
+		if game and game_event_trigger == GameEventType.ATTACK_DECLARED:
+			event_details["participation_revision"] = game.game_data.get_participation_revision(event_card_data)
 	_queue_game_event(event_card_data, from_zone, to_zone, event_details)
 
 func _queue_game_event(event_card_data: CardData, from_zone, to_zone, event_details: Dictionary) -> void:
@@ -303,10 +339,12 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	var trigger_zones = trigger_conditions.get(TriggerCondition.TRIGGER_ZONES, [])
 	if not skip_zone_check_for_own_death and trigger_zones is Array and trigger_zones.size() > 0:
 		var active_zone: GameZone.e = game.game_data.get_card_zone(cardData)
-		var active_in_zone: bool = active_zone in trigger_zones
+		var active_in_zone: bool = _card_in_trigger_zones(cardData, active_zone, trigger_zones, game)
 		if game_event_trigger == GameEventType.CARD_CHANGED_ZONES \
 				and event_card_data == cardData and from_zone != null and to_zone != null:
-			active_in_zone = from_zone in trigger_zones or to_zone in trigger_zones
+			active_in_zone = active_in_zone \
+				or _card_in_trigger_zones(cardData, from_zone, trigger_zones, game) \
+				or _card_in_trigger_zones(cardData, to_zone, trigger_zones, game)
 		elif game_event_trigger == GameEventType.CARD_CHANNELED \
 				and event_card_data == cardData and active_zone == GameZone.e.UNKNOWN:
 			active_in_zone = GameZone.e.HAND_PLAYER in trigger_zones
@@ -321,7 +359,7 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 
 	if game_event_trigger == GameEventType.BEFORE_STRIKE:
 		var owner_zone: GameZone.e = game.game_data.get_card_zone(cardData)
-		if from_zone == null or not GameZone.is_combat_zone(owner_zone):
+		if from_zone == null or game.game_data.get_combat_column(cardData) < 0:
 			return false
 		if GameZone.location_index_of(owner_zone) != GameZone.location_index_of(from_zone):
 			return false
@@ -346,9 +384,11 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 	if origin_location == "Source":
 		var origin_index: int = GameZone.location_index_of(from_zone) if from_zone != null else -1
 		if game_event_trigger == GameEventType.CARD_DIED and event_card_data:
-			var event_lki: LastKnownInformation = event_card_data.last_known_battlefield_information
-			origin_index = event_lki.location_index if event_lki != null \
-				else event_card_data.last_battlefield_location
+			var event_lki: LastKnownInformation = game.game_data.card_history.last_battlefield(event_card_data)
+			if event_lki == null:
+				push_warning("TriggeredAbility: death event has no battlefield exit snapshot")
+				return false
+			origin_index = event_lki.location_index
 		var source_index: int = source_view.location_index if source_view else -1
 		if origin_index < 0 or origin_index != source_index:
 			return false
@@ -370,8 +410,9 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 			var single_card: Array[CardData] = [event_card_data]
 			var event_view: SourceCardView
 			if game_event_trigger == GameEventType.CARD_DIED:
+				var event_lki: LastKnownInformation = game.game_data.card_history.last_battlefield(event_card_data)
 				event_view = SourceCardView.from_snapshot(
-					event_card_data, event_card_data.last_known_battlefield_information)
+					event_card_data, event_lki)
 				if not event_view:
 					push_error("TriggeredAbility: death event has no battlefield exit snapshot")
 					return false
@@ -389,6 +430,12 @@ func _check_trigger_conditions(cardData: CardData, event_card_data: CardData, ga
 			return false
 	
 	return true
+
+func _card_in_trigger_zones(card: CardData, zone: GameZone.e, zones: Array, game: MatchRuntime) -> bool:
+	for selector: Variant in zones:
+		if selector is int and game.game_data.card_matches_zone_selector(card, zone, selector):
+			return true
+	return false
 
 func _trigger_filter_evaluation() -> Dictionary:
 	return {}

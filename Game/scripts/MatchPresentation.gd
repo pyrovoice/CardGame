@@ -26,6 +26,9 @@ func choose_combat_column(_session: InteractionCoordinator.Session, _card: CardD
 func create_card(_card: CardData, _zone: GameZone.e) -> void:
 	pass
 
+func combatants_changed(_index: int) -> void:
+	pass
+
 func destroy_card(_card: CardData) -> void:
 	pass
 

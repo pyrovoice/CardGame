@@ -194,7 +194,6 @@ func _play_batched_move(card: CardData, origin: GameZone.e, destination: GameZon
 	completion.finish(CardAnimator.Playback.Status.COMPLETED)
 
 func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, index: int, cancellation: InteractionCoordinator.CancellationScope, delay: float = 0.0) -> void:
-	var movement_revision: int = card.zone_revision
 	if destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT]:
 		_maybe_scroll_to_movement(card)
 		_game.game_view.destroy_card_view(card)
@@ -220,11 +219,6 @@ func _animate_move(card: CardData, origin: GameZone.e, destination: GameZone.e, 
 			return
 	if cancellation.is_cancelled():
 		_cancel_interrupted_movements.call_deferred()
-	if card.zone_revision != movement_revision or card.current_zone != destination:
-		var actual_index: int = GameZone.location_index_of(card.current_zone)
-		if actual_index >= 0:
-			_game.game_view.project_formation(actual_index)
-		return
 	if public_graveyard and is_instance_valid(movement_view):
 		# Graveyards are public, but revealing this flight must not change the
 		# card's stored face-down state or expose other hidden-zone cards.

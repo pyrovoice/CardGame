@@ -379,11 +379,38 @@ func createCardFromName(card_name: String, target_zone: GameZone.e, player_contr
 	# Use createCardData to properly duplicate and register abilities
 	if target_zone == GameZone.e.UNKNOWN:
 		return null  # Invalid target zone
-	var duplicated_card_data = game.createCardData(card_data, target_zone, player_controlled)
+	var duplicated_card_data: CardData = create_combat_fixture(card_data, target_zone, player_controlled) \
+		if GameZone.is_combat_zone(target_zone) else game.createCardData(card_data, target_zone, player_controlled)
 	if not duplicated_card_data:
 		return null
+	var location_index: int = GameZone.location_index_of(duplicated_card_data.current_zone)
+	if location_index >= 0:
+		_project_combat_fixture_formation(location_index)
 	
 	return duplicated_card_data
+
+func create_combat_fixture(template: CardData, zone: GameZone.e, player_side: bool = true) -> CardData:
+	var index: int = GameZone.location_index_of(zone)
+	var physical: GameZone.e = GameZone.battlefield_zone_for(index, player_side)
+	var card: CardData = game.createCardData(template, physical, player_side)
+	if not card:
+		return null
+	var columns: Dictionary = game.runtime.combat.get_combatants(index, player_side)
+	var column: int = 0
+	for fighter: CardData in columns:
+		column = maxi(column, columns[fighter] + fighter.get_combat_size())
+	if not assert_test_true(game.game_data.set_combatant_column(card, column),
+			"Combat fixture must have an available position"):
+		return null
+	_project_combat_fixture_formation(index)
+	return card
+
+func _project_combat_fixture_formation(index: int) -> void:
+	if not game.game_data.get_combat_location(index).isCombatStarted:
+		var draft: GameView.FormationDraft = game.game_view.get_formation_draft(index)
+		for fighter: CardData in game.runtime.combat.get_combatants(index, true):
+			draft.player_columns[fighter] = game.game_data.get_combat_column(fighter)
+	game.game_view.project_formation(index)
 
 func createTestCard(card_name: String, cost: int = 0, power: int = 0, types: Array[CardData.CardType] = [CardData.CardType.CREATURE]) -> CardData:
 	"""Create a test card with specified properties without loading from file"""
@@ -434,6 +461,15 @@ func addCardToDeck(card_data: CardData, player_deck: bool = true):
 	var deck_zone = GameZone.e.DECK_PLAYER if player_deck else GameZone.e.DECK_OPPONENT
 	game.game_data.add_card_to_zone(card_data, deck_zone)
 	deck.update_size()
+
+func clear_test_zone(zone: GameZone.e) -> bool:
+	"""Empty fixture membership through GameData so removal bookkeeping stays intact."""
+	for card: CardData in game.game_data.get_cards_in_zone(zone):
+		if not assert_test_true(game.game_data.remove_card_from_zone(card),
+				"Fixture cleanup must remove %s from %s" % [card.cardName, GameZone.get_as_string(zone)]):
+			return false
+	return assert_test_true(game.game_data.get_cards_in_zone(zone).is_empty(),
+		"Fixture cleanup must leave %s empty" % GameZone.get_as_string(zone))
 
 func add_card_to_zone(card_data: CardData, zone: GameZone.e):
 	"""Add a card directly to a zone for test setup

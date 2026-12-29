@@ -1,28 +1,75 @@
 extends RefCounted
 class_name SourceCardView
 
-## A source's effective data at one evaluation point. Identity remains the
-## registered CardData; characteristics are copied from permitted live state
-## or that same card's latest permitted-zone snapshot.
-var _identity: WeakRef
-var zone: GameZone.e = GameZone.e.UNKNOWN
-var is_live: bool = false
-var power: int
-var toughness: int
-var cost: int
-var countdown: int
-var attacked_this_turn: bool
-var card_name: String
-var is_token: bool
-var has_replace: bool
-var types: Array[int] = []
-var subtypes: Array[String] = []
-var keywords: Array[String] = []
-var colors: Array[int] = []
-var location_index: int = -1
-var player_controlled: bool
-var player_owned: bool
-var lieutenant_role: String = ""
+## Read characteristics from the permitted live card or its selected exit snapshot.
+var _card: CardData
+var _snapshot: LastKnownInformation
+
+var zone: GameZone.e:
+	get:
+		return _snapshot.zone if _snapshot else _card.current_zone
+var is_live: bool:
+	get:
+		return _snapshot == null
+var power: int:
+	get:
+		return _snapshot.power if _snapshot else _card.power
+var toughness: int:
+	get:
+		return _snapshot.toughness if _snapshot else _card.toughness
+var cost: int:
+	get:
+		return _snapshot.cost if _snapshot else _card.goldCost
+var countdown: int:
+	get:
+		return _snapshot.countdown if _snapshot else _card.countdown
+var attacked_this_turn: bool:
+	get:
+		return _snapshot.attacked_this_turn if _snapshot else _card.hasAttackedThisTurn
+var card_name: String:
+	get:
+		return _snapshot.card_name if _snapshot else _card.cardName
+var is_token: bool:
+	get:
+		return _snapshot.is_token if _snapshot else _card.isToken
+var has_replace: bool:
+	get:
+		if _snapshot:
+			return _snapshot.has_replace
+		return _card.hasAdditionalCosts() and _card.additionalCosts.any(
+			func(cost_entry: Dictionary) -> bool: return cost_entry.get("cost_type", "") == "Replace")
+var types: Array[int]:
+	get:
+		var result: Array[int] = []
+		result.assign(_snapshot.types if _snapshot else _card.types)
+		return result
+var subtypes: Array[String]:
+	get:
+		var result: Array[String] = []
+		result.assign(_snapshot.subtypes if _snapshot else _card.subtypes)
+		return result
+var keywords: Array[String]:
+	get:
+		var result: Array[String] = []
+		result.assign(_snapshot.keywords if _snapshot else _card.keywords)
+		return result
+var colors: Array[int]:
+	get:
+		var result: Array[int] = []
+		result.assign(_snapshot.colors if _snapshot else _card.colors)
+		return result
+var location_index: int:
+	get:
+		return _snapshot.location_index if _snapshot else GameZone.location_index_of(_card.current_zone)
+var player_controlled: bool:
+	get:
+		return _snapshot.player_controlled if _snapshot else _card.playerControlled
+var player_owned: bool:
+	get:
+		return _snapshot.player_owned if _snapshot else _card.playerOwned
+var lieutenant_role: String:
+	get:
+		return _snapshot.lieutenant_role if _snapshot else _card.lieutenant_role
 
 static func resolve(card: CardData, game: MatchRuntime, permitted_zones: Array) -> SourceCardView:
 	if not game:
@@ -34,13 +81,9 @@ static func resolve_in_data(card: CardData, data: GameData, permitted_zones: Arr
 	if state.is_empty():
 		return null
 	var view: SourceCardView = SourceCardView.new()
-	view._identity = weakref(card)
-	view.is_live = state["live"]
-	if view.is_live:
-		view.zone = state["zone"]
-		view._capture_live(card)
-	else:
-		view._capture_snapshot(state["snapshot"])
+	view._card = card
+	if not state["live"]:
+		view._snapshot = state["snapshot"]
 	return view
 
 ## Zone queries may themselves determine a card's power, so do not read stats here.
@@ -66,9 +109,11 @@ static func _locate(card: CardData, data: GameData, permitted_zones: Array) -> D
 				or permitted_zone not in GameZone.e.values():
 			return {}
 	var zone: GameZone.e = data.get_card_zone(card)
-	if zone != GameZone.e.UNKNOWN and zone in permitted_zones:
-		return {"zone": zone, "live": true}
-	var information: LastKnownInformation = card.last_known_information_in_zones(permitted_zones)
+	if zone != GameZone.e.UNKNOWN:
+		for permitted_zone: GameZone.e in permitted_zones:
+			if card in data.get_cards_in_zone(permitted_zone):
+				return {"zone": zone, "live": true}
+	var information: LastKnownInformation = data.card_history.last_in_zones(card, permitted_zones)
 	if information == null:
 		return {}
 	return {"live": false, "snapshot": information}
@@ -77,49 +122,9 @@ static func from_snapshot(card: CardData, information: LastKnownInformation) -> 
 	if not card or not information:
 		return null
 	var view: SourceCardView = SourceCardView.new()
-	view._identity = weakref(card)
-	view._capture_snapshot(information)
+	view._card = card
+	view._snapshot = information
 	return view
-
-func _capture_live(card: CardData) -> void:
-	power = card.power
-	toughness = card.toughness
-	cost = card.goldCost
-	countdown = card.countdown
-	attacked_this_turn = card.hasAttackedThisTurn
-	card_name = card.cardName
-	is_token = card.isToken
-	has_replace = card.hasAdditionalCosts() and card.additionalCosts.any(
-		func(cost_entry: Dictionary) -> bool: return cost_entry.get("cost_type", "") == "Replace")
-	for card_type: CardData.CardType in card.types:
-		types.append(card_type)
-	subtypes.assign(card.subtypes)
-	keywords.assign(card.keywords)
-	for card_color: CardData.CardColor in card.colors:
-		colors.append(card_color)
-	location_index = GameZone.location_index_of(zone)
-	player_controlled = card.playerControlled
-	player_owned = card.playerOwned
-	lieutenant_role = card.lieutenant_role
-
-func _capture_snapshot(information: LastKnownInformation) -> void:
-	zone = information.zone
-	power = information.power
-	toughness = information.toughness
-	cost = information.cost
-	countdown = information.countdown
-	attacked_this_turn = information.attacked_this_turn
-	card_name = information.card_name
-	is_token = information.is_token
-	has_replace = information.has_replace
-	types.assign(information.types)
-	subtypes.assign(information.subtypes)
-	keywords.assign(information.keywords)
-	colors.assign(information.colors)
-	location_index = information.location_index
-	player_controlled = information.player_controlled
-	player_owned = information.player_owned
-	lieutenant_role = information.lieutenant_role
 
 func has_type(card_type: CardData.CardType) -> bool:
 	return card_type in types
@@ -127,6 +132,6 @@ func has_type(card_type: CardData.CardType) -> bool:
 func has_subtype(subtype: String) -> bool:
 	return subtype in subtypes
 
-## Identity is used only to decide whether these characteristics apply to a card.
+## Match the candidate to the card associated with these characteristics.
 func is_for(card: CardData) -> bool:
-	return card != null and _identity != null and _identity.get_ref() == card
+	return card != null and _card == card

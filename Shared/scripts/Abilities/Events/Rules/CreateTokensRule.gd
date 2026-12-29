@@ -18,12 +18,12 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], recipient == Owner.PLAYER)
 		var creator_location: int = event.parameters.get("CreatorLocationIndex", -1)
 		if creator_location >= 0:
-			destination = GameZone.camp_zone_for(creator_location, recipient == Owner.PLAYER)
+			destination = GameZone.battlefield_zone_for(creator_location, recipient == Owner.PLAYER)
 	elif destination == GameZone.e.UNKNOWN:
 		var source_view: SourceCardView = Effect.resolve_source_view(
 			event.parameters, event.source, game_context)
 		var creator_location: int = source_view.location_index if source_view else -1
-		destination = GameZone.camp_zone_for(maxi(0, creator_location), recipient == Owner.PLAYER)
+		destination = GameZone.battlefield_zone_for(maxi(0, creator_location), recipient == Owner.PLAYER)
 	var count: int = resolve_numeric(event.parameters.get("tokens_to_create", 1))
 	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
 	var created: Array[CardData] = []

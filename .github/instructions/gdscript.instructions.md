@@ -21,6 +21,7 @@ applyTo: "**/*.gd"
 - **Queue and State Operations**:
   - Game actions should route through the proper queue resolution mechanisms (`ResolvableQueue.gd`, `AbilityManager.gd`).
   - Do not modify state directly across layers if a manager or queue event handles it.
+  - Zone reads return copies; route membership changes through `GameData` so detachment records card history. Use `shuffle_deck` to reorder a deck.
 
 ## Effect Execution Boundary
 - Concrete effects receive `EffectExecutionContext`, not raw source `CardData` or `MatchRuntime`.

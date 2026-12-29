@@ -75,8 +75,6 @@ class FormationDraft extends RefCounted:
 	var command: PlayerCommand
 
 var _formation_drafts: Dictionary[int, FormationDraft] = {}
-var _end_turn_drafts_pending: bool = false
-var _end_turn_command: PlayerCommand
 var _formation_previews_ready: bool = false
 var _opponent_camp_windows: Dictionary[GridContainer3D, VisualOverflowWindow] = {}
 var _pending_hand_draws: Dictionary[CardData, Dictionary] = {}
@@ -105,7 +103,7 @@ func _process(delta: float) -> void:
 		var location: CombatLocationData = game.game_data.get_combat_location(index)
 		if not location.isCombatStarted and not location.isCombatResolved.value:
 			var draft: FormationDraft = get_formation_draft(index)
-			if not draft.pending and not _end_turn_drafts_pending:
+			if not draft.pending:
 				var snapshot: Dictionary = game.runtime.combat.get_declaration_snapshot(index)
 				if snapshot.get("revision") != draft.revision:
 					refresh_formation_draft(index)
@@ -133,13 +131,17 @@ func _on_draft_invalidated(index: int) -> void:
 	if index < 0 or index >= combat_zones.size():
 		return
 	var draft: FormationDraft = _formation_drafts.get(index)
-	if draft and (draft.pending or _end_turn_drafts_pending):
+	if draft and draft.pending:
 		return  # The submitted revision must remain intact until its result arrives.
+	if draft:
+		var snapshot: Dictionary = (get_parent() as Game).runtime.combat.get_declaration_snapshot(index)
+		if draft.revision == snapshot.get("revision"):
+			return
 	refresh_formation_draft(index)
 	project_formation(index)
 
 func can_edit_formation(index: int) -> bool:
-	if index < 0 or index >= combat_zones.size() or _end_turn_drafts_pending:
+	if index < 0 or index >= combat_zones.size():
 		return false
 	var game: Game = get_parent() as Game
 	var location: CombatLocationData = game.game_data.get_combat_location(index)
@@ -265,28 +267,6 @@ func handle_formation_result(index: int, result: Dictionary, show_feedback: bool
 	if show_feedback and status in ["RULE_INVALID", "STALE_OR_IMPOSSIBLE"]:
 		show_floating_text(combat_zones[index].resolve_fight_button.global_position,
 			str(result.get("reason", "Cannot start combat")), Color.ORANGE, get_parent())
-
-func begin_end_turn_submission(command: PlayerCommand) -> Dictionary:
-	var formations: Dictionary = {}
-	(get_parent() as Game).player_control.cancel_player_drag()
-	for index: int in range(combat_zones.size()):
-		var draft: FormationDraft = get_formation_draft(index)
-		draft.player_columns.clear()
-		formations[index] = capture_formation(index)
-		project_formation(index)
-	_end_turn_drafts_pending = true
-	if _end_turn_command == null:
-		_end_turn_command = command
-	return formations
-
-func finish_end_turn_submission() -> void:
-	_end_turn_drafts_pending = false
-	_end_turn_command = null
-	for index: int in range(combat_zones.size()):
-		var snapshot: Dictionary = (get_parent() as Game).runtime.combat.get_declaration_snapshot(index)
-		if get_formation_draft(index).revision != snapshot.get("revision"):
-			refresh_formation_draft(index)
-		project_formation(index)
 
 func project_formation(index: int) -> void:
 	if headless or not _formation_previews_ready or index < 0 or index >= combat_zones.size():
@@ -448,6 +428,13 @@ func restore_player_card_layout(card: CardData) -> void:
 
 func show_command_rejection(command: PlayerCommand) -> void:
 	print("Player command rejected: ", command.reason)
+	if command.kind == PlayerCommand.Kind.END_TURN \
+			and command.reason == PlayerActionRules.AVAILABLE_COMBAT_REJECTION:
+		var index: int = (get_parent() as Game).combat.first_available_combat_index()
+		if index >= 0 and index < combat_zones.size():
+			show_floating_text(combat_zones[index].resolve_fight_button.global_position,
+				command.reason, Color.ORANGE, get_parent())
+			return
 	if command.kind in [PlayerCommand.Kind.DECLARE_ATTACKERS, PlayerCommand.Kind.RESOLVE_COMBAT]:
 		var index: int = GameZone.location_index_of(command.destination)
 		if index >= 0 and index < combat_zones.size():
@@ -496,8 +483,6 @@ func setup(is_headless: bool = false) -> void:
 		return
 	var data: GameData = (get_parent() as Game).game_data
 	_formation_drafts.clear()
-	_end_turn_drafts_pending = false
-	_end_turn_command = null
 	var combat_controller: CombatController = (get_parent() as Game).runtime.combat
 	if combat_controller.has_signal("draft_invalidated") \
 			and not combat_controller.is_connected("draft_invalidated", _on_draft_invalidated):
@@ -638,8 +623,6 @@ func _on_draw_cancellation_changed() -> void:
 
 func _on_game_reset() -> void:
 	_formation_drafts.clear()
-	_end_turn_drafts_pending = false
-	_end_turn_command = null
 	for card: CardData in _pending_hand_draws.keys():
 		var pending: Dictionary = _pending_hand_draws[card]
 		if pending.get("prepared", false):
@@ -885,6 +868,13 @@ func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, plac
 		if card.position.is_equal_approx(target) and card.card_representation.position.is_zero_approx() \
 				and is_equal_approx(card.scale.x, float(card.cardData.get_combat_size())):
 			continue
+		var animator: CardAnimator = card.getAnimator()
+		if animate and card.position.is_equal_approx(target) \
+				and is_equal_approx(card.scale.x, float(card.cardData.get_combat_size())) \
+				and animator.current_animation != null \
+				and animator.current_animation.status == CardAnimator.Playback.Status.RUNNING \
+				and animator._current_animation_name == "go_to_rest":
+			continue
 		if not animate:
 			card.position = target
 			card.scale.x = card.cardData.get_combat_size()
@@ -893,7 +883,7 @@ func _refresh_grid_layout(grid: GridContainer3D, exiting_node: Node = null, plac
 		card.position = target
 		card.scale.x = card.cardData.get_combat_size()
 		card.card_representation.global_position = visual_start
-		card.getAnimator().go_to_rest()
+		animator.go_to_rest()
 	if clamped and sync_peers:
 		for peer: GridContainer3D in _related_overflow_grids(grid):
 			if peer != grid:

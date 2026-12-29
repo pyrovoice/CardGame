@@ -95,10 +95,54 @@ func source_live_zone() -> GameZone.e:
 				or permitted_zone not in GameZone.e.values():
 			return GameZone.e.UNKNOWN
 	var zone: GameZone.e = _game.game_data.get_card_zone(_source)
-	return zone if zone != GameZone.e.UNKNOWN and zone in _source_zones else GameZone.e.UNKNOWN
+	if zone != GameZone.e.UNKNOWN:
+		for permitted_zone: GameZone.e in _source_zones:
+			if _source in _game.game_data.get_cards_in_zone(permitted_zone):
+				return zone
+	return GameZone.e.UNKNOWN
 
 func target_zone(card: CardData) -> GameZone.e:
 	return _game.game_data.get_card_zone(card)
+
+func source_is_combatant() -> bool:
+	return has_source() and _game.game_data.get_combat_column(_source) >= 0
+
+func is_combatant(card: CardData) -> bool:
+	return is_instance_valid(card) and _game.game_data.get_combat_column(card) >= 0
+
+func participation_revision(card: CardData) -> int:
+	return _game.game_data.get_participation_revision(card)
+
+## Camp and Combat are location-relative participant selectors, not physical zones.
+func resolve_combat_selector(zone: GameZone.e, parameters: Dictionary,
+		card: CardData = null, destination: bool = false) -> GameZone.e:
+	if not GameZone.is_camp_zone(zone) and not GameZone.is_combat_zone(zone):
+		return zone
+	var location: int = -1
+	var player_side: bool = GameZone.is_player_zone(zone)
+	if card:
+		var actual: GameZone.e = target_zone(card)
+		if GameZone.is_battlefield_zone(actual):
+			location = GameZone.location_index_of(actual)
+			if destination and str(parameters.get("Destination", "")) in ["Camp", "Combat"]:
+				player_side = GameZone.is_player_zone(actual)
+	if location < 0:
+		location = source_location(parameters)
+	if location < 0 and has_source():
+		location = GameZone.location_index_of(source_live_zone())
+	if location < 0 and has_source():
+		location = _source.casting_location
+	if location < 0:
+		return GameZone.e.UNKNOWN
+	return GameZone.combat_zone_for(location, player_side) if GameZone.is_combat_zone(zone) \
+		else GameZone.camp_zone_for(location, player_side)
+
+func source_is_in_zone(zone: GameZone.e) -> bool:
+	return has_source() and source_live_zone() != GameZone.e.UNKNOWN \
+		and _source in _game.game_data.get_cards_in_zone(zone)
+
+func source_participation_revision() -> int:
+	return _game.game_data.get_participation_revision(_source) if has_source() else -1
 
 func cards_in_zone(zone: GameZone.e) -> Array[CardData]:
 	return _game.game_data.get_cards_in_zone(zone)
@@ -180,13 +224,17 @@ func filter_and_select(effect: Effect, cards: Array[CardData], parameters: Dicti
 
 func last_other_in_source_combat() -> CardData:
 	var zone: GameZone.e = source_live_zone()
-	if not GameZone.is_combat_zone(zone):
+	if not source_is_combatant():
 		return null
-	var cards: Array[CardData] = _game.game_data.get_cards_in_zone(zone)
-	for index: int in range(cards.size() - 1, -1, -1):
-		if cards[index] != _source:
-			return cards[index]
-	return null
+	var combatants: Dictionary = _game.game_data.get_combatants(
+		GameZone.location_index_of(zone), GameZone.is_player_zone(zone))
+	var last: CardData
+	var last_column: int = -1
+	for card: CardData in combatants:
+		if card != _source and combatants[card] > last_column:
+			last = card
+			last_column = combatants[card]
+	return last
 
 ## Remove sequencing-only identity metadata before invoking extension code.
 static func effect_parameters(parameters: Dictionary) -> Dictionary:

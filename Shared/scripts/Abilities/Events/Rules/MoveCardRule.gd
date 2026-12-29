@@ -1,5 +1,19 @@
 extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 
+func can_continue(game_context: MatchRuntime) -> bool:
+	if not super.can_continue(game_context):
+		return false
+	var selector: GameZone.e = event.parameters.get("LogicalOriginZone", GameZone.e.UNKNOWN)
+	if selector == GameZone.e.UNKNOWN:
+		return true
+	var targets: Array = event.parameters.get("Targets", [])
+	if targets.size() != 1 or not targets[0] is CardData:
+		return false
+	var card: CardData = targets[0]
+	return card in game_context.game_data.get_cards_in_zone(selector) \
+		and game_context.game_data.get_participation_revision(card) \
+			== event.parameters.get("OriginParticipationRevision", -1)
+
 func can_begin(game_context: MatchRuntime) -> bool:
 	if not can_continue(game_context):
 		return false
@@ -16,13 +30,28 @@ func can_begin(game_context: MatchRuntime) -> bool:
 			GameZone.get_as_string(actual_origin)
 		])
 		return false
-	return game_context.game_data.validate_card_destination(card, destination_zone(game_context))
+	var destination: GameZone.e = destination_zone(game_context)
+	return destination != GameZone.e.UNKNOWN \
+		and game_context.game_data.validate_card_destination(card, destination)
 
 func destination_zone(game_context: MatchRuntime) -> GameZone.e:
 	var destination: GameZone.e = event.parameters.get("DestinationZone", GameZone.e.UNKNOWN)
 	if event.parameters.has("OwnerRelativeDestination") and destination == event.parameters.get("OwnerDestinationZone", destination):
 		var recipient: Owner = GameEventScript.recipient_owner(event.parameters, event.eventOwner)
-		destination = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], recipient == Owner.PLAYER)
+		var parsed: GameZone.e = Effect.parse_destination(event.parameters["OwnerRelativeDestination"], recipient == Owner.PLAYER)
+		if GameZone.is_camp_zone(parsed) or GameZone.is_combat_zone(parsed):
+			var index: int = GameZone.location_index_of(destination)
+			if index < 0:
+				return GameZone.e.UNKNOWN
+			var side: bool = GameZone.is_player_zone(parsed)
+			var origin: GameZone.e = event.parameters.get("OriginZone", GameZone.e.UNKNOWN)
+			if str(event.parameters["OwnerRelativeDestination"]) in ["Camp", "Combat"] \
+					and GameZone.is_battlefield_zone(origin):
+				side = GameZone.is_player_zone(origin)
+			destination = GameZone.combat_zone_for(index, side) if GameZone.is_combat_zone(parsed) \
+				else GameZone.camp_zone_for(index, side)
+		else:
+			destination = parsed
 	if event.parameters.get("OwnerHand", false) and destination == event.parameters.get("OwnerDestinationZone", destination):
 		destination = owner_hand_zone(game_context)
 	return destination
@@ -81,26 +110,29 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	var compartment_source: CardData = event.parameters.get("CompartmentSource") as CardData
 	var columns: Variant = event.parameters.get("AllowedCombatColumns")
 	var movement_context: ResolutionContext = ResolutionContext.from_parameters(event.parameters)
-	if columns is Dictionary and columns.get("PlayerAssignment", false):
-		movement_context = movement_context.snapshot()
-		# Benches are distinct moves: keep enclosing recursion guards, but let
-		# replacements applied to this advance inspect each bench independently.
-		movement_context.lineage.assign(inherited_lineage)
+	var logical_origin: Dictionary = {}
+	if event.parameters.has("LogicalOriginZone"):
+		logical_origin = {
+			"zone": event.parameters["LogicalOriginZone"],
+			"revision": event.parameters.get("OriginParticipationRevision", -1),
+		}
 	var moved: bool = await game_context.apply_card_movement(card, destination, origin, event.parameters.get("Index", -1),
 			deck_to_hand, columns, event.eventOwner, compartment_source, movement_context,
-			event.parameters.get("CombatReturn", false), combat_end_context)
-	if columns is Dictionary:
-		additional_records.append_array(columns.get("BenchRecords", []))
+			event.parameters.get("CombatReturn", false), combat_end_context, logical_origin)
 	if moved:
 		if event.parameters.get("TrackExile", false) \
 				and destination in [GameZone.e.EXILE_PLAYER, GameZone.e.EXILE_OPPONENT] \
 				and game_context.game_data.get_card_zone(card) == destination \
 				and event.source and GameZone.is_in_play(game_context.game_data.get_card_zone(event.source)):
 			game_context.game_data.track_exiled_card(card, event.source)
-		applied_data = {"origin_zone": origin, "destination_zone": destination,
+		var applied_destination: GameZone.e = destination
+		if GameZone.is_camp_zone(destination) or GameZone.is_combat_zone(destination):
+			applied_destination = GameZone.battlefield_zone_for(
+				GameZone.location_index_of(destination), GameZone.is_player_zone(destination))
+		applied_data = {"origin_zone": origin, "destination_zone": applied_destination,
 			"target": card}
-		if columns is Dictionary and columns.get("PlayerAssignmentCommitted", false):
-			applied_data["player_assignment_column"] = columns["SelectedColumn"]
+		if applied_destination != destination:
+			applied_data["logical_destination_zone"] = destination
 		if deck_to_hand:
 			applied_data["zone_revision"] = card.zone_revision
 			for lieutenant: LieutenantData in game_context.game_data.lieutenant_datas:
@@ -120,6 +152,4 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	application_succeeded = false
 	if ResolutionContext.from_parameters(event.parameters).is_cancelled() or game_context.is_gameplay_cancelled():
 		failure_status = OperationResult.Status.CANCELLED
-	elif columns is Dictionary and columns.has("BenchFailureStatus"):
-		failure_status = columns["BenchFailureStatus"]
 	return []

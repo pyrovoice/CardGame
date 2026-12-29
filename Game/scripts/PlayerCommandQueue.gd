@@ -101,7 +101,7 @@ func _validate(command: PlayerCommand, executing: bool) -> String:
 	var rejection: String = _game.runtime.player_actions.validate(command, executing)
 	if not rejection.is_empty():
 		return rejection
-	if command.kind in [PlayerCommand.Kind.PLAY, PlayerCommand.Kind.ADVANCE, PlayerCommand.Kind.RETREAT, PlayerCommand.Kind.CHANNEL]:
+	if command.kind in [PlayerCommand.Kind.PLAY, PlayerCommand.Kind.CHANNEL]:
 		if not (_is_source_available(card) if executing else can_prepare(card)):
 			return "Card is unavailable"
 	return ""

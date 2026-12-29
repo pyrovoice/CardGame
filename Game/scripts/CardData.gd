@@ -109,10 +109,6 @@ var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects ap
 var isToken = false
 var zone_revision: int = 0
 var last_battlefield_location: int = -1
-## Most recent effective battlefield characteristics, refreshed on each true exit.
-var last_known_battlefield_information: LastKnownInformation
-## Latest exit from each exact zone, ordered by this card's zone revision.
-var last_known_zone_information: Dictionary = {}
 var current_zone: GameZone.e = GameZone.e.UNKNOWN:
 	set(value):
 		if GameZone.is_in_play(value):
@@ -294,54 +290,6 @@ func get_cost_text() -> String:
 func capture_original_stats() -> void:
 	if _original_stats.is_empty():
 		_original_stats = {"power": _power, "toughness": _toughness, "goldCost": goldCost, "durability": durability}
-
-func capture_last_known_zone_information(from_zone: GameZone.e, leaving_play: bool = false) -> void:
-	var effective_types: Array[int] = []
-	for card_type: CardType in get("types"):
-		effective_types.append(card_type)
-	var effective_subtypes: Array[String] = []
-	effective_subtypes.assign(get("subtypes"))
-	var effective_keywords: Array[String] = []
-	effective_keywords.assign(get("keywords"))
-	var effective_colors: Array[int] = []
-	for card_color: CardColor in colors:
-		effective_colors.append(card_color)
-	var information: LastKnownInformation = LastKnownInformation.capture(
-		power, toughness, effective_types, effective_subtypes, effective_keywords,
-		effective_colors, from_zone, playerControlled, playerOwned, lieutenant_role,
-		zone_revision)
-	if information:
-		information.cost = goldCost
-		information.countdown = countdown
-		information.attacked_this_turn = hasAttackedThisTurn
-		information.card_name = cardName
-		information.is_token = isToken
-		information.has_replace = hasAdditionalCosts() and additionalCosts.any(
-			func(cost: Dictionary) -> bool: return cost.get("cost_type", "") == "Replace")
-		information.casting_location = casting_location
-		information.played_by_general = played_by_general
-		last_known_zone_information[from_zone] = information
-		if leaving_play:
-			last_known_battlefield_information = information
-
-func capture_last_known_battlefield_information(from_zone: GameZone.e) -> void:
-	if not GameZone.is_in_play(from_zone):
-		push_error("CardData: battlefield information requires a battlefield zone")
-		return
-	capture_last_known_zone_information(from_zone, true)
-
-func last_known_information_in_zones(zones: Array) -> LastKnownInformation:
-	var latest: LastKnownInformation
-	for zone: Variant in zones:
-		var information: LastKnownInformation = last_known_zone_information.get(zone)
-		if information and (latest == null or information.zone_revision > latest.zone_revision):
-			latest = information
-	return latest
-
-func get_last_known_battlefield_power() -> Variant:
-	if last_known_battlefield_information == null:
-		return null
-	return last_known_battlefield_information.power
 
 func get_original_stat(stat: String) -> int:
 	return _original_stats.get(stat, get(stat))

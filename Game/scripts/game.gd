@@ -734,6 +734,8 @@ func submit_player_combat(zone: GameZone.e) -> PlayerCommand:
 	var command := PlayerCommand.new()
 	command.destination = zone
 	var index: int = GameZone.location_index_of(zone)
+	if GameZone.is_camp_zone(zone) or GameZone.is_combat_zone(zone):
+		command.destination = GameZone.battlefield_zone_for(index, GameZone.is_player_zone(zone))
 	var location: CombatLocationData = game_data.get_combat_location(index) if index >= 0 else null
 	command.kind = PlayerCommand.Kind.DECLARE_ATTACKERS if location and not location.isCombatStarted else PlayerCommand.Kind.RESOLVE_COMBAT
 	if command.kind == PlayerCommand.Kind.DECLARE_ATTACKERS and index >= 0:
@@ -751,11 +753,6 @@ func submit_player_combat(zone: GameZone.e) -> PlayerCommand:
 func submit_player_end_turn() -> PlayerCommand:
 	var command := PlayerCommand.new()
 	command.kind = PlayerCommand.Kind.END_TURN
-	command.end_turn_formations = game_view.begin_end_turn_submission(command)
-	command.settled.connect(func() -> void:
-		if is_instance_valid(game_view) and not game_view.is_queued_for_deletion() \
-				and game_view._end_turn_command == command:
-			game_view.finish_end_turn_submission(), CONNECT_ONE_SHOT)
 	return submit_player_action(command)
 
 func _on_left_click(objectUnderMouse):

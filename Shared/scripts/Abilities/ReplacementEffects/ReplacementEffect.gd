@@ -44,7 +44,10 @@ func applies_to(effect_type: EffectType.Type, effect_context: Dictionary, game_c
 	# Check ActiveZones condition
 	var active_zones = conditions.get("ActiveZones", "Any")
 	if active_zones != "Any":
-		if not _is_zone_valid(active_zones, source_zone):
+		if active_zones == "Combat":
+			if game_context.game_data.get_combat_column(source_card_data) < 0:
+				return false
+		elif not _is_zone_valid(active_zones, source_zone):
 			return false
 	var source_view: SourceCardView = source_view_for(game_context)
 	if not source_view:
@@ -121,7 +124,12 @@ func source_view_for(game_context: MatchRuntime) -> SourceCardView:
 	var permitted_zones: Array = GameZone.e.values()
 	permitted_zones.erase(GameZone.e.UNKNOWN)
 	if active_zones != "Any":
-		permitted_zones = GameZone.parse_trigger_zones(active_zones)
+		if active_zones == "Combat":
+			if game_context.game_data.get_combat_column(source) < 0:
+				return null
+			permitted_zones = GameZone.parse_trigger_zones("Battlefield")
+		else:
+			permitted_zones = GameZone.parse_trigger_zones(active_zones)
 	return SourceCardView.resolve(source, game_context, permitted_zones)
 
 func _matches_valid_token(context: Dictionary, source_view: SourceCardView) -> bool:

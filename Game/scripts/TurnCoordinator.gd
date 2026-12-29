@@ -11,49 +11,51 @@ var _game: MatchRuntime:
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
 
-func start_turn(skip_first_turn: bool = false) -> void:
+func start_turn(skip_first_turn: bool = false) -> bool:
 	var lock: PlayerControlLock.Lock = _game.playerControlLock.addLock()
-	await _run_turn(skip_first_turn)
+	var completed: bool = await _run_turn(skip_first_turn)
 	_game.playerControlLock.removeLock(lock)
+	return completed
 
-func _run_turn(skip_first_turn: bool) -> void:
+func _run_turn(skip_first_turn: bool) -> bool:
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	if not skip_first_turn:
-		if not await _game.combat.prepare_end_turn():
-			return
+		if _game.finished or _game.combat.has_active_combat() or _game.combat.has_available_combat():
+			return false
 		await trigger_phase("EndOfTurn")
 		if _game.is_gameplay_cancelled():
-			return
+			return false
 		_game._refill_decks_at_end_of_turn()
 		await trigger_phase("BetweenTurns")
 		if _game.is_gameplay_cancelled():
-			return
+			return false
 		_game.game_data.start_new_turn()
 		_game.reset_all_card_turn_tracking()
 		_game.game_data.reset_combat_resolution_flags()
 		await _game.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
 		if _game.is_gameplay_cancelled():
-			return
+			return false
 	await _run_turn_start_draws(skip_first_turn)
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	_game.game_data.setOpponentGold()
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	await _game.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.OPPONENT})
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	await _game.opponent_ai.execute_main_phase()
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	_game.trigger_queue.begin_batch()
 	_game.opponent_turn_ended.emit()
 	await _game.resolution.resolve_immediate(_game.interactions.cancellation_scope())
 	_game.trigger_queue.end_batch()
 	if _game.is_gameplay_cancelled():
-		return
+		return false
 	await _game.resolve_queue()
+	return not _game.is_gameplay_cancelled()
 
 func _run_turn_start_draws(skip_first_turn: bool) -> void:
 	_game.trigger_queue.begin_batch()
