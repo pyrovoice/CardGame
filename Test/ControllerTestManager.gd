@@ -9,6 +9,8 @@ func requires_game(test_method: String) -> bool:
 	if test_method.begins_with("test_dsl_contract_") or test_method.begins_with("test_filter_contract_") \
 			or test_method.begins_with("test_payment_"):
 		return false
+	if test_method.begins_with("test_player_power_"):
+		return false
 	if test_method.begins_with("test_lki_"):
 		return false
 	if test_method.begins_with("test_saboteur_contract_") \
@@ -3735,6 +3737,102 @@ func _card_names(cards: Array[CardData]) -> Array[String]:
 		names.append(card.cardName)
 	return names
 
+func test_clockermaster_opponent_deck_loads() -> bool:
+	var encounter: EncounterDeckList = EncounterDeckList.load_from_file(
+		"res://DeckData/Opponents/ClockerMaster.json")
+	if not assert_test_not_null(encounter, "ClockerMaster must load"):
+		return false
+	if not assert_test_equal([encounter.encounter_name, encounter.general_name],
+			["ClockerMaster", "ClockerMaster"], "The opponent and General names must load"):
+		return false
+	if not assert_test_equal([encounter.starting_soulfire, encounter.starting_shield, encounter.power_type],
+			[12, 0, "Pendulum"], "ClockerMaster must load its Soulfire and power configuration"):
+		return false
+	var expected: Array[String] = ["Opp1", "Opp1", "Opp1", "Opp2", "Opp2", "Opp2", "Opp3", "Opp3", "Opp3"]
+	for deck: DeckList in [encounter.aggro_deck, encounter.control_deck, encounter.combo_deck]:
+		if not assert_test_equal(_card_names(deck.deck_cards), expected,
+				"Each Lieutenant must have three copies of each placeholder"):
+			return false
+	return assert_test_true(encounter.general_deck.deck_cards.is_empty(), "The General deck must start empty")
+
+func _clockermaster_encounter_fixture() -> EncounterDeckList:
+	var encounter := EncounterDeckList.new()
+	encounter.starting_soulfire = 12
+	encounter.starting_shield = 0
+	encounter.power_type = "Pendulum"
+	return encounter
+
+func test_clockermaster_pendulum_moves_at_turn_start() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	runtime.data.configure_encounter(_clockermaster_encounter_fixture())
+	var positions: Array[int] = [runtime.data.opponent_power.location_index]
+	var player_resource_positions: Array[int] = []
+	var observer: Callable = func(event_name: StringName, context: Dictionary) -> void:
+		if event_name == &"TurnResourcesReady" and context.get("Recipient") == Effect.GameEventScript.Owner.PLAYER:
+			player_resource_positions.append(runtime.data.opponent_power.location_index)
+	runtime.timed_effect_event.connect(observer)
+	await runtime.turns.start_turn(true)
+	positions.append(runtime.data.opponent_power.location_index)
+	for _turn: int in range(4):
+		await runtime.turns.start_turn(false)
+		positions.append(runtime.data.opponent_power.location_index)
+	runtime.timed_effect_event.disconnect(observer)
+	if not assert_test_equal(positions, [0, 1, 2, 1, 0, 1],
+			"The pendulum must start left, move to the middle on turn one, and swing each turn"):
+		runtime.shutdown()
+		return false
+	if not assert_test_equal(player_resource_positions, [2, 1, 0, 1],
+			"Beginning-of-turn effects must observe the pendulum's new position"):
+		runtime.shutdown()
+		return false
+	var copy: GameData = runtime.data.duplicate_state()
+	runtime.data.advance_opponent_power()
+	if not assert_test_equal([copy.opponent_power.location_index, runtime.data.opponent_power.location_index],
+			[1, 2], "A copied game must retain an independent pendulum position and direction"):
+		runtime.shutdown()
+		return false
+	copy.reset_game()
+	var passed: bool = assert_test_equal([copy.opponent_soulfire.value, copy.opponent_shield.value,
+			copy.opponent_power.location_index, copy.opponent_power.direction],
+			[12, 0, 0, 1], "Reset must restore the encounter's Soulfire, shield and pendulum")
+	runtime.shutdown()
+	return passed
+
+func test_clockermaster_capture_damages_opponent_shield_first() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	runtime.data.configure_encounter(_clockermaster_encounter_fixture())
+	runtime.data.advance_opponent_power()
+	runtime.data.opponent_shield.value = 2
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_equal([runtime.data.opponent_shield.value, runtime.data.opponent_soulfire.value],
+			[1, 12], "A capture away from the pendulum must deal one shield-first damage"):
+		runtime.shutdown()
+		return false
+	await runtime.outcomes.capture(1, true)
+	if not assert_test_equal([runtime.data.opponent_shield.value, runtime.data.opponent_soulfire.value],
+			[0, 10], "A pendulum capture must deal three damage through the shield"):
+		runtime.shutdown()
+		return false
+	var location: CombatLocationData = runtime.data.get_combat_location(1)
+	location.player_life.value = 0
+	location.opponent_life.value = 0
+	await runtime.outcomes.check_captures()
+	if not assert_test_equal([runtime.data.opponent_soulfire.value, runtime.data.player_shield.value],
+			[7, 2], "A tied pendulum capture must damage both opponents through their shields"):
+		runtime.shutdown()
+		return false
+	runtime.data.opponent_soulfire.value = 2
+	await runtime.outcomes.capture(0, true)
+	if not assert_test_equal([runtime.data.opponent_soulfire.value, runtime.outcomes.result()],
+			[1, MatchOutcomeRules.Result.ONGOING], "One remaining Soulfire must not end the match"):
+		runtime.shutdown()
+		return false
+	await runtime.outcomes.capture(1, true)
+	var passed: bool = assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.VICTORY,
+		"A pendulum capture must win when it depletes the opponent's Soulfire")
+	runtime.shutdown()
+	return passed
+
 func test_graveyard_real_card_parsing_and_encounter_registration() -> bool:
 	var template: CardData = _graveyard_template()
 	if not assert_test_not_null(template, "The Graveyard fixture must parse"):
@@ -4695,6 +4793,9 @@ func test_real_artifact_cards_tick_durability() -> bool:
 		return false
 	if not assert_test_true(bone_template.hasSubtype("Artifact") and doom_template.hasSubtype("Artifact"),
 			"Both fixtures must carry the Artifact subtype that enables durability loss"):
+		return false
+	if not assert_test_true(bone_template.hasType(CardData.CardType.RELIC) and doom_template.hasType(CardData.CardType.RELIC),
+			"Bone and Inevitable Doom must be Relics with the Artifact subtype"):
 		return false
 
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
@@ -7246,6 +7347,17 @@ func test_filter_contract_targets_preserve_identity_and_or_branches() -> bool:
 		TargetResolver.is_valid_card_data_for_condition(ally, filter, source),
 		TargetResolver.is_valid_card_data_for_condition(spell, filter, source)],
 		[false, true, true], "Target resolution must apply identity exclusions and OR like other filter consumers")
+
+func test_filter_contract_keyword_criteria() -> bool:
+	var corrupted := CardData.new()
+	corrupted.add_keyword("Corrupted")
+	var ordinary := CardData.new()
+	var pool: Array[CardData] = [corrupted, ordinary]
+	return assert_test_equal([
+		CardFilter.select("Card.Keyword<Corrupted>", pool),
+		CardFilter.select("!Card.Keyword<Corrupted>", pool),
+		CardFilter.select("!Keyword<Corrupted>", pool),
+	], [[corrupted], [ordinary], [ordinary]], "Keyword filters must support Card prefix and negation")
 
 func test_card_loader_effect_parameter_dispatch() -> bool:
 	var parameters: Dictionary = CardLoaderAL._parse_effect_parameters_from_parts([
@@ -10760,6 +10872,9 @@ func test_match_runtime_outcome_rules_capture_without_scene() -> bool:
 	var data: GameData = runtime.data
 	var location: CombatLocationData = data.get_combat_location(2)
 	var lieutenant: LieutenantData = data.get_lieutenant_data_by_role("combo")
+	if not assert_test_equal([data.opponent_soulfire.value, data.opponent_shield.value], [6, 0],
+			"A regular opponent must start with six Soulfire and no shield"):
+		return false
 	lieutenant.record_refill()
 	var notices: Array = []
 	var danger_changes: Array[int] = []
@@ -10783,6 +10898,9 @@ func test_match_runtime_outcome_rules_capture_without_scene() -> bool:
 		return false
 	if not assert_test_equal([data.player_gold.value, data.player_shield.value, data.player_life.value], [gold + 1, 2, 3], "Opponent conquest must grant gold and deal shield-first damage"):
 		return false
+	if not assert_test_equal(data.opponent_soulfire.value, 5,
+			"A tied capture must also remove one opponent Soulfire"):
+		return false
 	if not assert_test_equal([data.player_points.value, location.base_danger.value, lieutenant.player_wins], [1, 0, 1], "Tie must award the player point and Lieutenant win while both danger effects cancel"):
 		return false
 	if not assert_test_equal(danger_changes, [1, 0], "Tie must apply both danger effects separately, player increase first"):
@@ -10795,6 +10913,9 @@ func test_match_runtime_outcome_rules_capture_without_scene() -> bool:
 	await runtime.outcomes.check_captures()
 	await runtime.outcomes.check_captures()
 	if not assert_test_equal([data.player_points.value, lieutenant.player_wins, lieutenant.refills_since_reset], [2, 2, 0], "Player conquest must reward once, update its Lieutenant and reset its refill counter"):
+		return false
+	if not assert_test_equal(data.opponent_soulfire.value, 4,
+			"A player conquest must remove exactly one opponent Soulfire"):
 		return false
 	if not assert_test_equal(data.get_lieutenant_data_by_role("control").player_wins, 0, "Other Lieutenant counters must remain untouched"):
 		return false
@@ -11521,8 +11642,8 @@ func test_match_runtime_outcome_rules_terminal_priority_and_state_identity() -> 
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.ONGOING, "Fresh match must be ongoing without scene initialization"):
 		return false
-	runtime.data.player_points.value = 6
-	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.VICTORY, "Six points must produce victory"):
+	runtime.data.opponent_soulfire.value = 0
+	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.VICTORY, "An opponent with no Soulfire must produce victory"):
 		return false
 	runtime.data.player_life.value = 0
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.DEFEAT, "Defeat must retain precedence over simultaneous victory"):
@@ -11531,7 +11652,7 @@ func test_match_runtime_outcome_rules_terminal_priority_and_state_identity() -> 
 	runtime.data = replacement
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.ONGOING, "Rules must use the current runtime model rather than retain replaced state"):
 		return false
-	replacement.player_points.value = 5
+	replacement.opponent_soulfire.value = 1
 	replacement.get_combat_location(0).opponent_life.value = 0
 	if not assert_test_equal(runtime.outcomes.result(), MatchOutcomeRules.Result.ONGOING, "Terminal query must not implicitly process captures or change established state-check ordering"):
 		return false
@@ -13695,6 +13816,97 @@ func test_archetype_power_loads_from_deck_json() -> bool:
 			assert_test_true(ability.refreshes_on_turn_start, "The archetype power must refresh at turn start")
 	config.free()
 	return not current_test_failed
+
+func test_player_power_punglynd_selects_only_uncorrupted_opponents() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var config := DECK_COUNT_CONFIG_SCRIPT.new()
+	if not assert_test_true(config.load_deck_from_file("res://DeckData/Punglynd.json"),
+			"The Punglynd power configuration must load"):
+		config.free()
+		runtime.shutdown()
+		return false
+	ArchetypeEffectLibrary.create_and_register(config.current_archetype_power, runtime)
+	config.free()
+	var already: CardData = _runtime_creature(runtime, "Already corrupted", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 3, 1)
+	var target: CardData = _runtime_creature(runtime, "Eligible opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 3, 4)
+	var ally: CardData = _runtime_creature(runtime, "Player creature", GameZone.e.LOCATION_3_PLAYER_CAMP, true, 3, 2)
+	CardModifier.modify_card(already, "keyword", {"keyword": "Corrupted"}, "Permanent", runtime)
+	var reduction := GameEventScript.new(EffectType.Type.REDUCE_COST, {"Targets": [target], "Amount": 3}, ally)
+	await runtime.event_resolver.resolve(reduction, runtime)
+	runtime.opponent_turn_ended.emit()
+	await runtime.resolve_queue()
+	assert_test_equal([already.power, target.power, target.toughness, target.goldCost],
+		[4, 7, 7, 1], "The power selects the uncorrupted opponent and uses its printed, not reduced, cost")
+	assert_test_true(target.has_keyword("Corrupted"), "The eligible opponent must gain Corrupted")
+	assert_test_false(ally.has_keyword("Corrupted"), "The player creature must not be eligible")
+	assert_test_false(target.playerOwned or target.playerControlled, "Corruption must not change ownership or control")
+	target.x_cost_count = 1
+	target.x_value = 5
+	assert_test_equal(target.power, 7, "Printed X contributes zero to Corrupted outside the stack")
+	target.remove_keyword("Corrupted")
+	assert_test_equal([target.power, target.toughness], [3, 3], "Removing Corrupted must remove its bonus")
+	runtime.shutdown()
+	return not current_test_failed
+
+func test_player_power_corrupted_exit_and_death_lifecycle() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var creature: CardData = _runtime_creature(runtime, "Corrupted opponent", GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 3, 2)
+	var other: CardData = _runtime_creature(runtime, "Other opponent", GameZone.e.LOCATION_2_OPPONENT_CAMP, false, 3)
+	CardModifier.modify_card(creature, "keyword", {"keyword": "Corrupted"}, "Permanent", runtime)
+	await runtime.execute_move_card(other, GameZone.e.GRAVEYARD_OPPONENT)
+	await runtime.resolve_queue()
+	assert_test_equal(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 0,
+		"Another creature's death must not grant a reward")
+	await runtime.execute_move_card(creature, GameZone.e.LOCATION_2_OPPONENT_CAMP)
+	assert_test_true(creature.has_keyword("Corrupted"), "Moving within play must retain Corrupted")
+	await runtime.execute_move_card(creature, GameZone.e.EXILE_OPPONENT)
+	await runtime.resolve_queue()
+	assert_test_equal([creature.has_keyword("Corrupted"), creature.power,
+		runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()], [false, 3, 0],
+		"Exile must remove Corrupted and its bonus without a reward")
+	await runtime.execute_move_card(creature, GameZone.e.LOCATION_1_OPPONENT_CAMP)
+	CardModifier.modify_card(creature, "keyword", {"keyword": "Corrupted"}, "Permanent", runtime)
+	await runtime.execute_move_card(creature, GameZone.e.GRAVEYARD_OPPONENT)
+	await runtime.resolve_queue()
+	var hand: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER)
+	assert_test_equal([creature.has_keyword("Corrupted"), creature.power, hand.size()], [false, 3, 1],
+		"A corrupted creature going to the graveyard must lose its bonus and grant exactly one card")
+	if hand.size() == 1:
+		assert_test_equal(hand[0].cardName, "Test Corrupted Reward",
+			"The reward must come from the configured Corrupted pool")
+	await runtime.execute_move_card(creature, GameZone.e.LOCATION_1_OPPONENT_CAMP)
+	await runtime.execute_move_card(creature, GameZone.e.GRAVEYARD_OPPONENT)
+	await runtime.resolve_queue()
+	assert_test_equal(runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size(), 1,
+		"An uncorrupted later death must not reuse the previous reward")
+	runtime.shutdown()
+	return not current_test_failed
+
+func test_player_power_death_uses_committed_exit_snapshot() -> bool:
+	for first_corrupted: bool in [true, false]:
+		var port := _SuspendedMovePresentation.new()
+		var runtime := MatchRuntime.new(port)
+		var creature: CardData = _runtime_creature(runtime, "Suspended death",
+			GameZone.e.LOCATION_1_OPPONENT_CAMP, false, 3, 2)
+		if first_corrupted:
+			CardModifier.modify_card(creature, "keyword", {"keyword": "Corrupted"}, "Permanent", runtime)
+		var results: Array[bool] = []
+		_capture_player_power_death(runtime, creature, results)
+		assert_test_true(port.waiting, "Death must suspend after its zone transition commits")
+		runtime.data.move_card(creature, GameZone.e.LOCATION_1_OPPONENT_CAMP)
+		if not first_corrupted:
+			CardModifier.modify_card(creature, "keyword", {"keyword": "Corrupted"}, "Permanent", runtime)
+		runtime.data.move_card(creature, GameZone.e.GRAVEYARD_OPPONENT)
+		port.released.emit()
+		await runtime.resolve_queue()
+		assert_test_equal([results, runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).size()],
+			[[true], 1 if first_corrupted else 0],
+			"The reward must depend on the committed death, not a later battlefield exit")
+		runtime.shutdown()
+	return not current_test_failed
+
+func _capture_player_power_death(runtime: MatchRuntime, creature: CardData, results: Array[bool]) -> void:
+	results.append(await runtime.execute_move_card(creature, GameZone.e.GRAVEYARD_OPPONENT))
 
 func test_player_deck_config_counts_reject_invalid_atomically() -> bool:
 	var config := DECK_COUNT_CONFIG_SCRIPT.new()

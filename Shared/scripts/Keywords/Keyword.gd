@@ -20,6 +20,12 @@ func get_keyword_name() -> String:
 func on_apply(card: CardData, game: MatchRuntime) -> void:
 	pass
 
+func stat_bonus(_card: CardData, _property_name: String) -> int:
+	return 0
+
+func on_battlefield_death(_card: CardData, _game: MatchRuntime) -> void:
+	pass
+
 ## Called at card-load time for cards whose base definition includes this keyword.
 ## Return any abilities (TriggeredAbility, StaticAbility…) to be added to the card.
 ## Replaces the old _add_elusive_ability / _add_fleeting_ability pattern in CardLoader.

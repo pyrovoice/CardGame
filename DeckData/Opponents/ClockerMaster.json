@@ -1,0 +1,27 @@
+{
+	"name": "ClockerMaster",
+	"soulfire": 12,
+	"shield": 0,
+	"power": "Pendulum",
+	"lieutenants": {
+		"aggro": [
+			{ "card": "Opp1", "count": 3 },
+			{ "card": "Opp2", "count": 3 },
+			{ "card": "Opp3", "count": 3 }
+		],
+		"control": [
+			{ "card": "Opp1", "count": 3 },
+			{ "card": "Opp2", "count": 3 },
+			{ "card": "Opp3", "count": 3 }
+		],
+		"combo": [
+			{ "card": "Opp1", "count": 3 },
+			{ "card": "Opp2", "count": 3 },
+			{ "card": "Opp3", "count": 3 }
+		]
+	},
+	"general": {
+		"name": "ClockerMaster",
+		"cards": []
+	}
+}

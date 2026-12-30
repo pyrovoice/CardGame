@@ -13,6 +13,8 @@ applyTo: "Cards/**/*.txt"
 - Distinguish an ability's source from a selected target. A triggered or delayed ability can use its source's last-known battlefield information; selected targets must still be valid at resolution.
 - Lingering is a runtime effect, never a card type. Spells create it through `CreateDelayedEffect`; a card-shaped effect display is presentation only, not a permanent or a playable card. Keep timing and cleanup on the effect rather than the display.
 - Filters share `CardFilter` across targeting, off-board selection, costs, and replacements. Controller perspective and candidate ownership remain explicit inputs; verify the relevant consumer rather than assuming player ownership.
+- `Keyword<name>` matches an effective keyword; prefix it with `!` to exclude it.
+- `DV:CD$ Countdown` displays the card's current countdown using the display-value badge.
 - Executable DSL is validated atomically: unsupported effects, fields, conditions, effect origin/destination zones, malformed costs, and missing or cyclic SVar references reject the card with a contextual error. Printed rules text is not executable validation.
 - An instruction supports one continuation and one fallback; chain SVars for successive steps instead of combining continuation aliases.
 

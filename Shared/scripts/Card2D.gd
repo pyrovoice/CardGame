@@ -4,6 +4,7 @@ class_name Card2D
 enum TextDisplayContext { FULL, COMPACT_HAND, COMPACT_PLAY }
 
 const MINIMUM_TEXT_FONT_SIZE_SETTING := "card_game/card_text/minimum_font_size"
+const IllustrationTreatments = preload("res://Shared/scripts/CardIllustrationTreatments.gd")
 
 @onready var background: NinePatchRect = $Background
 @onready var card_border: TextureRect = $Background/CardBorder
@@ -40,6 +41,8 @@ const ART_FADE_DURATION: float = 0.3
 var art_fade_tween: Tween
 var _previous_art: TextureRect
 var _art_initialized: bool = false
+var illustration_treatments: IllustrationTreatments = IllustrationTreatments.new()
+var _observed_card: CardData
 
 # Base modulate controlled externally (HighlightManager for 3D cards,
 # or set_selectable/set_selected for 2D-only containers).
@@ -72,15 +75,21 @@ func _ready():
 	_create_display_value_badge()
 	card_art.resized.connect(_on_art_resized)
 	compact_card_art.resized.connect(_on_art_resized)
+	illustration_treatments.changed.connect(_apply_illustration_treatments)
+	_apply_illustration_treatments()
+	_bind_card_updates()
 	update_display()
 
 func _enter_tree() -> void:
+	_bind_card_updates()
 	_bind_display_value_updates()
 	_bind_cost_updates()
 	if is_node_ready():
+		update_display()
 		_on_cost_dependency_changed()
 
 func _exit_tree() -> void:
+	_unbind_card_updates()
 	_unbind_display_value_updates()
 	_unbind_cost_updates()
 
@@ -198,14 +207,35 @@ func _find_game() -> Game:
 		current = current.get_parent()
 	return null
 
+func _bind_card_updates() -> void:
+	if not is_inside_tree() or _observed_card == cardData:
+		return
+	_unbind_card_updates()
+	_observed_card = cardData
+	if _observed_card:
+		_observed_card.dirty_data.connect(_on_card_data_changed)
+		_observed_card.art_changed.connect(_on_card_data_changed)
+
+func _unbind_card_updates() -> void:
+	if _observed_card:
+		_observed_card.dirty_data.disconnect(_on_card_data_changed)
+		_observed_card.art_changed.disconnect(_on_card_data_changed)
+		_observed_card = null
+
+func _on_card_data_changed() -> void:
+	if is_node_ready():
+		update_display()
+
 func set_card(data: CardData):
 	if cardData != data:
 		_finish_art_fade()
 		_art_initialized = false
 	cardData = data
 	if is_inside_tree():
+		_bind_card_updates()
 		_bind_display_value_updates()
 		_bind_cost_updates()
+	illustration_treatments.sync_keywords(cardData.keywords if cardData else [])
 	# If we're already ready, update immediately; otherwise wait for _ready
 	if name_label: # If onready vars are available, we can update now
 		update_display()
@@ -257,6 +287,7 @@ func update_display():
 		power_background.visible = false
 	_layout_stat_labels()
 	
+	illustration_treatments.sync_keywords(cardData.keywords)
 	_update_art()
 	
 	# Process text with keyword formatting
@@ -332,11 +363,18 @@ func _update_art() -> void:
 	_previous_art.expand_mode = card_art.expand_mode
 	background.add_child(_previous_art)
 	background.move_child(_previous_art, card_art.get_index())
+	illustration_treatments.apply_to(_previous_art)
 	_sync_previous_art_layout()
 	_set_art_fade(0.0)
 	art_fade_tween = create_tween()
 	art_fade_tween.tween_method(_set_art_fade, 0.0, 1.0, ART_FADE_DURATION)
 	art_fade_tween.tween_callback(_finish_art_fade)
+
+func _apply_illustration_treatments() -> void:
+	illustration_treatments.apply_to(card_art)
+	illustration_treatments.apply_to(compact_card_art)
+	illustration_treatments.apply_to(_previous_art)
+	display_changed.emit()
 
 func _sync_previous_art_layout() -> void:
 	var current_art: TextureRect = compact_card_art if compact_art else card_art

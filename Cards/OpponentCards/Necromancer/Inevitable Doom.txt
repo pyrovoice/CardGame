@@ -1,7 +1,8 @@
 Name:Inevitable Doom
 ManaCost:2
-Types:Artifact
+Types:Relic Artifact
 Countdown:1
+DV:CD$ Countdown
 CC:$ LocationCount<=0:Name<Inevitable Doom>
 T:Mode$ CountdownZero | ValidCard$ Card.Self | Execute$ InevitableDoomDestroy
 SVar:InevitableDoomDestroy$ Destroy | Affected$ Card.PlayerCreaturesAtSourceLocation

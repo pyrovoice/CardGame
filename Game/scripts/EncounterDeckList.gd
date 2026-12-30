@@ -1,6 +1,8 @@
 extends Resource
 class_name EncounterDeckList
 
+const OpponentPowerScript = preload("res://Game/scripts/OpponentPower.gd")
+
 ## Holds the decks for all three Lieutenants and the General in one encounter.
 ## Loaded from DeckData/Opponents/<EncounterName>.json via load_from_file().
 
@@ -10,6 +12,9 @@ var control_deck: DeckList = DeckList.new()
 var combo_deck: DeckList = DeckList.new()
 var general_name: String = ""
 var general_deck: DeckList = DeckList.new()
+var starting_soulfire: int = 6
+var starting_shield: int = 0
+var power_type: String = ""
 # Legacy aliases retained for existing encounter integrations.
 var commander_name: String:
 	get:
@@ -38,6 +43,24 @@ static func load_from_file(path: String) -> EncounterDeckList:
 	var data: Dictionary = json.get_data()
 	var encounter = EncounterDeckList.new()
 	encounter.encounter_name = data.get("name", "")
+	for field: String in ["soulfire", "shield"]:
+		if data.has(field):
+			var value: Variant = data[field]
+			if (typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT) \
+					or not is_finite(float(value)) or float(value) != floor(float(value)) \
+					or float(value) < (1.0 if field == "soulfire" else 0.0) \
+					or float(value) >= 9223372036854775808.0:
+				push_error("EncounterDeckList: invalid " + field + " in " + path)
+				return null
+			if field == "soulfire":
+				encounter.starting_soulfire = int(value)
+			else:
+				encounter.starting_shield = int(value)
+	if data.has("power"):
+		if typeof(data["power"]) != TYPE_STRING or not OpponentPowerScript.is_supported(data["power"]):
+			push_error("EncounterDeckList: unsupported opponent power in " + path)
+			return null
+		encounter.power_type = data["power"]
 
 	var lieutenants: Dictionary = data.get("lieutenants", {})
 	encounter.aggro_deck = _build_deck_list(lieutenants.get("aggro", []))

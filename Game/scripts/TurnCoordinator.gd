@@ -32,6 +32,8 @@ func _run_turn(skip_first_turn: bool) -> void:
 		_game.game_data.start_new_turn()
 		_game.reset_all_card_turn_tracking()
 		_game.game_data.reset_combat_resolution_flags()
+	_game.game_data.advance_opponent_power()
+	if not skip_first_turn:
 		await _game.emit_timing_event(&"TurnResourcesReady", {"Recipient": GameEventScript.Owner.PLAYER})
 		if _game.is_gameplay_cancelled():
 			return

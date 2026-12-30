@@ -10,7 +10,7 @@
 		"effect_parameters": {
 			"KW": "Corrupted",
 			"Duration": "Permanent",
-			"ValidCards": "Creature.Opponent",
+			"ValidCards": "Creature+OppCtrl+!Keyword<Corrupted>",
 			"NumCard": 1,
 			"Choice": "Random"
 		}

@@ -88,17 +88,20 @@ static func _compile_condition(text: String) -> Dictionary:
 				"Opponent Control", "NonToken", "HasReplace", "Instant", "Sorcery"] \
 				and not CardData.isValidCardTypeString(property) \
 				and not NUMERIC_CRITERIA.has(property) and not property.begins_with("Name<") \
+				and not property.begins_with("Keyword<") \
 				and not property.begins_with("Power>") and not property.begins_with("Toughness>"):
 			return {}
 	criterion = criterion.trim_prefix("Card.")
 	var terms: Array[Dictionary] = []
-	if criterion.begins_with("Name<"):
+	if criterion.begins_with("Name<") or criterion.begins_with("Keyword<"):
 		if not criterion.ends_with(">") or criterion.length() <= 6:
 			return {}
-		var card_name: String = criterion.substr(5, criterion.length() - 6)
-		if card_name.strip_edges() != card_name or "<" in card_name or ">" in card_name:
+		var is_keyword: bool = criterion.begins_with("Keyword<")
+		var prefix_length: int = 8 if is_keyword else 5
+		var value: String = criterion.substr(prefix_length, criterion.length() - prefix_length - 1)
+		if value.is_empty() or value.strip_edges() != value or "<" in value or ">" in value:
 			return {}
-		terms.append({"kind": "Name", "value": card_name})
+		terms.append({"kind": "Keyword" if is_keyword else "Name", "value": value})
 	else:
 		var tokens: PackedStringArray = criterion.split(".", true)
 		var index: int = 0
@@ -163,6 +166,8 @@ static func _matches_term(card: CardData, term: Dictionary, source: CardData,
 			return _has_replace(card, view)
 		"Name":
 			return _name(card, view).nocasecmp_to(term["value"]) == 0
+		"Keyword":
+			return term["value"] in view.keywords if view and view.is_for(card) else card.has_keyword(term["value"])
 		"Number":
 			var actual: int = _value(card, term["stat"], view)
 			var required: int = term["value"]

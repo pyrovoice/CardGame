@@ -1,2 +1,2 @@
 Name:Bone
-Types:Artifact Skeleton
+Types:Relic Artifact Skeleton

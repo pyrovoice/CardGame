@@ -1,6 +1,8 @@
 extends RefCounted
 class_name GameData
 
+const OpponentPowerScript = preload("res://Game/scripts/OpponentPower.gd")
+
 ## GameData - Single Source of Truth for All Game State
 ## 
 ## This class maintains all game state as pure data:
@@ -14,6 +16,12 @@ var player_life: SignalInt # Soulfire; the name is retained for existing game-st
 var player_shield: SignalInt
 var player_points: SignalInt
 var player_gold: SignalInt
+var opponent_soulfire: SignalInt
+var opponent_shield: SignalInt
+var opponent_power: OpponentPowerScript
+var _starting_opponent_soulfire: int = 6
+var _starting_opponent_shield: int = 0
+signal opponent_power_changed
 signal resetting
 ## Pure snapshots of controller-owned wrappers; only the lingering controller executes them.
 var scheduled_effects: Array[Dictionary] = []
@@ -182,6 +190,8 @@ func _init():
 	player_shield = SignalInt.new(3)
 	player_points = SignalInt.new(0)
 	player_gold = SignalInt.new(3)  # Starting gold
+	opponent_soulfire = SignalInt.new(_starting_opponent_soulfire)
+	opponent_shield = SignalInt.new(_starting_opponent_shield)
 	channeling_remaining = SignalInt.new(3)  # Channeling uses per turn
 	current_turn = SignalInt.new(1)
 	for _index: int in range(3):
@@ -226,6 +236,32 @@ func damage_player(amount: float):
 func add_player_points(amount: int):
 	"""Add points to the player's score"""
 	player_points.value += amount
+
+func configure_encounter(encounter: EncounterDeckList) -> void:
+	if not encounter:
+		push_error("GameData: encounter is required")
+		return
+	if encounter.starting_soulfire <= 0 or encounter.starting_shield < 0 \
+			or (not encounter.power_type.is_empty() and not OpponentPowerScript.is_supported(encounter.power_type)):
+		push_error("GameData: invalid opponent configuration")
+		return
+	encounter_deck_list = encounter
+	_starting_opponent_soulfire = encounter.starting_soulfire
+	_starting_opponent_shield = encounter.starting_shield
+	opponent_soulfire.value = _starting_opponent_soulfire
+	opponent_shield.value = _starting_opponent_shield
+	opponent_power = OpponentPowerScript.new(encounter.power_type) if not encounter.power_type.is_empty() else null
+	opponent_power_changed.emit()
+
+func advance_opponent_power() -> void:
+	if opponent_power:
+		opponent_power.advance_turn()
+		opponent_power_changed.emit()
+
+func damage_opponent(amount: int) -> void:
+	var shield_damage: int = mini(maxi(opponent_shield.value, 0), maxi(amount, 0))
+	opponent_shield.value -= shield_damage
+	opponent_soulfire.value -= maxi(0, amount - shield_damage)
 
 func add_gold(amount: int):
 	"""Add gold to the player's resources"""
@@ -275,6 +311,9 @@ func get_game_state() -> Dictionary:
 		"player_life": player_life.value,
 		"player_shield": player_shield.value,
 		"player_points": player_points.value,
+		"opponent_soulfire": opponent_soulfire.value,
+		"opponent_shield": opponent_shield.value,
+		"opponent_power": opponent_power.serialize() if opponent_power else {},
 		"player_gold": player_gold.value,
 		"scheduled_effects": _serialize_scheduled_value(scheduled_effects),
 		"current_turn": current_turn.value,
@@ -291,6 +330,11 @@ func reset_game():
 	player_life.value = 3
 	player_shield.value = 3
 	player_points.value = 0
+	opponent_soulfire.value = _starting_opponent_soulfire
+	opponent_shield.value = _starting_opponent_shield
+	if opponent_power:
+		opponent_power.reset()
+		opponent_power_changed.emit()
 	player_gold.value = 3
 	scheduled_effects.clear()
 	commander_gold.value = 0
@@ -754,6 +798,8 @@ func get_compartment_count(source: CardData, zone: GameZone.e) -> int:
 
 func resolve_display_value(card: CardData, query: Dictionary) -> String:
 	var query_type: String = query.get("Query", "")
+	if query_type == "Countdown":
+		return str(card.countdown)
 	if query_type == "TrackedExileCount":
 		return str(_tracked_exile_cards.get(card, []).size())
 	if query_type == "CompartmentCount":
@@ -834,6 +880,13 @@ func serialize() -> Dictionary:
 			"commander_gold": commander_gold.value,
 			"current_turn": current_turn.value
 		},
+		"opponent_stats": {
+			"soulfire": opponent_soulfire.value,
+			"shield": opponent_shield.value,
+			"starting_soulfire": _starting_opponent_soulfire,
+			"starting_shield": _starting_opponent_shield,
+			"power": opponent_power.serialize() if opponent_power else {}
+		},
 		"zones": {},
 		"positions": {},
 		"combat_spots": {},
@@ -909,6 +962,14 @@ func duplicate_state() -> GameData:
 	copy.player_life.value = player_life.value
 	copy.player_shield.value = player_shield.value
 	copy.player_points.value = player_points.value
+	copy._starting_opponent_soulfire = _starting_opponent_soulfire
+	copy._starting_opponent_shield = _starting_opponent_shield
+	copy.opponent_soulfire.value = opponent_soulfire.value
+	copy.opponent_shield.value = opponent_shield.value
+	if opponent_power:
+		copy.opponent_power = OpponentPowerScript.new(opponent_power.power_type)
+		copy.opponent_power.location_index = opponent_power.location_index
+		copy.opponent_power.direction = opponent_power.direction
 	copy.player_gold.value = player_gold.value
 	copy.scheduled_effects = scheduled_effects.duplicate(true)
 	copy.commander_gold.value = commander_gold.value

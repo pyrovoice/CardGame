@@ -205,7 +205,8 @@ func is_capture_cleanup_deferred(location_index: int) -> bool:
 	return int(_capture_defer_counts.get(location_index, 0)) > 0
 
 func _state_snapshot() -> Array:
-	var state: Array = [_game.game_data.player_life.value, _game.game_data.player_points.value]
+	var state: Array = [_game.game_data.player_life.value, _game.game_data.player_points.value,
+		_game.game_data.opponent_soulfire.value, _game.game_data.opponent_shield.value]
 	for location: CombatLocationData in _game.game_data.combatLocationDatas:
 		state.append([location.player_life.value, location.opponent_life.value])
 	for card: CardData in _game.game_data.get_cards_in_play():

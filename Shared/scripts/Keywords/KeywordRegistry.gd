@@ -35,6 +35,24 @@ static func on_keyword_applied(card: CardData, keyword_name: String, game: Match
 	if kw:
 		kw.on_apply(card, game)
 
+static func stat_bonus(card: CardData, property_name: String) -> int:
+	var bonus: int = 0
+	for keyword_name: String in card.keywords:
+		var kw: Keyword = _registry.get(keyword_name)
+		if kw:
+			bonus += kw.stat_bonus(card, property_name)
+	return bonus
+
+static func on_battlefield_death(card: CardData, game: MatchRuntime,
+		snapshot: LastKnownInformation) -> void:
+	if not snapshot:
+		push_error("KeywordRegistry: battlefield death has no exit snapshot")
+		return
+	for keyword_name: String in snapshot.keywords:
+		var kw: Keyword = _registry.get(keyword_name)
+		if kw:
+			kw.on_battlefield_death(card, game)
+
 ## Returns abilities for ALL keywords present on a card (used by CardLoader).
 ## Checks card._keywords and also asks each registered keyword whether it
 ## should register based on other signals (e.g. text_box detection).

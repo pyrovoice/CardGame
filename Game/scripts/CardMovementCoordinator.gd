@@ -76,6 +76,8 @@ func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, ind
 		push_error("apply_card_movement: could not move " + card.cardName)
 		return false
 	var committed_revision: int = card.zone_revision
+	var exit_snapshot: LastKnownInformation = card.last_known_battlefield_information \
+		if GameZone.is_in_play(origin) and not GameZone.is_in_play(destination) else null
 	var released_cards: Array[Dictionary] = []
 	if GameZone.is_in_play(origin) and not GameZone.is_in_play(destination):
 		_expire_damage_redirections(card)
@@ -85,7 +87,7 @@ func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, ind
 		synchronize_zone_abilities(card, _game.game_data.get_card_zone(card))
 		await _publish_zone_change(card, origin, destination, committed_revision, combat_return)
 		return true
-	await _present_and_publish_move(card, destination, origin, index, committed_revision, combat_return)
+	await _present_and_publish_move(card, destination, origin, index, committed_revision, combat_return, exit_snapshot)
 	await release_compartment_cards(card, released_cards, context)
 	return true
 
@@ -141,7 +143,7 @@ func _validate_move_origin(card: CardData, expected_origin: GameZone.e, phase: S
 	return true
 
 func _present_and_publish_move(card: CardData, destination: GameZone.e, origin: GameZone.e,
-		index: int, revision: int, combat_return: bool) -> void:
+		index: int, revision: int, combat_return: bool, exit_snapshot: LastKnownInformation) -> void:
 	if (origin == GameZone.e.DECK_PLAYER and destination == GameZone.e.HAND_PLAYER) or \
 			(origin == GameZone.e.DECK_COMMANDER and destination == GameZone.e.HAND_COMMANDER):
 		await _game.presentation.move_card(card, origin, destination, index)
@@ -150,7 +152,7 @@ func _present_and_publish_move(card: CardData, destination: GameZone.e, origin: 
 	elif GameZone.is_battlefield_zone(destination):
 		await _enter_camp(card, destination, origin, revision, combat_return)
 	elif destination in [GameZone.e.GRAVEYARD_PLAYER, GameZone.e.GRAVEYARD_OPPONENT]:
-		await _enter_graveyard(card, destination, origin, revision, combat_return)
+		await _enter_graveyard(card, destination, origin, revision, combat_return, exit_snapshot)
 	else:
 		await _move_generic(card, destination, origin, revision, combat_return)
 
@@ -275,12 +277,14 @@ func _enter_camp(card: CardData, destination: GameZone.e, origin: GameZone.e, re
 		return
 	_apply_continuous_abilities(card)
 
-func _enter_graveyard(card: CardData, destination: GameZone.e, origin: GameZone.e, revision: int, combat_return: bool) -> void:
+func _enter_graveyard(card: CardData, destination: GameZone.e, origin: GameZone.e, revision: int,
+		combat_return: bool, exit_snapshot: LastKnownInformation) -> void:
 	await _game.presentation.move_card(card, origin, destination, -1)
 	if _game.is_gameplay_cancelled():
 		return
 	if GameZone.is_in_play(origin):
 		synchronize_zone_abilities(card, origin)
+		KeywordRegistry.on_battlefield_death(card, _game, exit_snapshot)
 		await _game.emit_game_event(TriggeredAbility.GameEventType.CARD_DIED, card)
 	if GameZone.is_in_play(origin):
 		_remove_continuous_abilities(card, false)

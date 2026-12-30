@@ -12,6 +12,7 @@ static func initialize_keywords():
 	keywords["Ganking"] = "Ganking is a key word with an effect"
 	keywords["Trample"] = "Excess combat damage this creature deals to each blocking creature damages the opposing location life."
 	keywords["Survivor"] = "When this creature would be sacrificed because its location is conquered, it loses Survivor instead."
+	keywords["Corrupted"] = "Gets +N/+N, where N is its printed cost (X counts as 0). When it leaves play, it loses Corrupted; if it goes to a graveyard, create a random Punglynd Corrupted card in your hand."
 	keywords["First Strike"] = "First Strike is a key word with an effect"
 	keywords["Double Strike"] = "Double Strike is a key word with an effect"
 	keywords["Haste"] = "Haste is a key word with an effect"

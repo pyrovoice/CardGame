@@ -24,7 +24,7 @@ const DEFINITIONS: Dictionary = {
 		"Name:LKI Compound Spell\nManaCost:1\nTypes:Spell\n" +
 		"E:$ DealDamage | SourceValidTargets$ Creature+Card.YouCtrl | ValidTgts$ Creature+Card.OppCtrl | NumDmg$ Card.SourceTarget.Power"),
 	"goblin": "Name:goblin\nTypes:Creature Goblin\nPower:1\nToughness:1",
-	"bone": "Name:Bone\nTypes:Artifact Skeleton",
+	"bone": "Name:Bone\nTypes:Relic Artifact Skeleton",
 	"upper half": "Name:Upper half\nTypes:Creature Zombie\nPower:1\nToughness:1",
 	"lower half": "Name:Lower half\nTypes:Creature Zombie\nPower:1\nToughness:1",
 	"opp1": "Name:Opp1\nManaCost:1\nTypes:Creature\nPower:1\nToughness:1",
@@ -120,7 +120,7 @@ const DEFINITIONS: Dictionary = {
 		"SVar:TrigSteal$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Creature | Condition$ IfAlive | AlternativeResolve$ TrigStealLibrary\n" +
 		"SVar:TrigStealLibrary$ MoveCard | Origin$ Deck.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Creature | Condition$ IfAlive"),
 	"inevitable doom": (
-		"Name:Inevitable Doom\nManaCost:2\nTypes:Artifact\nCountdown:1\n" +
+		"Name:Inevitable Doom\nManaCost:2\nTypes:Relic Artifact\nCountdown:1\nDV:CD$ Countdown\n" +
 		"T:Mode$ CountdownZero | ValidCard$ Card.Self | Execute$ InevitableDoomDestroy\n" +
 		"SVar:InevitableDoomDestroy$ Destroy | Affected$ Card.PlayerCreaturesAtSourceLocation\n" +
 		"A:AB$ RaiseCountdown | Cost$ SacHere<1:Creature+NonToken> | Cost$ SacHere<1:Creature+NonToken+Power>3> | Activator$ Any | Amount$ 1 | AlternativeAmount$ 2"),

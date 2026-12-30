@@ -2407,6 +2407,34 @@ func test_graveyard_selection_offers_ordinary_and_tracked_exile_cards() -> bool:
 	return assert_test_equal(viewer_cards, [ordinary],
 		"Moving the tracked exile must leave natural discard as the only graveyard-view card")
 
+func test_countdown_display_updates_independently_of_artifact_durability() -> bool:
+	var doom: CardData = createCardFromName("Inevitable Doom", GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	doom.is_facedown = false
+	var view: Card = game.game_view.get_card_view(doom)
+	view.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(view)
+	var popup_card: Card2D = popup.card_in_popup
+	await test_runner.get_tree().process_frame
+	if not assert_test_true(view.card_2d._display_value_panel.visible and popup_card._display_value_panel.visible
+			and view.card_2d._display_value_label.text == "CD 1"
+			and popup_card._display_value_label.text == "CD 1"
+			and view.power_value.text == "3" and popup_card.power_label.text == "3",
+			"Countdown and Artifact durability must both be visible on the card and popup"):
+		return false
+	await EffectFactory.execute_effect(EffectType.Type.RAISE_COUNTDOWN, {"Amount": 2}, doom, game)
+	if not assert_test_true(view.card_2d._display_value_label.text == "CD 3"
+			and popup_card._display_value_label.text == "CD 3" and view.power_value.text == "3",
+			"Raising Countdown must update both displays without changing durability"):
+		return false
+	await game.trigger_phase("BeginningOfTurn")
+	if not assert_test_true(view.card_2d._display_value_label.text == "CD 2"
+			and popup_card._display_value_label.text == "CD 2" and view.power_value.text == "2",
+			"Beginning of turn must update Countdown and durability independently"):
+		return false
+	popup.hide_popup()
+	return true
+
 func _assert_display_state(small_card: Card2D, popup_card: Card2D, small_text: String, popup_text: String,
 		small_pending: bool, popup_pending: bool, phase: String) -> bool:
 	if not assert_test_equal(small_card._display_value_label.text, small_text,
@@ -2777,6 +2805,27 @@ func test_adventure_failed_combat_entry_retries_without_active_run_menu_exit() -
 	await test_runner.get_tree().process_frame
 	AdventureRunAL.state = previous_state
 	return passed
+
+func test_opponent_soulfire_and_pendulum_display() -> bool:
+	var ui: GameUI = game.game_view.game_ui
+	if not assert_test_true(ui.opponent_resources.text == "Opponent Soulfire: 6  Shield: 0"
+			and not ui.opponent_power_status.visible,
+			"A regular opponent must display its Soulfire and no pendulum"):
+		return false
+	var encounter := EncounterDeckList.new()
+	encounter.starting_soulfire = 12
+	encounter.power_type = "Pendulum"
+	game.game_data.configure_encounter(encounter)
+	if not assert_test_true(ui.opponent_resources.text == "Opponent Soulfire: 12  Shield: 0"
+			and ui.opponent_power_status.visible and ui.opponent_power_status.text == "Pendulum: Left",
+			"ClockerMaster must display its starting Soulfire and pendulum"):
+		return false
+	game.game_data.advance_opponent_power()
+	game.game_data.opponent_shield.value = 2
+	game.game_data.damage_opponent(3)
+	return assert_test_true(ui.opponent_power_status.text == "Pendulum: Middle"
+			and ui.opponent_resources.text == "Opponent Soulfire: 11  Shield: 0",
+			"The UI must follow pendulum movement and shield-first damage")
 
 func test_progression_combat_bars_and_soulfire_labels() -> bool:
 	var previous_state: AdventureRunState = AdventureRunAL.state
@@ -8013,6 +8062,37 @@ func test_hand_group_distinguishes_printed_and_acquired_keywords() -> bool:
 	return assert_test_false(first.is_equal(second),
 		"Cards with identical mechanics but different keyword text must not share one hand view")
 
+func test_corrupted_popup_reminder_updates_with_keyword() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Corrupted view fixture\nTypes:Creature\nPower:1\nToughness:1")
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_OPPONENT_CAMP, false)
+	var card: Card = game.game_view.get_card_view(data)
+	if not assert_test_not_null(card, "Fixture must have a battlefield view"):
+		return false
+	card.setFlip(true)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	CardModifier.modify_card(data, "keyword", {"keyword": "Corrupted"}, "Permanent", game.runtime)
+	await game.get_tree().create_timer(0.4).timeout
+	if not assert_test_equal(popup.keyword_panels.size(), 1, "Corrupted must display one reminder"):
+		popup.hide_popup()
+		return false
+	var panel: KeywordPanel = popup.keyword_panels[0] as KeywordPanel
+	if not assert_test_true(panel != null and panel.is_visible_in_tree()
+			and panel.keyword_title.text == "Corrupted"
+			and panel.description_text.text.contains("printed cost")
+			and panel.description_text.text.contains("leaves play")
+			and panel.description_text.text.contains("graveyard"),
+			"Corrupted's reminder must explain its bonus, removal and reward"):
+		popup.hide_popup()
+		return false
+	data.remove_keyword("Corrupted")
+	await game.get_tree().create_timer(0.4).timeout
+	var passed: bool = assert_test_true(popup.keyword_panels.is_empty(),
+		"Removing Corrupted must remove its reminder from an open popup")
+	popup.hide_popup()
+	return passed
+
 func test_survivor_popup_reminder_updates_after_capture() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Synthetic view Survivor\nTypes:Creature\nPower:3\nToughness:3\nK:Survivor")
@@ -8352,6 +8432,107 @@ func test_card_badges_opponent_creatures_and_noncreatures() -> bool:
 	data.current_zone = GameZone.e.HAND_AGGRO
 	return assert_test_false(card.cost_badge.visible or card.stats_badge.visible, "Face-down opponent hands must not reveal badges")
 
+func test_corrupted_illustration_updates_all_card_presentations() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Illustration fixture\nTypes:Creature\nPower:2\nToughness:3")
+	template.cardArt = _location_background_test_texture(Color.RED)
+	var data: CardData = game.runtime.createCardData(template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var card: Card = game.game_view.get_card_view(data)
+	card.setFlip(true)
+	var standalone: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
+	standalone.set_card(data)
+	game.add_child(standalone)
+	var small: Card2D_Small = preload("res://Shared/scenes/Card2D_Small.tscn").instantiate()
+	game.add_child(small)
+	small.set_card(card)
+	var popup: CardPopupManager = game.player_control.card_popup_manager
+	popup.show_card_popup(card)
+	var popup_card: Card2D = popup.card_in_popup
+	var views: Array[Card2D] = [card.card_2d, standalone, popup_card]
+	data._keywords.append("Corrupted")
+	data.dirty_data.emit()
+	for view: Card2D in views:
+		if not assert_test_true(view.card_art.modulate.is_equal_approx(Color(0.82, 0.82, 0.82))
+				and view.compact_card_art.modulate == view.card_art.modulate
+				and view.background.modulate == Color.WHITE
+				and view.name_label.modulate == Color.WHITE,
+				"Corrupted must tint both art layouts, not the card frame or text"):
+			return false
+	if not assert_test_true(small.card_art.modulate.is_equal_approx(Color(0.82, 0.82, 0.82))
+			and small.card_name.modulate == Color.WHITE,
+			"The small card presentation must tint only its illustration"):
+		return false
+	var new_art: Texture2D = _location_background_test_texture(Color.BLUE)
+	data.cardArt = new_art
+	for view: Card2D in views:
+		if not assert_test_true(view.card_art.texture == new_art and view._previous_art != null
+				and view._previous_art.modulate == view.card_art.modulate,
+				"Art replacement must keep both crossfade layers corrupted"):
+			return false
+		view.art_fade_tween.pause()
+		view.art_fade_tween.custom_step(0.15)
+		if not assert_test_true(is_equal_approx(view.card_art.self_modulate.a, 0.5)
+				and is_equal_approx(view._previous_art.self_modulate.a, 0.5),
+				"Tinting must not interfere with art fade opacity"):
+			return false
+	if not assert_test_true(small.card_art.texture == new_art,
+			"The small presentation must observe art changes independently"):
+		return false
+	data._keywords.erase("Corrupted")
+	data.dirty_data.emit()
+	for view: Card2D in views:
+		if not assert_test_true(view.card_art.modulate == Color.WHITE
+				and view.compact_card_art.modulate == Color.WHITE
+				and view._previous_art.modulate == Color.WHITE,
+				"Removing Corrupted during a fade must restore both illustrations"):
+			return false
+	if not assert_test_equal(small.card_art.modulate, Color.WHITE,
+			"Removing Corrupted must also restore the small presentation"):
+		return false
+	popup.hide_popup()
+	return true
+
+func test_illustration_treatments_compose_and_rebind() -> bool:
+	var first := CardData.new()
+	first.cardArt = _location_background_test_texture(Color.RED)
+	first._keywords.append("Corrupted")
+	var second := CardData.new()
+	second.cardArt = _location_background_test_texture(Color.BLUE)
+	var view: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
+	game.add_child(view)
+	view.set_card(first)
+	view.illustration_treatments.set_tint(&"test:blue", Color(0.5, 0.75, 1.0, 0.1))
+	if not assert_test_true(view.card_art.modulate.is_equal_approx(Color(0.41, 0.615, 0.82))
+			and view.card_art.self_modulate.a == 1.0,
+			"Independent treatments must multiply without affecting opacity"):
+		return false
+	view.illustration_treatments.remove_tint(&"test:blue")
+	if not assert_test_true(view.card_art.modulate.is_equal_approx(Color(0.82, 0.82, 0.82)),
+			"Removing an unrelated treatment must preserve Corrupted"):
+		return false
+	view.illustration_treatments.set_tint(&"test:blue", Color(0.5, 0.75, 1.0))
+	view.set_card(second)
+	if not assert_test_true(view.card_art.texture == second.cardArt
+			and view.card_art.modulate.is_equal_approx(Color(0.5, 0.75, 1.0))
+			and not first.dirty_data.is_connected(view._on_card_data_changed)
+			and not first.art_changed.is_connected(view._on_card_data_changed),
+			"Rebinding must remove the old keyword tint and unsubscribe from the old card"):
+		return false
+	view.illustration_treatments.remove_tint(&"test:blue")
+	if not assert_test_equal(view.card_art.modulate, Color.WHITE,
+			"Removing the last treatment must restore the illustration"):
+		return false
+	game.remove_child(view)
+	second._keywords.append("Corrupted")
+	second.cardArt = first.cardArt
+	game.add_child(view)
+	if not assert_test_true(view.card_art.modulate.is_equal_approx(Color(0.82, 0.82, 0.82))
+			and view.card_art.texture == first.cardArt,
+			"Re-entering the tree must refresh changes made while detached"):
+		return false
+	view.queue_free()
+	return true
+
 func test_art_fallback_and_replacement() -> bool:
 	var data := CardData.new()
 	var display: Card2D = preload("res://Shared/scenes/Card2D.tscn").instantiate()
@@ -8501,6 +8682,15 @@ func test_independent_power_toughness_display_and_bonuses() -> bool:
 		return false
 	if not assert_test_equal(standalone.toughness_label.get_theme_color("font_color"), Color.GREEN, "Increased toughness must have its own green stat color"):
 		return false
+	if not assert_test_equal(card.life_value.modulate, Color.GREEN, "Undamaged life above base toughness must be green"):
+		return false
+	data.receiveDamage(1)
+	if not assert_test_true(card.life_value.text == "6" and card.life_value.modulate == Color.RED,
+			"Damage must take precedence even when remaining life is above base toughness"):
+		return false
+	data.heal(1)
+	if not assert_test_equal(card.life_value.modulate, Color.GREEN, "Healing all damage must restore the boosted life color"):
+		return false
 	data.receiveDamage(3)
 	if not assert_test_equal(card.life_value.text, "4", "Remaining life must use effective toughness minus marked damage"):
 		return false
@@ -8541,7 +8731,8 @@ func test_modified_stat_colors_in_2d_and_3d() -> bool:
 			return false
 		if not assert_test_equal(card.power_value.modulate, Color.WHITE if difference == 0 else changed_color, "3D power must compare against original power independently of life"):
 			return false
-		if not assert_test_equal(card.life_value.modulate, Color.WHITE, "Full life must remain neutral relative to current power, including with buffs and debuffs"):
+		if not assert_test_equal(card.life_value.modulate, Color.GREEN if difference > 0 else Color.WHITE,
+				"Undamaged life must be green above base toughness and otherwise neutral"):
 			return false
 	CardModifier.modify_card(data, "power_boost", {"amount": 2}, "EndOfTurn")
 	data.receiveDamage(1)
@@ -8744,7 +8935,7 @@ func test_combat_life_display_waits_for_strike_but_effect_damage_is_immediate() 
 	}, attacker, game)
 	if not assert_test_equal(defender.damage, 3, "Combat damage must immediately reach the authoritative model"):
 		return false
-	if not assert_test_true(card.life_value.text == "10" and card.life_value.modulate == Color.WHITE, "Life and its damage color must not reveal combat damage before the strike"):
+	if not assert_test_true(card.life_value.text == "10" and card.life_value.modulate == Color.GREEN, "Boosted life must stay green and not reveal combat damage before the strike"):
 		return false
 	await EffectFactory.execute_effect(EffectType.Type.DEAL_DAMAGE, {
 		"Targets": [defender], "NumDamage": 1, "Cause": "Effect"

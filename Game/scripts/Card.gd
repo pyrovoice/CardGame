@@ -244,7 +244,11 @@ func _update_badges() -> void:
 		else Card2D.stat_color(cardData.power, cardData.get_stat_display_reference("power"), Color.WHITE)
 	var displayed_life: int = cardData.get_remaining_life(pending_combat_damage) if in_play else int(cardData.toughness)
 	life_value.text = (str(displayed_life) if in_play else cardData.get_printed_stat_text("toughness")) + (" D" + str(cardData.durability) if is_artifact and is_creature else "")
-	life_value.modulate = Card2D.stat_color(displayed_life, cardData.toughness if in_play else cardData.get_original_stat("toughness"), Color.WHITE)
+	if in_play:
+		life_value.modulate = Color.RED if displayed_life < cardData.toughness else (
+			Color.GREEN if cardData.toughness > cardData.get_stat_display_reference("toughness") else Color.WHITE)
+	else:
+		life_value.modulate = Card2D.stat_color(displayed_life, cardData.get_original_stat("toughness"), Color.WHITE)
 	stats_separator.visible = not artifact_only
 	life_value.visible = not artifact_only
 	var badge_font: Font = power_value.font if power_value.font else ThemeDB.fallback_font

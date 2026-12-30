@@ -37,6 +37,12 @@ func load_deck_from_file(path: String) -> bool:
 			push_error("DeckConfig: invalid archetype_power in '%s'" % path)
 			return false
 		archetype_power = data["archetype_power"].duplicate(true)
+		var parameters: Dictionary = archetype_power["effect_parameters"]
+		if parameters.has("NumCard"):
+			if not _is_valid_count(parameters["NumCard"]):
+				push_error("DeckConfig: invalid archetype power NumCard in '%s'" % path)
+				return false
+			parameters["NumCard"] = int(parameters["NumCard"])
 
 	# Build separately so a malformed file never replaces the previous configuration.
 	var building_data: PlayerDeckBuildingData = PlayerDeckBuildingData.new()

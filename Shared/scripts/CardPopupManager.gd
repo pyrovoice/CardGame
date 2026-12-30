@@ -111,7 +111,7 @@ func _refresh_inspected_card() -> void:
 	card_in_popup.background.visible = not hidden
 	_card_back.visible = hidden
 	if hidden:
-		card_in_popup.cardData = null
+		card_in_popup.set_card(null)
 		return
 	card_in_popup.set_card(_inspected_card)
 	get_tree().create_timer(0.3).timeout.connect(_show_current_keywords.bind(_popup_revision))

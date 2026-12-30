@@ -336,13 +336,6 @@ func _resolve_strike(attacker: CardData, targets: Array[CardData], player_side: 
 		await _game.event_resolver.resolve(event, _game)
 		if _game.is_gameplay_cancelled() or not _combat_revision_is_current(location_index, expected_revision, expected_generation):
 			break
-		for record: Dictionary in event.result.events:
-			if record.get("event_type") != EffectType.Type.DEAL_DAMAGE or record.get("source") != attacker:
-				continue
-			var data: Dictionary = record.get("data", {})
-			var damaged: CardData = data.get("target")
-			if damaged and data.get("amount", 0) > 0 and "Corrupted" in damaged.keywords:
-				CorruptedKeyword.on_combat_received(damaged, attacker, _game)
 		await _resolve_trample(event, target, player_side, location_index)
 	if not _game.is_gameplay_cancelled() and _combat_revision_is_current(location_index, expected_revision, expected_generation):
 		await _game.emit_game_event(TriggeredAbility.GameEventType.STRIKE, attacker)

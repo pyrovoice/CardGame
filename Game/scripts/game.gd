@@ -246,7 +246,11 @@ func _ready() -> void:
 		game_data.opponentDeckList.deck_cards = DeckCoordinator.build_default_opponent_deck()
 		# TODO: Replace with encounter selection once one exists; Necromancer is the only encounter for now.
 		var encounter_path: String = AdventureRunState.ENCOUNTER_PATH
-		game_data.encounter_deck_list = EncounterDeckList.load_from_file(encounter_path)
+		var encounter: EncounterDeckList = EncounterDeckList.load_from_file(encounter_path)
+		if not encounter:
+			push_error("Game: could not load encounter " + encounter_path)
+			return
+		game_data.configure_encounter(encounter)
 		# Register persistent archetype abilities
 		ArchetypeEffectLibrary.create_and_register(DeckConfigAL.current_archetype_power, runtime)
 	else:

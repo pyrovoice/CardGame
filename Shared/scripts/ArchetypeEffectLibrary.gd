@@ -28,7 +28,11 @@ static func create_abilities(configuration: Dictionary) -> Array[LingeringEffect
 
 	var source: CardData = CardData.new()
 	source.cardName = source_name
+	source.playerControlled = true
+	source.playerOwned = true
 	var ability: LingeringEffect = LingeringEffect.new(source, trigger_value, effect_type)
+	ability.controller = Effect.GameEventScript.Owner.PLAYER
+	ability.source_controller = Effect.GameEventScript.Owner.PLAYER
 	ability.one_shot = configuration["one_shot"]
 	ability.exhausts_on_use = configuration["exhausts_on_use"]
 	ability.refreshes_on_turn_start = configuration["refreshes_on_turn_start"]

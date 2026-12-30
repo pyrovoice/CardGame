@@ -442,6 +442,8 @@ func _apply_modification_layers(property_name: String, base_value):
 		if effect.property_name == property_name and effect.modification_type == TemporaryEffect.ModificationType.ADDITIVE:
 			result = _apply_additive_effect(result, effect)
 	if result is int:
+		if property_name in ["power", "toughness"]:
+			result += KeywordRegistry.stat_bonus(self, property_name)
 		for ability: StaticAbility in static_abilities:
 			result += ability.stat_bonus(property_name)
 	
@@ -717,6 +719,7 @@ func _on_end_of_turn(event_card_data: CardData = null):
 func _on_zone_changed(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
 	if GameZone.is_in_play(from_zone) and not GameZone.is_in_play(to_zone):
 		clear_non_permanent_temporary_effects()
+		remove_keyword("Corrupted")
 		x_value = 0
 
 func has_temporary_effects() -> bool:

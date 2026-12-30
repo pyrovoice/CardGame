@@ -35,7 +35,7 @@ func _init(runtime: MatchRuntime) -> void:
 func result() -> Result:
 	if _data.player_life.value <= 0:
 		return Result.DEFEAT
-	if _data.player_points.value >= 6:
+	if _data.opponent_soulfire.value <= 0:
 		return Result.VICTORY
 	return Result.ONGOING
 
@@ -219,6 +219,9 @@ func advance_capture() -> void:
 	var lieutenant: LieutenantData = _data.get_lieutenant_data_by_role(_lieutenant_role(pending.index))
 	if pending.player_won:
 		_data.add_player_points(1)
+		var damage: int = _data.opponent_power.player_capture_damage(pending.index) \
+			if _data.opponent_power else 1
+		_data.damage_opponent(damage)
 		if lieutenant:
 			lieutenant.reset_since_last_conquest()
 			lieutenant.player_wins += 1
