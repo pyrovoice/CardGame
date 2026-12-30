@@ -1,0 +1,8 @@
+Name:Curse of the Necromancer
+Color:Black
+ManaCost:1
+Rarity:Uncommon
+Types:Relic Aura
+CardText: Enchant Creature
+Enchanted creature has -3 power. 
+When enchanted creature strikes, destroy this card.

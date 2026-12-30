@@ -1,0 +1,7 @@
+Name:Aura of Neutralization
+Color:White
+ManaCost:1
+Rarity:Uncommon
+Types:Relic Aura
+CardText: Enchant Creature
+Enchanted creature has -3 power. It cannot fight while it's power is 3 or less
