@@ -80,6 +80,7 @@ func make_request(source: CardData, game: MatchRuntime, context: Dictionary = {}
 	var request: SelectionRequest = SelectionRequest.new().with_pool(candidates) \
 		.with_count(constraints["max"]).with_min_count(constraints["min"]).with_max_count(constraints["max"]) \
 		.with_description(description).with_context(role).with_source_card(source)
+	request.with_display_counts(constraints["min"], constraints["display_max"])
 	request.result_parameters = constraints["parameters"]
 	if casting:
 		request.with_casting_card(source)

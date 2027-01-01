@@ -2,12 +2,17 @@ extends RefCounted
 class_name ResolutionContext
 
 const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+const PaidCostScript = preload("res://Shared/scripts/Abilities/Events/PaidCost.gd")
 
 var remembered_cards: Array[CardData] = []
 var previous_result: OperationResult = OperationResult.new()
 var lineage: Array[ReplacementEffect] = []
 var event_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED
 var owner_role: String = ""
+var paid_cost: PaidCostScript
+var paid_card: CardData
+var iteration_entry: Dictionary = {}
+var preserve_null_cast_source: bool = false
 # Shared by snapshots so suspended and queued work observes the same cancellation.
 var cancellation: InteractionCoordinator.CancellationScope
 
@@ -34,7 +39,23 @@ func snapshot() -> ResolutionContext:
 	copy.lineage = lineage.duplicate()
 	copy.event_owner = event_owner
 	copy.owner_role = owner_role
+	copy.paid_cost = paid_cost
+	copy.paid_card = paid_card
+	copy.iteration_entry = iteration_entry.duplicate(true)
+	copy.preserve_null_cast_source = preserve_null_cast_source
 	copy.cancellation = cancellation
+	return copy
+
+func for_trigger() -> ResolutionContext:
+	var copy := ResolutionContext.new()
+	copy.paid_cost = paid_cost
+	copy.paid_card = paid_card
+	copy.cancellation = cancellation
+	return copy
+
+func for_queued_continuation() -> ResolutionContext:
+	var copy: ResolutionContext = snapshot()
+	copy.lineage.clear()
 	return copy
 
 ## Capture one instruction's bindings, then project them onto fresh arguments.

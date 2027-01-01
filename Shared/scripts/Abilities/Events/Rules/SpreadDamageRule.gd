@@ -14,18 +14,33 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		push_error("SpreadDamageEvent: invalid location or damage count")
 		application_succeeded = false
 		return []
-	var opposing_player_side: bool = event.eventOwner == Owner.OPPONENT
+	var controller_is_player: bool = event.eventOwner == Owner.PLAYER
+	var opposing_player_side: bool = not controller_is_player
 	var zones: Array[GameZone.e] = [
 		GameZone.combat_zone_for(index, opposing_player_side),
 		GameZone.camp_zone_for(index, opposing_player_side),
+		GameZone.combat_zone_for(index, controller_is_player),
+		GameZone.camp_zone_for(index, controller_is_player),
 	]
+	# Legacy SpreadDamage cards implicitly target opposing creatures.
+	var valid_cards: String = str(event.parameters.get("ValidCards", "Creature.OppCtrl"))
+	var filter: CardFilter.Compiled = CardFilter.compile(valid_cards)
+	if filter == null:
+		application_succeeded = false
+		return []
 	var hit_targets: Array[CardData] = []
 	for hit_index: int in range(hit_count):
-		var candidates: Array[CardData] = []
+		var battlefield_cards: Array[CardData] = []
 		for zone: GameZone.e in zones:
-			for card: CardData in game_context.data.get_cards_in_zone(zone):
-				if card.hasType(CardData.CardType.CREATURE) and card.get_remaining_life() > damage:
-					candidates.append(card)
+			battlefield_cards.append_array(game_context.data.get_cards_in_zone(zone))
+		var matching_cards: Array[CardData] = filter.select(
+			battlefield_cards, event.source, null,
+			{"controller_is_player": controller_is_player})
+		var candidates: Array[CardData] = []
+		for card: CardData in matching_cards:
+			if card.hasType(CardData.CardType.CREATURE) \
+					and card.get_remaining_life() > damage:
+				candidates.append(card)
 		if candidates.is_empty():
 			var life_damage: GameEventScript = event.child_event(EffectType.Type.DEAL_DAMAGE, {
 				"Affected": "OpponentLife",

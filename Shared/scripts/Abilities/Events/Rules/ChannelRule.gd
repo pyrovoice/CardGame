@@ -30,6 +30,6 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	game_context.game_data.channeling_remaining.value -= 1
 	game_context.game_data.add_gold(1)
 	applied_data = {"origin_zone": GameZone.e.HAND_PLAYER, "target": card}
-	await game_context.emit_game_event(TriggeredAbility.GameEventType.CARD_CHANNELED, card)
+	await emit_game_event(game_context, TriggeredAbility.GameEventType.CARD_CHANNELED, card)
 	game_context.unregister_card_abilities(card)
 	return [card]

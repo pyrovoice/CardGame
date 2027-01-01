@@ -27,7 +27,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	applied_data = {"amount": damage_before - target.getDamage(), "target": target}
 	applied_data["presentation"] = {"card": target, "text": "+" + str(heal_amount), "color": Color.GREEN}
 	if target.getDamage() < damage_before:
-		await game_context.emit_game_event(TriggeredAbility.GameEventType.CARD_HEALED, target, {
+		await emit_game_event(game_context, TriggeredAbility.GameEventType.CARD_HEALED, target, {
 			"source": event.source, "cause": event.parameters.get("Cause", "Effect"),
 			"eventOwner": event.eventOwner,
 			"requested_amount": requested_amount,

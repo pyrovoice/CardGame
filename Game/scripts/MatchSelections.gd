@@ -1,6 +1,8 @@
 extends RefCounted
 class_name MatchSelections
 
+const TARGET_BINDINGS: String = "_TargetBindings"
+
 class SelectionResult:
 	var status: OperationResult.Status
 	var cards: Array[CardData] = []
@@ -12,7 +14,7 @@ class SelectionResult:
 		status = p_status
 		cards = p_cards.duplicate()
 
-class SpellTargetBindings:
+class TargetBindings:
 	var _selection: SelectionResult
 	var status: OperationResult.Status:
 		get:
@@ -41,6 +43,24 @@ class SpellTargetBindings:
 		target_groups = p_target_groups.duplicate(true)
 		target_parameters = p_target_parameters.duplicate(true)
 
+	func append(other: TargetBindings) -> void:
+		targets.append_array(other.targets)
+		source_targets.append_array(other.source_targets)
+		target_groups.append_array(other.target_groups)
+		target_parameters.append_array(other.target_parameters)
+
+	func parameters_for(index: int) -> Dictionary:
+		var result: Dictionary = {}
+		if index < target_groups.size():
+			if index < target_parameters.size():
+				result = target_parameters[index].duplicate(true)
+			result["Targets"] = target_groups[index].duplicate()
+		elif index < targets.size() and targets[index]:
+			result["Targets"] = [targets[index]]
+		if index < source_targets.size() and source_targets[index]:
+			result["PowerSourceTarget"] = source_targets[index]
+		return result
+
 # Comprehensive selection data structure for pre-specifying all card play choices
 class CardPlaySelections:
 	var additional_cost_selections: Array[CardData] = []  # Cards to sacrifice/pay additional costs (deprecated - use specific arrays)
@@ -52,6 +72,7 @@ class CardPlaySelections:
 	var spell_target_parameters: Array[Dictionary] = []
 	var ability_targets: Array[CardData] = []
 	var ability_source_targets: Array[CardData] = []
+	var ability_target_groups: Array = []
 	var ability_target_parameters: Array[Dictionary] = []
 	## Distinguishes a deliberately empty target set from an unfilled selection.
 	var ability_targets_chosen: bool = false
@@ -90,4 +111,9 @@ class CardPlaySelections:
 				activation_cost_option >= 0 or
 				sacrifice_targets.size() > 0 or
 				spell_targets.size() > 0 or
-				spell_source_targets.size() > 0)
+				spell_source_targets.size() > 0 or
+				spell_target_groups.size() > 0 or
+				ability_targets.size() > 0 or
+				ability_source_targets.size() > 0 or
+				ability_target_groups.size() > 0 or
+				ability_targets_chosen)

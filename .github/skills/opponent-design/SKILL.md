@@ -49,12 +49,14 @@ Preserve compatible existing opponent logic where possible.
   turn. Capturing that location removes it first.
 - **Necromancer's Hand** is a zero-cost Free spell played after the Lieutenants.
   It creates a lingering effect at the location with the highest total power of
-  Necromancer-controlled creatures. If the Necromancer deals more actual combat damage to that location
-  than the player, it steals up to three random cards from the player's graveyard
+  Necromancer-controlled creatures. If the Necromancer wins combat at that location,
+  it steals up to three random cards from the player's graveyard
   before capture cleanup. It expires after combat or at end of turn. Lingering
   effects remain at their location through capture unless they explicitly say
   otherwise; they are visible but aren't permanents and cannot be affected or
   counted by other effects.
+- The combat winner is determined by all damage dealt to each side of the
+  location after that combat starts, including damage from effects.
 
 ## Capture incentives
 

@@ -155,17 +155,18 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	var columns: int = maxi(_entries_end(player_entries), _entries_end(opponent_entries))
 	if columns > 0 and on_strikes_start.is_valid():
 		on_strikes_start.call()
+	var first_strike_eligible: Array[CardData] = []
+	for card: CardData in player_cards + opponent_cards:
+		if card.has_keyword("First Strike"):
+			first_strike_eligible.append(card)
 	var first_strike_cards: Array[CardData] = []
-	var has_first_strike: bool = player_cards.any(
-		func(card: CardData) -> bool: return card.has_keyword("First Strike")) \
-		or opponent_cards.any(func(card: CardData) -> bool: return card.has_keyword("First Strike"))
-	if has_first_strike:
+	if not first_strike_eligible.is_empty():
 		var no_prior_strikes: Array[CardData] = []
 		_game.presentation.begin_combat()
 		_game.state_based_defer_depth += 1
 		first_strike_cards = await _resolve_strike_phase(
 			player_entries, opponent_entries, player_zone, location_index,
-			initial_reset_revision, initial_generation, true, no_prior_strikes)
+			initial_reset_revision, initial_generation, true, first_strike_eligible, no_prior_strikes)
 		await _game.presentation.finish_combat()
 		_game.state_based_defer_depth -= 1
 		if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
@@ -190,7 +191,7 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	_game.state_based_defer_depth += 1
 	await _resolve_strike_phase(
 		player_entries, opponent_entries, player_zone, location_index,
-		initial_reset_revision, initial_generation, false, first_strike_cards)
+		initial_reset_revision, initial_generation, false, first_strike_eligible, first_strike_cards)
 	await _game.presentation.finish_combat()
 	_game.state_based_defer_depth -= 1
 	if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
@@ -235,7 +236,7 @@ func _creatures_in_combat_zone(zone: GameZone.e) -> Array[CardData]:
 func _resolve_strike_phase(player_entries: Array[Dictionary], opponent_entries: Array[Dictionary],
 		player_zone: GameZone.e, location_index: int, expected_revision: int,
 		expected_generation: int, first_strike_phase: bool,
-		already_struck: Array[CardData]) -> Array[CardData]:
+		first_strike_eligible: Array[CardData], already_struck: Array[CardData]) -> Array[CardData]:
 	var struck: Array[CardData] = []
 	var columns: int = maxi(_entries_end(player_entries), _entries_end(opponent_entries))
 	for column: int in range(columns):
@@ -245,7 +246,7 @@ func _resolve_strike_phase(player_entries: Array[Dictionary], opponent_entries: 
 		var player_entry: Dictionary = _entry_at_column(player_entries, column)
 		if not player_entry.is_empty():
 			var player_card: CardData = player_entry["card"]
-			if player_card.has_keyword("First Strike") == first_strike_phase \
+			if (not first_strike_phase or player_card in first_strike_eligible) \
 					and player_card not in already_struck and player_card not in struck \
 					and _combat_entry_is_current(player_entry, location_index, true):
 				struck.append(player_card)
@@ -258,7 +259,7 @@ func _resolve_strike_phase(player_entries: Array[Dictionary], opponent_entries: 
 		var opponent_entry: Dictionary = _entry_at_column(opponent_entries, column)
 		if not opponent_entry.is_empty():
 			var opponent_card: CardData = opponent_entry["card"]
-			if opponent_card.has_keyword("First Strike") == first_strike_phase \
+			if (not first_strike_phase or opponent_card in first_strike_eligible) \
 					and opponent_card not in already_struck and opponent_card not in struck \
 					and _combat_entry_is_current(opponent_entry, location_index, false):
 				struck.append(opponent_card)

@@ -31,7 +31,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	card.dirty_data.emit()
 	applied_data = {"target": card, "amount": abs(card.countdown - before), "before": before, "after": card.countdown}
 	if card.countdown == 0:
-		await game_context.emit_game_event(TriggeredAbility.GameEventType.COUNTDOWN_REACHED_ZERO, card)
+		await emit_game_event(game_context, TriggeredAbility.GameEventType.COUNTDOWN_REACHED_ZERO, card)
 		var context: ResolutionContext = ResolutionContext.from_parameters(event.parameters).snapshot()
 		context.lineage.assign(active_lineage)
 		game_context.defer_countdown_sacrifice(card, context)

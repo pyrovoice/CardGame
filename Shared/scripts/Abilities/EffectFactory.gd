@@ -15,6 +15,7 @@ const IMPLEMENTATIONS: Dictionary = {
 	EffectType.Type.CREATE_DELAYED_EFFECT: preload("res://Shared/scripts/Abilities/Effects/CreateDelayedEffectEffect.gd"),
 	EffectType.Type.DRAW: preload("res://Shared/scripts/Abilities/Effects/DrawCardEffect.gd"),
 	EffectType.Type.ADD_TYPE: preload("res://Shared/scripts/Abilities/Effects/AddTypeEffect.gd"),
+	EffectType.Type.ADD_COLOR: preload("res://Shared/scripts/Abilities/Effects/AddColorEffect.gd"),
 	EffectType.Type.CHANGE_ART: preload("res://Shared/scripts/Abilities/Effects/ChangeArtEffect.gd"),
 	EffectType.Type.MOVE_CARD: preload("res://Shared/scripts/Abilities/Effects/MoveCardEffect.gd"),
 	EffectType.Type.SWITCH_POSITIONS: preload("res://Shared/scripts/Abilities/Effects/SwitchPositionsEffect.gd"),
@@ -31,6 +32,7 @@ const IMPLEMENTATIONS: Dictionary = {
 	EffectType.Type.RECYCLE: preload("res://Shared/scripts/Abilities/Effects/RecycleEffect.gd"),
 	EffectType.Type.CHANNEL: preload("res://Shared/scripts/Abilities/Effects/ChannelEffect.gd"),
 	EffectType.Type.REDUCE_COST: preload("res://Shared/scripts/Abilities/Effects/ReduceCostEffect.gd"),
+	EffectType.Type.INCREASE_COST: preload("res://Shared/scripts/Abilities/Effects/IncreaseCostEffect.gd"),
 	EffectType.Type.RELIC_DURABILITY_TICK: preload("res://Shared/scripts/Abilities/Effects/RelicDurabilityEffect.gd"),
 }
 const GENERIC_EFFECTS: Array[EffectType.Type] = [

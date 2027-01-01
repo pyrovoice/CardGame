@@ -6,7 +6,7 @@ const DslValidator = preload("res://Game/scripts/CardDslValidator.gd")
 const INVALID_DSL_META: StringName = &"_card_loader_invalid_dsl"
 const DELAYED_CONTROL_FIELDS: Array[String] = [
 	"Bind", "TriggerEvent", "Effect", "TriggerValid", "TriggerLocation", "LingeringText",
-	"Timing", "Recipient", "AmountFrom", "Lifetime", "RemoveOnCapture",
+	"Timing", "Recipient", "AmountFrom", "Lifetime", "RemoveOnCapture", "ResolutionCondition", "CancelTrigger",
 ]
 const PHASE_EVENTS: Dictionary = {
 	"EndOfTurn": TriggeredAbility.GameEventType.END_OF_TURN,
@@ -167,24 +167,36 @@ func parse_card_data(card_text: String) -> CardData:
 	if "Power" in properties:
 		var printed_power: String = properties["Power"]
 		card_data.power_is_x = printed_power.ends_with("X")
-		if card_data.power_is_x:
+		if printed_power.ends_with("*Paid.Sacrifices"):
+			var coefficient: String = printed_power.trim_suffix("*Paid.Sacrifices")
+			if not _is_unsigned_decimal(coefficient):
+				push_error("CardLoader: invalid Power on " + card_data.cardName)
+				return null
+			card_data.power_sacrifice_coefficient = int(coefficient)
+		elif card_data.power_is_x:
 			var coefficient: String = printed_power.left(-1)
 			if not coefficient.is_empty() and not _is_unsigned_decimal(coefficient):
 				push_error("CardLoader: invalid Power on " + card_data.cardName)
 				return null
 			card_data.power_x_coefficient = int(coefficient) if not coefficient.is_empty() else 1
-		if not card_data.power_is_x:
+		else:
 			card_data.power = int(properties["Power"])
 	if "Toughness" in properties:
 		var printed_toughness: String = properties["Toughness"]
 		card_data.toughness_is_x = printed_toughness.ends_with("X")
-		if card_data.toughness_is_x:
+		if printed_toughness.ends_with("*Paid.Sacrifices"):
+			var coefficient: String = printed_toughness.trim_suffix("*Paid.Sacrifices")
+			if not _is_unsigned_decimal(coefficient):
+				push_error("CardLoader: invalid Toughness on " + card_data.cardName)
+				return null
+			card_data.toughness_sacrifice_coefficient = int(coefficient)
+		elif card_data.toughness_is_x:
 			var coefficient: String = printed_toughness.left(-1)
 			if not coefficient.is_empty() and not _is_unsigned_decimal(coefficient):
 				push_error("CardLoader: invalid Toughness on " + card_data.cardName)
 				return null
 			card_data.toughness_x_coefficient = int(coefficient) if not coefficient.is_empty() else 1
-		if not card_data.toughness_is_x:
+		else:
 			card_data.toughness = int(properties["Toughness"])
 	
 	if "Color" in properties:
@@ -419,6 +431,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 				parameters["ValidCards"] = spaced_value
 			"ValidCard":
 				parameters["ValidCard"] = spaced_value
+			"ForEach":
+				parameters["ForEach"] = spaced_value
 			"TokenScript":
 				parameters["TokenScript"] = spaced_value
 			"NumCards":
@@ -457,6 +471,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 				parameters["Parameter"] = spaced_value.strip_edges()
 			"Types":
 				parameters["Types"] = spaced_value
+			"Colors":
+				parameters["Colors"] = spaced_value
 			"KW":
 				parameters["KW"] = spaced_value.strip_edges()
 			"Art":
@@ -590,6 +606,13 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 		return _invalid_delayed_dsl("unsupported Recipient$", card_data)
 	if controls.get("Lifetime", "OnceThisTurn") not in ["Once", "OnceThisTurn", "EndOfTurn"]:
 		return _invalid_delayed_dsl("unsupported Lifetime$", card_data)
+	if controls.get("CancelTrigger", "") not in ["", "EndOfTurn"]:
+		return _invalid_delayed_dsl("unsupported CancelTrigger$", card_data)
+	if controls.has("CancelTrigger") and trigger_name == "EndOfTurn":
+		return _invalid_delayed_dsl("CancelTrigger$ EndOfTurn requires a different primary trigger", card_data)
+	if controls.has("ResolutionCondition") and (trigger_name != "CombatCompleted" \
+			or controls["ResolutionCondition"] != "ControllerWonCombat"):
+		return _invalid_delayed_dsl("unsupported delayed ResolutionCondition$", card_data)
 	var remove_on_capture: String = str(controls.get("RemoveOnCapture", "False")).to_lower()
 	if remove_on_capture not in ["true", "false"]:
 		return _invalid_delayed_dsl("RemoveOnCapture$ requires True or False", card_data)
@@ -633,7 +656,9 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 		"Timing": controls.get("Timing", "Trigger"),
 		"Recipient": controls.get("Recipient", "Controller"),
 		"Lifetime": controls.get("Lifetime", ""),
+		"ResolutionCondition": controls.get("ResolutionCondition", ""),
 		"RemoveOnCapture": remove_on_capture == "true",
+		"CancelTrigger": controls.get("CancelTrigger", ""),
 		"BindingSpecifications": specs,
 	}
 	return {"effect_type": EffectType.Type.CREATE_DELAYED_EFFECT, "effect_parameters": parameters}
@@ -1783,6 +1808,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.toughness_is_x = original.toughness_is_x
 	copy.power_x_coefficient = original.power_x_coefficient
 	copy.toughness_x_coefficient = original.toughness_x_coefficient
+	copy.power_sacrifice_coefficient = original.power_sacrifice_coefficient
+	copy.toughness_sacrifice_coefficient = original.toughness_sacrifice_coefficient
 	copy._power = original._power
 	copy._toughness = original._toughness
 	copy.text_box = original.text_box

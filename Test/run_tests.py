@@ -46,7 +46,12 @@ EXPECTED_ERRORS = {
     ("controller", "test_reduce_cost_dsl_selector_and_duration_validation"): Counter({
         "ERROR: CardLoader: E: ReduceCost requires Defined$ LastDrafted or Affected$ Card.Remembered on Reduction DSL": 1,
         "ERROR: CardLoader: E: unsupported ReduceCost duration on Reduction DSL": 1,
-        "ERROR: CardLoader: E: UntilPlayed is only supported by ReduceCost on Reduction DSL": 1,
+        "ERROR: CardLoader: E: UntilPlayed is only supported by ReduceCost and IncreaseCost on Reduction DSL": 1,
+    }),
+    ("controller", "test_increase_cost_and_sacrifice_count_dsl_validation"): Counter({
+        "ERROR: CardLoader: E: unsupported IncreaseCost duration on Cost DSL": 1,
+        "ERROR: CardLoader: AC: SacrificePermanent cannot specify both Count and MinCount on Cost DSL": 1,
+        "ERROR: CardLoader: AC: unsupported additional cost field 'MaxCount 2' on Cost DSL": 1,
     }),
     ("controller", "test_lki_lingering_gold_fizzles_without_known_controller"): Counter({
         "ERROR: GameEvent: this operation requires an event owner": 1,

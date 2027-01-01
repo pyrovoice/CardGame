@@ -116,6 +116,25 @@ func participation_revision(card: CardData) -> int:
 ## Camp and Combat are location-relative participant selectors, not physical zones.
 func resolve_combat_selector(zone: GameZone.e, parameters: Dictionary,
 		card: CardData = null, destination: bool = false) -> GameZone.e:
+	if not destination and parameters.get("Origin", "") == "Hand.OpponentAtLocation":
+		var event_owner: int = int(parameters.get(
+			"eventOwner", GameEventScript.Owner.UNASSIGNED))
+		if not parameters.has("eventOwner"):
+			var view: SourceCardView = source_view()
+			if view:
+				event_owner = GameEventScript.Owner.PLAYER if view.player_controlled \
+					else GameEventScript.Owner.OPPONENT
+		if event_owner == GameEventScript.Owner.UNASSIGNED \
+				or event_owner not in GameEventScript.Owner.values():
+			push_error("Hand.OpponentAtLocation requires a controller")
+			return GameZone.e.UNKNOWN
+		if event_owner == GameEventScript.Owner.OPPONENT:
+			return GameZone.e.HAND_PLAYER
+		var index: int = source_location(parameters)
+		if index < 0 or index >= _game.game_data.lieutenant_datas.size():
+			push_error("Hand.OpponentAtLocation requires a source location")
+			return GameZone.e.UNKNOWN
+		return _game.game_data.lieutenant_datas[index].hand_zone
 	if not GameZone.is_camp_zone(zone) and not GameZone.is_combat_zone(zone):
 		return zone
 	var location: int = -1
@@ -164,6 +183,26 @@ func filter_cards(filter: String, cards: Array[CardData]) -> Array[CardData]:
 	return compiled.select_in_pool_order(cards, _source if has_source() else null)
 
 func affected_cards(parameters: Dictionary) -> Array[CardData]:
+	if parameters.get("Affected", "") == "StrongestOpponent":
+		var index: int = source_location(parameters)
+		if not has_source() or not valid_location(index):
+			push_error("StrongestOpponent requires a source location")
+			return []
+		var event_owner: int = int(parameters.get(
+			"eventOwner", GameEventScript.Owner.UNASSIGNED))
+		var controller_is_player: bool
+		if event_owner == GameEventScript.Owner.PLAYER:
+			controller_is_player = true
+		elif event_owner == GameEventScript.Owner.OPPONENT:
+			controller_is_player = false
+		else:
+			var view: SourceCardView = source_view()
+			if not view:
+				push_error("StrongestOpponent requires source controller information")
+				return []
+			controller_is_player = view.player_controlled
+		return strongest_opponent_at_location(parameters, index,
+			controller_is_player)
 	return Effect.resolve_affected(parameters, _source, _game)
 
 func resolved_targets(parameters: Dictionary) -> Array[CardData]:
@@ -195,14 +234,23 @@ func valid_location(index: int) -> bool:
 
 func strongest_opponent_at_location(parameters: Dictionary, index: int,
 		source_controller: bool) -> Array[CardData]:
+	var event_owner: int = int(parameters.get("eventOwner", GameEventScript.Owner.UNASSIGNED))
+	if event_owner == GameEventScript.Owner.PLAYER:
+		source_controller = true
+	elif event_owner == GameEventScript.Owner.OPPONENT:
+		source_controller = false
 	var pool: Array[CardData] = []
 	for zone: GameZone.e in [
 			GameZone.camp_zone_for(index, not source_controller),
-			GameZone.combat_zone_for(index, not source_controller)]:
+			GameZone.combat_zone_for(index, not source_controller),
+			GameZone.camp_zone_for(index, source_controller),
+			GameZone.combat_zone_for(index, source_controller)]:
 		pool.append_array(cards_for_effect(zone, parameters))
 	var candidates: Array[CardData] = CardFilter.select(
-		parameters.get("ValidCards", "Creature.OppCtrl"), pool, null, null,
+		parameters.get("ValidCards", "Creature.OppCtrl"), pool, _source, null,
 		{"controller_is_player": source_controller})
+	candidates = candidates.filter(
+		func(card: CardData) -> bool: return card.playerControlled != source_controller)
 	if candidates.is_empty():
 		return []
 	var strongest_power: int = candidates[0].power

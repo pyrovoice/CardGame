@@ -1,0 +1,15 @@
+Name:Kyodai Mamorigami
+ManaCost:0
+Types:Creature Mamorigami
+Power:2*Paid.Sacrifices
+Toughness:2*Paid.Sacrifices
+K:Trample
+K:Giant
+AC:$ SacrificePermanent | ValidCard$ Creature | MinCount 3
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Red
+SVar:Red$ SpreadDamage | NumCard$ 2 | NumDmg$ 1 | Location$ Source | ValidCards$ Creature.OppCtrl | ForEach$ Paid.Sacrifices.Colors.Red | SubAbility$ Green
+SVar:Green$ AddLocationShield | NumDmg$ 2 | Location$ Source | ForEach$ Paid.Sacrifices.Colors.Green | SubAbility$ Blue
+SVar:Blue$ Weaken | Affected$ StrongestOpponent | ValidCards$ Creature.OppCtrl | Pow$ 2 | Duration$ EndOfTurn | ForEach$ Paid.Sacrifices.Colors.Blue | SubAbility$ White
+SVar:White$ IncreaseCost | Origin$ Hand.OpponentAtLocation | ValidCard$ Card | Choice$ Random | Amount$ 2 | Duration$ UntilPlayed | ForEach$ Paid.Sacrifices.Colors.White
+CardTextSmall: Sacrifice at least 3 creatures. Gain effects for their colors.
+CardText: To play me, sacrifice at least 3 creatures. I gain +2/+2 for each creature sacrificed. When I enter, for each sacrificed creature: red Explode 2; green Shield 2; blue Weaken 2 the strongest opponent here until end of turn; white increase a random card in the opposing hand here by 2 until played. Multicolored creatures contribute each color.

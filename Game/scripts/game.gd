@@ -813,7 +813,7 @@ func _matches_card_filter(filter: String, possible_cards: Array[CardData] = [], 
 	var pool: Array[CardData] = possible_cards if not possible_cards.is_empty() else game_data.get_cards_in_play()
 	return CardFilter.select(filter, pool, source_card)
 
-func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[CardData] = []) -> MatchSelections.SpellTargetBindings:
+func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[CardData] = []) -> MatchSelections.TargetBindings:
 	return await casting.select_spell_targets(card_data, preselected_targets)
 
 func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: MatchSelections.CardPlaySelections, pay_cost: bool = true, destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:

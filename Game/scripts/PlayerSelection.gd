@@ -34,37 +34,28 @@ func try_select_card(card_data: CardData) -> bool:
 
 # Check if the current selection meets the requirement
 func _check_completion():
-	var req_min = request.effective_min()
-	var req_max = request.effective_max()
-	
-	# Optional permits declining, not an incomplete nonempty selection.
-	if request.is_optional:
-		is_complete = (selected_cards.is_empty() or selected_cards.size() >= req_min) \
-			and selected_cards.size() <= req_max
-		return
-	
-	# For exact match requirements (like "exactly 2 goblins")
-	is_complete = selected_cards.size() >= req_min and selected_cards.size() <= req_max
-	
-	# For sacrifice requirements, must be exact
-	if selection_type == "sacrifice":
-		is_complete = selected_cards.size() == request.count
+	is_complete = request.accepts(selected_cards)
 
-# Get a description of what's needed
+func get_count_description() -> String:
+	if not request.display_count_options.is_empty():
+		return " or ".join(request.display_count_options)
+	var minimum: int = request.display_min_count if request.display_min_count >= 0 else request.effective_min()
+	var maximum: int = request.display_max_count if request.display_min_count >= 0 else request.effective_max()
+	if maximum < 0:
+		return str(minimum) + "+"
+	if minimum == maximum:
+		return str(minimum)
+	if minimum == 0:
+		return "up to " + str(maximum)
+	return str(minimum) + " to " + str(maximum)
+
 func get_requirement_description() -> String:
-	var n = request.count
-	var card_filter = request.description if not request.description.is_empty() else "Any"
-	if (selection_type == "instruction_choice" or selection_type == "target") \
-			and request.effective_min() != request.effective_max():
-		var verb: String = "Target " if selection_type == "target" else "Choose "
-		if request.effective_min() == 0:
-			return verb + "up to " + str(request.effective_max()) + " " + card_filter
-		return verb + str(request.effective_min()) + " to " + str(request.effective_max()) + " " + card_filter
-	
+	var card_filter: String = request.description if not request.description.is_empty() else "Any"
+	var count_description: String = get_count_description()
 	match selection_type:
 		"sacrifice":
-			return "Sacrifice " + str(n) + " " + card_filter
+			return "Sacrifice " + count_description + " " + card_filter
 		"target":
-			return "Target " + str(n) + " " + card_filter
+			return "Target " + count_description + " " + card_filter
 		_:
-			return "Choose " + str(n) + " " + card_filter
+			return "Choose " + count_description + " " + card_filter

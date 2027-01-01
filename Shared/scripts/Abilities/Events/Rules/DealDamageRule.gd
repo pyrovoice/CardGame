@@ -56,5 +56,5 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		}
 		if event.eventOwner != Owner.UNASSIGNED:
 			details["controller_is_player"] = event.eventOwner == Owner.PLAYER
-		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, details)
+		await emit_game_event(game_context, TriggeredAbility.GameEventType.DAMAGE_DEALT, target, details)
 	return [target]

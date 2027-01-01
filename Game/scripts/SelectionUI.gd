@@ -11,6 +11,7 @@ signal cancel_pressed()
 func _ready():
 	validate_button.pressed.connect(_on_validate_pressed)
 	cancel_button.pressed.connect(_on_cancel_pressed)
+	cancel_button.disabled = false
 	hide()  # Hidden until a selection is started
 
 func link(manager: SelectionManager):
@@ -26,6 +27,7 @@ func link(manager: SelectionManager):
 func _on_selection_updated(description: String, can_validate: bool):
 	set_description(description)
 	set_validate_enabled(can_validate)
+	cancel_button.disabled = false
 
 func _on_validate_pressed():
 	validate_pressed.emit()

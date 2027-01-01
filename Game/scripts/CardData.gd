@@ -17,11 +17,6 @@ var goldCost: int
 var x_cost_count: int = 0
 var min_x: int = 0
 var max_x: int = -1
-var x_value: int = 0:
-	set(value):
-		if x_value != value:
-			x_value = value
-			dirty_data.emit()
 var colors: Array[CardColor] = []  # Colors this card belongs to (empty = colorless)
 var rarity: Rarity = Rarity.COMMON
 var durability: int = 3  # Artifact durability; decremented each turn while in play as an Artifact
@@ -47,14 +42,16 @@ var power_is_x: bool = false
 var toughness_is_x: bool = false
 var power_x_coefficient: int = 1
 var toughness_x_coefficient: int = 1
+var power_sacrifice_coefficient: int = 0
+var toughness_sacrifice_coefficient: int = 0
 var power: int:
 	get:
-		return power_for_x(x_value)
+		return power_for_x(0)
 	set(value):
 		_power = value
 var toughness: int:
 	get:
-		return _apply_modification_layers("toughness", x_value * toughness_x_coefficient if toughness_is_x else _toughness)
+		return _apply_modification_layers("toughness", 0 if toughness_is_x else _toughness)
 	set(value):
 		_toughness = value
 var text_box: String
@@ -106,6 +103,8 @@ var played_by_general: bool = false
 var casting_location: int = -1
 var hasAttackedThisTurn: bool = false  # Track if the card attacked this turn
 var temporary_effects: Array[TemporaryEffect] = []  # Track temporary effects applied to this card
+# Signed cost adjustments stored as reductions: a negative amount increases cost.
+# Shared IDs let the casting transaction consume exactly the adjustments it observed.
 var cost_reductions: Array[Dictionary] = []
 var _next_cost_reduction_id: int = 1
 var isToken = false
@@ -164,10 +163,11 @@ func is_equal(other: CardData) -> bool:
 	return true
 
 func _hand_group_state() -> Array:
-	return [cardName, goldCost, x_cost_count, min_x, max_x, x_value, colors, rarity,
+	return [cardName, goldCost, x_cost_count, min_x, max_x, colors, rarity,
 		durability, countdown, refresh_base, refresh_condition, refresh_event, refresh_player_filter,
 		refresh_remaining, is_extra_deck_slot, _types, _subtypes, _power, _toughness,
-		power_is_x, toughness_is_x, power_x_coefficient, toughness_x_coefficient, power, toughness,
+		power_is_x, toughness_is_x, power_x_coefficient, toughness_x_coefficient,
+		power_sacrifice_coefficient, toughness_sacrifice_coefficient, power, toughness,
 		text_box, text_box_small, spell_effects,
 		location_choice, general_timing, _keywords, printed_keywords, _legacy_elusive_normalized, additionalCosts,
 		castingConditions, location_background, playerControlled, playerOwned, lieutenant_role,
@@ -301,6 +301,9 @@ func add_cost_reduction(amount: int, duration: String) -> void:
 	_next_cost_reduction_id += 1
 	dirty_data.emit()
 
+func add_cost_increase(amount: int, duration: String) -> void:
+	add_cost_reduction(-amount, duration)
+
 func cost_reduction_ids(duration: String) -> Array[int]:
 	var result: Array[int] = []
 	for reduction: Dictionary in cost_reductions:
@@ -335,17 +338,12 @@ func get_stat_display_reference(stat: String) -> int:
 	if override != null:
 		return int(override)
 	if stat == "power" and power_is_x:
-		return x_value * power_x_coefficient
+		return 0
 	if stat == "toughness" and toughness_is_x:
-		return x_value * toughness_x_coefficient
+		return 0
 	return get_original_stat(stat)
 
 func get_printed_stat_text(stat: String) -> String:
-	if not GameZone.is_in_play(current_zone):
-		if stat == "power" and power_is_x:
-			return (str(power_x_coefficient) if power_x_coefficient != 1 else "") + "X"
-		if stat == "toughness" and toughness_is_x:
-			return (str(toughness_x_coefficient) if toughness_x_coefficient != 1 else "") + "X"
 	return str(power if stat == "power" else toughness)
 
 func _static_base_override(stat: String) -> Variant:
@@ -722,7 +720,6 @@ func _on_zone_changed(from_zone: GameZone.e, to_zone: GameZone.e) -> void:
 	if GameZone.is_in_play(from_zone) and not GameZone.is_in_play(to_zone):
 		remove_keyword("Frozen")
 		clear_non_permanent_temporary_effects()
-		x_value = 0
 
 func has_temporary_effects() -> bool:
 	"""Check if this card has any temporary effects"""

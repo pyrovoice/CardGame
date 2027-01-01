@@ -26,7 +26,16 @@ class Compiled:
 			return []
 		var result: Array[CardData] = []
 		for branch: Array in _branches:
+			var default_controller: Variant = evaluation.get("default_controller_is_player")
+			var explicit_controller: bool = false
+			for condition: Dictionary in branch:
+				for term: Dictionary in condition["terms"]:
+					if term["kind"] in ["YouCtrl", "You Control", "OppCtrl", "Opponent Control"]:
+						explicit_controller = true
 			for card: CardData in pool:
+				if default_controller != null and not explicit_controller \
+						and CardFilter._controller(card, candidate_view) != default_controller:
+					continue
 				var matches_branch: bool = true
 				for condition: Dictionary in branch:
 					if not CardFilter._matches_condition(card, condition, source, candidate_view, evaluation):

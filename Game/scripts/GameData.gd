@@ -39,6 +39,12 @@ func add_card_cost_reduction(card: CardData, amount: int, duration: String) -> v
 	card.add_cost_reduction(amount, duration)
 	cast_cost_discounts_changed.emit()
 
+func add_card_cost_increase(card: CardData, amount: int, duration: String) -> void:
+	if card not in _cards_with_cost_reductions:
+		_cards_with_cost_reductions.append(card)
+	card.add_cost_increase(amount, duration)
+	cast_cost_discounts_changed.emit()
+
 func clear_card_cost_reductions(duration: String) -> void:
 	var changed: bool = false
 	for card: CardData in _cards_with_cost_reductions.duplicate():
@@ -684,7 +690,7 @@ func add_card_to_zone(card_data: CardData, zone: GameZone.e, index: int = -1, de
 
 ## Shared add/move commit path; callers validate destination and selected column first.
 func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, combat_column: int, deferred_draw: bool,
-		compartment_source: CardData = null) -> int:
+		compartment_source: CardData = null, entry_effects: Array[TemporaryEffect] = []) -> int:
 	if not validate_card_destination(card_data, zone):
 		return -1
 	if compartment_source and (compartment_source == card_data \
@@ -714,6 +720,8 @@ func _commit_card_to_zone(card_data: CardData, zone: GameZone.e, index: int, com
 		var removalSuccess: bool = _detach_card_from_zone(card_data, zone)
 		if !removalSuccess:
 			return -1
+	for effect: TemporaryEffect in entry_effects:
+		card_data.add_temporary_effect(effect)
 	# Add to zone array
 	# Insert at specified index or append to end
 	if combat_column >= 0:
@@ -795,7 +803,8 @@ func _detach_card_from_zone(card_data: CardData, destination: GameZone.e) -> boo
 
 ## Move a card from one zone to another
 func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat_column: int = -1,
-		deferred_draw: bool = false, compartment_source: CardData = null) -> int:
+		deferred_draw: bool = false, compartment_source: CardData = null,
+		entry_effects: Array[TemporaryEffect] = []) -> int:
 	if not card_data:
 		push_error("GameData.move_card: card_data is null")
 		return -1
@@ -814,7 +823,7 @@ func move_card(card_data: CardData, to_zone: GameZone.e, index: int = -1, combat
 	if card_data.current_zone == GameZone.e.UNKNOWN:
 		return -1
 	return _commit_card_to_zone(card_data, to_zone, index, combat_column, deferred_draw,
-		compartment_source)
+		compartment_source, entry_effects)
 
 ## Completely destroy a card - remove from all tracking
 func destroy_card(card_data: CardData) -> bool:

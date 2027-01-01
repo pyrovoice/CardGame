@@ -158,7 +158,7 @@ func _run_play_with_caster(session: InteractionCoordinator.Session, card_data: C
 	if collect_targets:
 		var policy: TargetRequirement.Policy = TargetRequirement.Policy.RANDOM \
 			if random_targets or _is_admin(mode) else TargetRequirement.Policy.PROMPT
-		var targets: MatchSelections.SpellTargetBindings = await requirements.targets.collect(
+		var targets: MatchSelections.TargetBindings = await requirements.targets.collect(
 			card_data, _game, policy, {XCost.CONTEXT_VALUE: maxi(0, selections.x_value) if _requires_payment(mode) else 0})
 		if not session.is_open or (context and context.is_cancelled()):
 			return OperationResult.new(OperationResult.Status.CANCELLED)
@@ -179,22 +179,22 @@ func _run_play_with_caster(session: InteractionCoordinator.Session, card_data: C
 	return result
 
 func select_spell_targets(card: CardData, preselected: Array[CardData] = [], random_targets: bool = false,
-		preselected_source_targets: Array[CardData] = []) -> MatchSelections.SpellTargetBindings:
+		preselected_source_targets: Array[CardData] = []) -> MatchSelections.TargetBindings:
 	if not preselected.is_empty() or not preselected_source_targets.is_empty():
 		return validate_spell_targets(card, preselected, preselected_source_targets)
 	var requirements: ActionTargets = ActionTargets.for_spell(card)
 	if requirements == null:
-		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
+		return MatchSelections.TargetBindings.new(OperationResult.Status.FAILED)
 	return await requirements.collect(card, _game,
 		TargetRequirement.Policy.RANDOM if random_targets else TargetRequirement.Policy.PROMPT)
 
 func validate_spell_targets(card: CardData, targets: Array[CardData],
 		source_targets: Array[CardData] = [], target_groups: Array = [],
-		target_parameters: Array[Dictionary] = []) -> MatchSelections.SpellTargetBindings:
+		target_parameters: Array[Dictionary] = []) -> MatchSelections.TargetBindings:
 	var requirements: ActionTargets = ActionTargets.for_spell(card)
 	if requirements == null:
-		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
-	var supplied := MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED,
+		return MatchSelections.TargetBindings.new(OperationResult.Status.FAILED)
+	var supplied := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED,
 		targets, source_targets, target_groups, target_parameters)
 	return requirements.validate(card, _game, supplied)
 
@@ -235,7 +235,6 @@ func _commit_cast(payment_context: ActionCosts.Context, selections: MatchSelecti
 		return OperationResult.new(OperationResult.Status.FAILED)
 	var previous_general: bool = card.played_by_general
 	var previous_location: int = card.casting_location
-	var previous_x: int = card.x_value
 	payment_context.x = maxi(0, selections.x_value) if _requires_payment(mode) else 0
 	card.played_by_general = previous_general if _is_admin(mode) else payment_context.general
 	card.casting_location = _cast_location(card, payment_context.destination)
@@ -243,19 +242,25 @@ func _commit_cast(payment_context: ActionCosts.Context, selections: MatchSelecti
 	card.casting_location = previous_location
 	if not result.success:
 		card.played_by_general = previous_general
-		card.x_value = previous_x
 	return result
 
 func _resolve_cast(payment_context: ActionCosts.Context, selections: MatchSelections.CardPlaySelections,
 		mode: Mode, context: ResolutionContext,
 		requirements: ActionRequirements) -> OperationResult:
-	var cancellation: ResolutionContext = context if context else ResolutionContext.new()
+	var cancellation: ResolutionContext = context.snapshot() if context else ResolutionContext.new()
 	cancellation.bind_interaction(_game.interactions)
 	if cancellation.is_cancelled():
 		return OperationResult.new(OperationResult.Status.CANCELLED)
 	if selections.cancelled:
 		return OperationResult.new(selections.failure_status)
 	var card: CardData = payment_context.card
+	cancellation.paid_cost = null
+	cancellation.paid_card = null
+	cancellation.preserve_null_cast_source = context == null
+	if context == null:
+		cancellation.event_owner = Effect.GameEventScript.Owner.PLAYER if card.playerControlled \
+			else Effect.GameEventScript.Owner.OPPONENT
+		cancellation.owner_role = "" if card.playerControlled else card.lieutenant_role
 	if not _is_admin(mode) and not requirements.conditions_met(card, _game, payment_context.destination):
 		print("Cannot cast ", card.cardName, ": casting conditions are not met")
 		return OperationResult.new(OperationResult.Status.FAILED)
@@ -266,10 +271,10 @@ func _resolve_cast(payment_context: ActionCosts.Context, selections: MatchSelect
 			requirements.costs[0], payment_context, selections, cancellation)
 		if not paid.success:
 			return paid
-	else:
-		card.x_value = 0
+	cancellation.paid_cost = payment_context.paid
+	cancellation.paid_card = card
 	var discount_ids: Array[int] = card.cost_reduction_ids("UntilPlayed")
-	var result: OperationResult = await _game._executeCardPlay(card, selections.spell_targets, payment_context.destination, context,
+	var result: OperationResult = await _game._executeCardPlay(card, selections.spell_targets, payment_context.destination, cancellation,
 		selections.spell_source_targets, selections.spell_target_groups, selections.spell_target_parameters)
 	if result.success:
 		_game.game_data.consume_card_cost_reductions(card, discount_ids)
@@ -277,10 +282,10 @@ func _resolve_cast(payment_context: ActionCosts.Context, selections: MatchSelect
 
 func _validate_cast_targets(card: CardData, selections: MatchSelections.CardPlaySelections,
 		requirements: ActionTargets, chosen_x: int) -> bool:
-	var supplied := MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED,
+	var supplied := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED,
 		selections.spell_targets, selections.spell_source_targets,
 		selections.spell_target_groups, selections.spell_target_parameters)
-	var targets: MatchSelections.SpellTargetBindings = requirements.validate(
+	var targets: MatchSelections.TargetBindings = requirements.validate(
 		card, _game, supplied, {XCost.CONTEXT_VALUE: chosen_x})
 	if not targets.success:
 		return false

@@ -18,8 +18,10 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	return [context.event(EffectType.Type.SPREAD_DAMAGE, event_parameters)]
 
 func validate_parameters(parameters: Dictionary) -> bool:
+	var valid_cards: String = str(parameters.get("ValidCards", ""))
 	return parameters.get("Location", "") == "Source" and parameters.has("NumCard") \
-		and parameters.has("NumDamage")
+		and parameters.has("NumDamage") and (not parameters.has("ValidCards") \
+		or CardFilter.is_valid(valid_cards))
 
 func get_description(_parameters: Dictionary) -> String:
-	return "Deal random nonlethal damage to opposing creatures, then opposing location life"
+	return "Deal random nonlethal damage to matching creatures, then opposing location life"

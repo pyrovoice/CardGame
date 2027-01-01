@@ -142,7 +142,7 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			applied_data["deck_to_hand"] = true
 		if deck_to_hand and event.parameters.get("DrawMovement", false) and event.parameters.get("Cause", "") != "Search":
 			applied_data["draw"] = true
-			await game_context.emit_game_event(TriggeredAbility.GameEventType.CARD_DRAWN, card, {
+			await emit_game_event(game_context, TriggeredAbility.GameEventType.CARD_DRAWN, card, {
 				"source": event.source, "cause": event.parameters.get("DrawCause", event.parameters.get("Cause", "Move")),
 				"eventOwner": event.eventOwner, "eventOwnerRole": event.parameters.get("eventOwnerRole", ""),
 				"origin_zone": origin, "destination_zone": destination,

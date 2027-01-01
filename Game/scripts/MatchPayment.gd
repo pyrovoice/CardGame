@@ -2,6 +2,7 @@ extends RefCounted
 class_name MatchPayment
 
 const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent.gd")
+const PaidCostScript = preload("res://Shared/scripts/Abilities/Events/PaidCost.gd")
 
 class CastPayment:
 	var gold: int = 0
@@ -115,23 +116,26 @@ func sacrifice_plan(costs: ActionCosts, source: CardData, excluded: Array[CardDa
 	var implicit: Array[CardData] = []
 	for requirement: ActionCosts.Sacrifice in costs.sacrifices:
 		var cost: Dictionary = requirement.definition
-		var count: int = int(cost.get("count", 1))
-		if count < 0:
+		var minimum: int = int(cost.get("min_count", cost.get("count", 1)))
+		if minimum < 0:
 			return {"success": false}
 		var candidates: Array[CardData] = requirement.candidates(source, current_game)
 		if cost.get("target", "") == "Self":
-			if count != 1 or source not in candidates or source in excluded or source in implicit:
+			if minimum != 1 or source not in candidates or source in excluded or source in implicit:
 				return {"success": false}
 			implicit.append(source)
 		else:
-			for _i: int in range(count):
-				slots.append(candidates)
+			var maximum: int = candidates.size() if cost.has("min_count") else minimum
+			if maximum < minimum:
+				return {"success": false}
+			for i: int in range(maximum):
+				slots.append({"candidates": candidates, "optional": i >= minimum})
 	var chosen: Array[CardData] = selected.duplicate()
 	for card: CardData in implicit:
 		chosen.erase(card)
 	var used: Array[CardData] = excluded.duplicate()
 	used.append_array(implicit)
-	if chosen.size() > slots.size() or (exact and chosen.size() != slots.size()):
+	if chosen.size() > slots.size():
 		return {"success": false}
 	var seen: Array[CardData] = used.duplicate()
 	for card: CardData in chosen:
@@ -147,12 +151,33 @@ func sacrifice_plan(costs: ActionCosts, source: CardData, excluded: Array[CardDa
 
 func _assign_sacrifice_slots(slots: Array, index: int, used: Array[CardData],
 		selected: Array[CardData], exact: bool, assignment: Array[CardData]) -> bool:
+	var outstanding: Array[CardData] = []
+	for card: CardData in selected:
+		if card not in assignment:
+			outstanding.append(card)
+	if outstanding.size() > slots.size() - index:
+		return false
+	if exact:
+		var required_slots: int = 0
+		for slot_index: int in range(index, slots.size()):
+			if not slots[slot_index]["optional"]:
+				required_slots += 1
+		if required_slots > outstanding.size():
+			return false
 	if index == slots.size():
-		for required: CardData in selected:
-			if required not in assignment:
-				return false
+		return outstanding.is_empty()
+	var slot: Dictionary = slots[index]
+	if slot["optional"] and _assign_sacrifice_slots(slots, index + 1, used, selected, exact, assignment):
 		return true
-	for candidate: CardData in slots[index]:
+	var candidates: Array[CardData] = []
+	for candidate: CardData in outstanding:
+		if candidate in slot["candidates"]:
+			candidates.append(candidate)
+	if not exact:
+		for candidate: CardData in slot["candidates"]:
+			if candidate not in candidates:
+				candidates.append(candidate)
+	for candidate: CardData in candidates:
 		if candidate in used or (exact and candidate not in selected):
 			continue
 		used.append(candidate)
@@ -219,6 +244,8 @@ func select_sacrifice_requirements(options: Array[ActionCosts], source: CardData
 	var preferred: Array[CardData] = []
 	var minimum: int = -1
 	var maximum: int = 0
+	var unbounded_minimum: int = -1
+	var exact_counts: Array[int] = []
 	for index: int in range(options.size() - 1, -1, -1):
 		var costs: ActionCosts = options[index]
 		# Casting gold is validated with its discounts and X, not as an activation cost.
@@ -233,19 +260,32 @@ func select_sacrifice_requirements(options: Array[ActionCosts], source: CardData
 			preferred = option_selected
 			minimum = option_selected.size()
 		minimum = mini(minimum, option_selected.size())
-		maximum = maxi(maximum, option_selected.size())
+		var option_pool: Array[CardData] = []
+		var option_capacity: int = 0
+		var option_unbounded: bool = false
 		for requirement: ActionCosts.Sacrifice in costs.sacrifices:
 			var cost: Dictionary = requirement.definition
 			if cost.get("target", "") != "Self":
-				for candidate: CardData in requirement.candidates(source, current_game):
+				option_unbounded = option_unbounded or cost.has("min_count")
+				var candidates: Array[CardData] = requirement.candidates(source, current_game)
+				option_capacity += candidates.size() if cost.has("min_count") else int(cost.get("count", 1))
+				for candidate: CardData in candidates:
 					var forced: Array[CardData] = [candidate]
 					var implicit_self: bool = false
 					for other: ActionCosts.Sacrifice in costs.sacrifices:
 						if other.definition.get("target", "") == "Self" and candidate == source:
 							implicit_self = true
-					if not implicit_self and candidate not in excluded and candidate not in pool \
+					if not implicit_self and candidate not in excluded and candidate not in option_pool \
 							and sacrifice_plan(costs, source, excluded, forced).get("success", false):
-						pool.append(candidate)
+						option_pool.append(candidate)
+						if candidate not in pool:
+							pool.append(candidate)
+		maximum = maxi(maximum, mini(option_capacity, option_pool.size()))
+		if option_unbounded:
+			unbounded_minimum = option_selected.size() if unbounded_minimum < 0 \
+				else mini(unbounded_minimum, option_selected.size())
+		elif option_selected.size() not in exact_counts:
+			exact_counts.append(option_selected.size())
 	if minimum < 0:
 		return {"success": false}
 	if maximum == 0 or automated:
@@ -253,18 +293,39 @@ func select_sacrifice_requirements(options: Array[ActionCosts], source: CardData
 	var request: SelectionRequest = SelectionRequest.new().with_pool(pool).with_count(maximum) \
 		.with_min_count(minimum).with_max_count(maximum) \
 		.with_description("sacrifice cost").with_context("sacrifice_for_" + source.cardName).with_source_card(source)
+	exact_counts.sort()
+	var count_options: Array[String] = []
+	for count: int in exact_counts:
+		if unbounded_minimum < 0 or count < unbounded_minimum:
+			count_options.append(str(count))
+	if unbounded_minimum >= 0:
+		if count_options.is_empty():
+			request.with_display_counts(unbounded_minimum, -1)
+		else:
+			count_options.append(str(unbounded_minimum) + "+")
+			request.with_display_count_options(count_options)
+	elif count_options.size() > 1:
+		request.with_display_count_options(count_options)
+	request.with_selection_validator(func(cards: Array) -> bool:
+		return _valid_sacrifice_selection(options, source, excluded, casting, cards))
 	if casting:
 		request.with_casting_card(source)
 	var answer: Variant = await current_game.select_cards(request)
-	if not answer is Array:
+	if not answer is Array or not request.accepts(answer):
 		return {"success": false}
 	var selected: Array[CardData] = []
 	selected.assign(answer)
+	return {"success": true, "selected": selected}
+
+func _valid_sacrifice_selection(options: Array[ActionCosts], source: CardData, excluded: Array[CardData],
+		casting: bool, cards: Array) -> bool:
+	var selected: Array[CardData] = []
+	selected.assign(cards)
 	for costs: ActionCosts in options:
 		if costs.valid and (casting or can_pay_requirements(costs, source)) \
 				and sacrifice_plan(costs, source, excluded, selected, true).get("success", false):
-			return {"success": true, "selected": selected}
-	return {"success": false}
+			return true
+	return false
 
 func canPayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.UNKNOWN) -> bool:
 	"""Check if the card is castable at the given destination, or at any valid destination."""
@@ -375,22 +436,84 @@ func canPayCardData(card_data: CardData) -> bool:
 	"""Check if player can pay for the card data's cost (gold + additional costs)"""
 	return canPayCard(card_data)
 
+func pay_activation(source: CardData, payment: Dictionary, context: ResolutionContext) -> OperationResult:
+	var cards: Array[CardData] = []
+	cards.assign(payment.cards_to_sacrifice)
+	var paid: PaidCostScript = _capture_paid_cost(payment.gold_to_pay, 0, cards, null, [])
+	if paid == null:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	context.paid_cost = paid
+	context.paid_card = source
+	current_game.event_batch_depth += 1
+	var completed: bool = payment.gold_to_pay <= 0 or current_game.game_data.spend_gold(payment.gold_to_pay, source)
+	if completed:
+		completed = await pay_permanents(source, cards, null, context)
+	current_game.event_batch_depth -= 1
+	if not completed:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	await current_game.resolve_queue()
+	return OperationResult.new(OperationResult.Status.CANCELLED if context.is_cancelled() else OperationResult.Status.COMPLETED)
+
 func pay_cast(costs: ActionCosts, context: ActionCosts.Context,
 		selections: MatchSelections.CardPlaySelections, cancellation: ResolutionContext) -> OperationResult:
+	context.paid = null
 	var payment: CastPayment = _plan_cast_payment(costs, context, selections)
 	if payment == null:
 		return OperationResult.new(OperationResult.Status.FAILED)
+	if context.general:
+		payment.gold = calculate_general_cost(context.card, context.x)
 	var events: Array[GameEventScript] = _prepare_recycle_events(
 		context, payment.recycle_candidates, payment.recycle_count, cancellation)
-	if not _pay_cast_gold(context, payment.gold):
+	var paid: PaidCostScript = _capture_paid_cost(payment.gold, context.x,
+		payment.sacrifices, selections.replace_target, events)
+	if paid == null:
 		return OperationResult.new(OperationResult.Status.FAILED)
-	current_game.game_data.consume_next_cast_cost_discounts(payment.cast_discount_ids)
-	# All choices and costs were validated before publishing X or starting payment events.
-	context.card.x_value = context.x
-	if not await _resolve_recycle_payment(events, cancellation) \
-			or not await pay_permanents(context.card, payment.sacrifices, selections.replace_target, cancellation):
+	cancellation.paid_cost = paid
+	cancellation.paid_card = context.card
+	for event: GameEventScript in events:
+		var event_context: ResolutionContext = ResolutionContext.from_parameters(event.parameters)
+		event_context.paid_cost = paid
+		event_context.paid_card = context.card
+		event.parameters["ResolutionContext"] = event_context
+	current_game.event_batch_depth += 1
+	var gold_paid: bool = _pay_cast_gold(context, payment.gold)
+	var completed: bool = false
+	if gold_paid:
+		current_game.game_data.consume_next_cast_cost_discounts(payment.cast_discount_ids)
+		completed = await _resolve_recycle_payment(events, cancellation)
+		if completed:
+			completed = await pay_permanents(context.card, payment.sacrifices,
+				selections.replace_target, cancellation)
+	current_game.event_batch_depth -= 1
+	if not gold_paid:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if not completed or cancellation.is_cancelled():
 		return OperationResult.new(OperationResult.Status.CANCELLED)
+	await current_game.resolve_queue()
+	if cancellation.is_cancelled():
+		return OperationResult.new(OperationResult.Status.CANCELLED)
+	context.paid = paid
 	return OperationResult.new(OperationResult.Status.COMPLETED)
+
+func _capture_paid_cost(gold: int, x: int, cards: Array[CardData], replacement: CardData,
+		recycle_events: Array[GameEventScript]) -> PaidCostScript:
+	var recycled: Array[Dictionary] = []
+	var sacrificed: Array[Dictionary] = []
+	var replaced: Array[Dictionary] = []
+	for event: GameEventScript in recycle_events:
+		var entry: Dictionary = capture_payment_entry(GameEventScript.affected_card(event.parameters))
+		if entry.is_empty():
+			return null
+		recycled.append(entry)
+	for card: CardData in cards:
+		var entry: Dictionary = capture_payment_entry(card)
+		if entry.is_empty():
+			return null
+		if card == replacement:
+			replaced.append(entry)
+		else:
+			sacrificed.append(entry)
+	return PaidCostScript.new(gold, x, sacrificed, replaced, recycled)
 
 func _pay_cast_gold(context: ActionCosts.Context, gold: int) -> bool:
 	if context.general:
@@ -427,9 +550,26 @@ func _plan_cast_payment(costs: ActionCosts, context: ActionCosts.Context,
 			print("Not enough gold to cast ", context.card.cardName)
 			return null
 		payment.gold = costs.gold_cost_after_reduction(context.x, discount)
-	payment.sacrifices = selections.sacrifice_targets.duplicate()
+	for candidate: CardData in current_game.game_data.get_cards_in_play():
+		if candidate in selections.sacrifice_targets:
+			payment.sacrifices.append(candidate)
 	payment.sacrifices.append_array(context.selected)
+	var count: int = selections.sacrifice_targets.size()
+	if not _entry_bonus_fits(context.x, context.card.power_x_coefficient if context.card.power_is_x else 0,
+			count, context.card.power_sacrifice_coefficient) \
+			or not _entry_bonus_fits(context.x, context.card.toughness_x_coefficient if context.card.toughness_is_x else 0,
+				count, context.card.toughness_sacrifice_coefficient):
+		push_warning("Casting " + context.card.cardName + " would overflow its entry modifiers")
+		return null
 	return payment
+
+func _entry_bonus_fits(x: int, x_coefficient: int, count: int, sacrifice_coefficient: int) -> bool:
+	if x_coefficient < 0 or sacrifice_coefficient < 0:
+		return false
+	if (x > 0 and x_coefficient > ActionCosts.MAX_INT_VALUE / x) \
+			or (count > 0 and sacrifice_coefficient > ActionCosts.MAX_INT_VALUE / count):
+		return false
+	return x * x_coefficient <= ActionCosts.MAX_INT_VALUE - count * sacrifice_coefficient
 
 func _prepare_recycle_events(context: ActionCosts.Context, candidates: Array[CardData], count: int,
 		cancellation: ResolutionContext) -> Array[GameEventScript]:
@@ -455,21 +595,31 @@ func _resolve_recycle_payment(events: Array[GameEventScript], cancellation: Reso
 	if events.is_empty():
 		return true
 	# Each initiated event pays its cost even if a replacement prevents its move.
-	current_game.event_batch_depth += 1
 	for event: GameEventScript in events:
+		var card: CardData = GameEventScript.affected_card(event.parameters)
+		if not card or current_game.game_data.get_card_zone(card) != event.parameters.get("OriginZone"):
+			push_warning("Recycle payment candidate moved after payment began")
+			continue
 		await current_game.event_resolver.resolve(event, current_game, cancellation.lineage)
 		if cancellation.is_cancelled():
 			break
-	current_game.event_batch_depth -= 1
-	if cancellation.is_cancelled():
-		return false
-	await current_game.resolve_queue()
 	return not cancellation.is_cancelled()
 
 func pay_permanents(source: CardData, cards: Array[CardData], replaced: CardData,
 		cancellation: ResolutionContext) -> bool:
+	var ordered: Array[CardData] = []
+	for permanent: CardData in current_game.game_data.get_cards_in_play():
+		if permanent in cards:
+			ordered.append(permanent)
 	for card: CardData in cards:
+		if card not in ordered:
+			ordered.append(card)
+	current_game.event_batch_depth += 1
+	for card: CardData in ordered:
 		var is_replace: bool = card == replaced
+		if not card or not GameZone.is_in_play(current_game.game_data.get_card_zone(card)):
+			push_warning("Permanent payment candidate left play after payment began")
+			continue
 		var destination: GameZone.e
 		if is_replace:
 			destination = GameZone.e.EXILE_PLAYER if card.playerOwned else GameZone.e.EXILE_OPPONENT
@@ -477,10 +627,23 @@ func pay_permanents(source: CardData, cards: Array[CardData], replaced: CardData
 			destination = GameZone.e.GRAVEYARD_PLAYER if card.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
 		# Initiating the event pays the cost even if a replacement prevents its move.
 		await current_game.execute_move_card(card, destination, GameZone.e.UNKNOWN, -1,
-			"Exile" if is_replace else "Sacrifice", source)
+			"Exile" if is_replace else "Sacrifice", source, cancellation)
 		if cancellation.is_cancelled():
-			return false
-	return true
+			break
+	current_game.event_batch_depth -= 1
+	return not cancellation.is_cancelled()
+
+func capture_payment_entry(card: CardData) -> Dictionary:
+	if not card:
+		push_error("Cannot record a payment without a card")
+		return {}
+	var zone: GameZone.e = current_game.game_data.get_card_zone(card)
+	var column: int = current_game.game_data.get_combat_column(card)
+	var characteristics: LastKnownInformation = CardHistory.capture_snapshot(card, zone, column >= 0, column)
+	if characteristics == null:
+		push_error("Cannot record a payment without card characteristics")
+		return {}
+	return {"card": card, "characteristics": characteristics}
 
 func tryPayCard(card_data: CardData, selected_additional_cards_data: Array[CardData] = [], destination_zone: GameZone.e = GameZone.e.UNKNOWN, x_value: int = 0, selections: MatchSelections.CardPlaySelections = null,
 		costs: ActionCosts = null) -> Dictionary:
@@ -624,8 +787,6 @@ func validate_cast_cost_selections(card: CardData, selections: MatchSelections.C
 		excluded.append(selections.replace_target)
 	return sacrifice_plan(costs, card, excluded, selections.sacrifice_targets, true).get("success", false)
 
-## General payments retain their existing printed-cost policy except for the
-## explicit, controller-wide fight-win reduction.
 func calculate_general_cost(card: CardData, x_value: int) -> int:
 	return maxi(0, card.goldCost + card.x_cost_count * x_value - _general_cost_reduction(card))
 

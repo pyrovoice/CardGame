@@ -10,41 +10,85 @@ func prepare_explicit_targets(parameters: Dictionary, source: CardData, game: Ma
 		context: Dictionary = {}) -> Dictionary:
 	var filter: String = str(parameters.get("ValidTargets", ""))
 	if filter.is_empty() or parameters.has(InstructionSequence.EXPLICIT_TARGET_FILTER) \
-			or context.has(InstructionSequence.EXPLICIT_TARGET_FILTER):
+			or context.has(InstructionSequence.EXPLICIT_TARGET_FILTER) \
+			or parameters.has(MatchSelections.TARGET_BINDINGS) or context.has(MatchSelections.TARGET_BINDINGS):
 		return {"success": true, "parameters": {}}
+	var count: int = 1
+	if parameters.has("ForEach"):
+		var iterations: Dictionary = InstructionSequence._iteration_entries(
+			parameters, ResolutionContext.from_parameters(context))
+		if not iterations["valid"]:
+			return {"success": false}
+		count = iterations["entries"].size()
 	var values: Dictionary = parameters.duplicate()
 	values.merge(context, true)
 	if not values.has(CardAbility.SOURCE_ZONES):
 		values[CardAbility.SOURCE_ZONES] = Effect.default_source_zones()
-	var requirement := TargetRequirement.new("target", filter, parameters)
-	requirement.battlefield_only = true
-	var request: SelectionRequest = requirement.make_request(source, game, values)
-	if request == null:
+	var card_name: String = source.cardName if source else ""
+	var requirements: ActionTargets = ActionTargets.for_queued_instruction(parameters, card_name)
+	if requirements == null:
 		return {"success": false}
 	var controller: int = Effect.source_event_owner(values, source, game)
 	if controller == Effect.GameEventScript.Owner.UNASSIGNED:
 		return {"success": false}
-	var selected: MatchSelections.SelectionResult = await requirement.select_targets(request, game,
-		TargetRequirement.Policy.FIRST if controller == Effect.GameEventScript.Owner.OPPONENT \
-			or game.presentation.automates_ability_choices() else TargetRequirement.Policy.PROMPT)
-	if not selected.success:
-		return {"success": false}
-	var frozen: Dictionary = request.result_parameters.duplicate()
-	frozen["Targets"] = selected.cards
-	frozen[InstructionSequence.EXPLICIT_TARGET_FILTER] = filter
-	frozen[InstructionSequence.EXPLICIT_TARGET_POOL] = "Battlefield"
-	return {"success": true, "parameters": frozen}
+	var policy: TargetRequirement.Policy = TargetRequirement.Policy.FIRST \
+		if controller == Effect.GameEventScript.Owner.OPPONENT \
+			or game.presentation.automates_ability_choices() else TargetRequirement.Policy.PROMPT
+	var bindings := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED)
+	for _index: int in range(count):
+		var selected: MatchSelections.TargetBindings = await requirements.collect(source, game, policy, values)
+		if not selected.success:
+			return {"success": false}
+		selected.target_parameters[0] = requirements.effect_context(selected)
+		bindings.append(selected)
+	if not parameters.has("ForEach"):
+		return {"success": true, "parameters": bindings.parameters_for(0)}
+	return {"success": true, "parameters": {MatchSelections.TARGET_BINDINGS: bindings}}
 
 func prepare_queued_targets(queued: ResolvableQueue.QueuedResolvable, game: MatchRuntime) -> bool:
+	if queued.ability is Dictionary and queued.ability.get("type") == "InstructionContinuation":
+		var continuation: Dictionary = await _prepare_instruction_targets(
+			queued.event_context, queued.source_card_data, game, queued.event_context)
+		if not continuation.get("success", false):
+			return false
+		queued.event_context.merge(continuation["parameters"], true)
+		return true
 	if not queued.ability is TriggeredAbility or queued.ability is LingeringEffect:
 		return true
 	var ability: TriggeredAbility = queued.ability
-	var prepared: Dictionary = await prepare_explicit_targets(
+	var prepared: Dictionary = await _prepare_instruction_targets(
 		ability.effect_parameters, queued.source_card_data, game, queued.event_context)
 	if not prepared.get("success", false):
 		return false
 	queued.event_context.merge(prepared["parameters"], true)
 	return true
+
+func _prepare_instruction_targets(parameters: Dictionary, source: CardData, game: MatchRuntime,
+		context: Dictionary) -> Dictionary:
+	var prepared: Dictionary = await prepare_explicit_targets(parameters, source, game, context)
+	if not prepared.get("success", false):
+		return prepared
+	var changes: Dictionary = prepared["parameters"]
+	var child_context: Dictionary = ResolutionContext.derive_instruction(context, {})
+	if context.has("PreviousResult"):
+		child_context["PreviousResult"] = context["PreviousResult"]
+	if context.has(XCost.CONTEXT_VALUE):
+		child_context[XCost.CONTEXT_VALUE] = context[XCost.CONTEXT_VALUE]
+	if parameters.has("subAbility_parameters") and parameters.get("subAbility_mode", "always") != "when_success":
+		var nested: Dictionary = parameters["subAbility_parameters"].duplicate(true)
+		var nested_prepared: Dictionary = await _prepare_instruction_targets(nested, source, game, child_context)
+		if not nested_prepared.get("success", false):
+			return nested_prepared
+		nested.merge(nested_prepared["parameters"], true)
+		changes["subAbility_parameters"] = nested
+	if parameters.has("alternativeResolve_parameters"):
+		var fallback: Dictionary = parameters["alternativeResolve_parameters"].duplicate(true)
+		var fallback_prepared: Dictionary = await _prepare_instruction_targets(fallback, source, game, child_context)
+		if not fallback_prepared.get("success", false):
+			return fallback_prepared
+		fallback.merge(fallback_prepared["parameters"], true)
+		changes["alternativeResolve_parameters"] = fallback
+	return {"success": true, "parameters": changes}
 
 func prepare_lingering_targets(ability: LingeringEffect, game: MatchRuntime) -> bool:
 	if not ability.prepare_registration(game):
@@ -57,7 +101,7 @@ func prepare_lingering_targets(ability: LingeringEffect, game: MatchRuntime) -> 
 	var instructions: Array[Dictionary] = ability.instructions.duplicate(true)
 	for instruction: Dictionary in instructions:
 		var parameters: Dictionary = instruction["effect_parameters"]
-		var prepared: Dictionary = await prepare_explicit_targets(parameters, ability.real_source, game, context)
+		var prepared: Dictionary = await _prepare_instruction_targets(parameters, ability.real_source, game, context)
 		if not prepared.get("success", false):
 			return false
 		parameters.merge(prepared["parameters"], true)
@@ -102,7 +146,7 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		return false
 	pre_selections.activation_cost_option = cost_option
 
-	var targets: MatchSelections.SpellTargetBindings = await _prepare_activation_targets(
+	var targets: MatchSelections.TargetBindings = await _prepare_activation_targets(
 		source_card_data, game_context, pre_selections, requirements.targets)
 	if not session.is_open or not targets.success:
 		return false
@@ -126,7 +170,13 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		print("❌ Failed to pay activation costs for ", card_name_for_debug)
 		return false
 
-	if not await _pay_activation(session, source_card_data, game_context, payment_info):
+	var payment_context := ResolutionContext.new()
+	payment_context.cancellation = session.cancellation
+	payment_context.event_owner = Effect.GameEventScript.Owner.PLAYER if controller_is_player else Effect.GameEventScript.Owner.OPPONENT
+	payment_context.owner_role = controller_role
+	var payment_result: OperationResult = await game_context.payment.pay_activation(
+		source_card_data, payment_info, payment_context)
+	if not session.is_open or not payment_result.success:
 		return false
 
 	# Execute the ability effect using CardData (which persists even if Card is freed)
@@ -135,8 +185,11 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 		"_AlternativeCostPaid": selected_cost_option > 0,
 		"eventOwner": Effect.GameEventScript.Owner.PLAYER if controller_is_player else Effect.GameEventScript.Owner.OPPONENT,
 		"eventOwnerRole": controller_role,
+		"ResolutionContext": payment_context,
 	}
-	effect_context.merge(requirements.targets.effect_context(targets), true)
+	var instructions: Dictionary = ActionTargets.activation_parameters(activated_ability)
+	ActionTargets.bind_sequence(instructions, 0, targets, false)
+	effect_context.merge(instructions, true)
 	await executeAbilityEffect(source_card_data, activated_ability, game_context, effect_context)
 	if not session.is_open:
 		return false
@@ -146,40 +199,34 @@ func _run_activation(session: InteractionCoordinator.Session, source_card_data: 
 	return true
 
 func _prepare_activation_targets(source: CardData, game: MatchRuntime,
-		selections: MatchSelections.CardPlaySelections, requirements: ActionTargets) -> MatchSelections.SpellTargetBindings:
+		selections: MatchSelections.CardPlaySelections, requirements: ActionTargets) -> MatchSelections.TargetBindings:
 	if requirements.groups.is_empty():
-		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED)
+		return MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED)
 	if not GameZone.is_in_play(game.game_data.get_card_zone(source)):
 		print("Cannot activate targeted ability outside play")
-		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
+		return MatchSelections.TargetBindings.new(OperationResult.Status.FAILED)
 	var context: Dictionary = {CardAbility.SOURCE_ZONES: Effect.default_source_zones()}
-	if selections.ability_targets.is_empty() and not selections.ability_targets_chosen:
-		var selected: MatchSelections.SpellTargetBindings = await requirements.collect(source, game,
+	if selections.ability_targets.is_empty() and selections.ability_target_groups.is_empty() \
+			and not selections.ability_targets_chosen:
+		var selected: MatchSelections.TargetBindings = await requirements.collect(source, game,
 			TargetRequirement.Policy.FIRST if game.presentation.automates_ability_choices() else TargetRequirement.Policy.PROMPT,
 			context)
 		if not selected.success:
 			return selected
 		selections.ability_targets.assign(selected.target_groups[0])
 		selections.ability_source_targets.assign(selected.source_targets)
+		selections.ability_target_groups = selected.target_groups
 		selections.ability_target_parameters = selected.target_parameters
 		selections.ability_targets_chosen = true
 	if not GameZone.is_in_play(game.game_data.get_card_zone(source)):
 		print("Cannot activate targeted ability after its source leaves play")
-		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
-	var supplied := MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED,
-		[], selections.ability_source_targets, [selections.ability_targets], selections.ability_target_parameters)
+		return MatchSelections.TargetBindings.new(OperationResult.Status.FAILED)
+	var groups: Array = selections.ability_target_groups
+	if groups.is_empty():
+		groups = [selections.ability_targets]
+	var supplied := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED,
+		[], selections.ability_source_targets, groups, selections.ability_target_parameters)
 	return requirements.validate(source, game, supplied, context)
-
-func _pay_activation(session: InteractionCoordinator.Session, source: CardData,
-		game: MatchRuntime, payment: Dictionary) -> bool:
-	if payment.gold_to_pay > 0 and not game.game_data.spend_gold(payment.gold_to_pay, source):
-		print("Failed to spend gold for activation")
-		return false
-	var cancellation := ResolutionContext.new()
-	cancellation.cancellation = session.cancellation
-	var cards: Array[CardData] = []
-	cards.assign(payment.cards_to_sacrifice)
-	return await game.payment.pay_permanents(source, cards, null, cancellation)
 
 func executeAbilityEffect(source_card_data: CardData, ability, game_context: MatchRuntime, event_context: Dictionary = {}) -> OperationResult:
 	"""
@@ -269,11 +316,12 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Mat
 	# Resolve targets at orchestration level (not inside effects).
 	# If required targeting cannot be satisfied, cancel effect execution.
 	var has_preselected_targets: bool = resolved_parameters.has(InstructionSequence.EXPLICIT_TARGET_FILTER) \
+		or resolved_parameters.has(MatchSelections.TARGET_BINDINGS) \
 		or (resolved_parameters.has("Targets") and not resolved_parameters.get("Targets", []).is_empty())
 	var has_targeting_spec = resolved_parameters.has("Target") or resolved_parameters.has("ValidCards") or resolved_parameters.has("ValidTargets")
 	var requires_targets = (bool(target_conditions.get("required", false)) or EffectType.requires_targeting(effect_type_enum)) and not resolved_parameters.has("Affected")
 
-	if not has_preselected_targets and has_targeting_spec:
+	if not has_preselected_targets and has_targeting_spec and not resolved_parameters.has("Affected"):
 		var has_choice_controls: bool = resolved_parameters.has("ChoiceMode") \
 			or resolved_parameters.has("ChoiceMin") or resolved_parameters.has("ChoiceMax")
 		if resolved_parameters.has("ValidCards") and not resolved_parameters.has("Target") \
@@ -318,7 +366,8 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Mat
 					resolved_targets = resolved_targets.slice(0, num_card)
 			resolved_parameters["Targets"] = resolved_targets
 
-	if requires_targets and not resolved_parameters.get("_SelectValidCardTargets", false) \
+	if requires_targets and not resolved_parameters.has(MatchSelections.TARGET_BINDINGS) \
+			and not resolved_parameters.get("_SelectValidCardTargets", false) \
 			and (not resolved_parameters.has("Targets") or resolved_parameters.get("Targets", []).is_empty()):
 		print("⚠️ No valid targets resolved for required effect ", EffectType.type_to_string(effect_type_enum), " on ", source_card_data.cardName, " - cancelling effect")
 		if resolved_parameters.get("subAbility_mode", "") == "if_failure" or resolved_parameters.has("alternativeResolve_effect_type"):

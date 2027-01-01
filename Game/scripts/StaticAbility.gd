@@ -14,6 +14,9 @@ func _init(p_owner: CardData, p_effect: EffectType.Type):
 	super(p_owner)
 	effect_type = p_effect
 
+func permits_cost(_payer: CardData, _cost: Dictionary, _candidate: CardData) -> bool:
+	return true
+
 ## Keep only a weak context while outside play; no game signals are connected.
 func prepare_zone_lifecycle(game: MatchRuntime) -> void:
 	if effect_type == EffectType.Type.SET_BASE_STATS:
