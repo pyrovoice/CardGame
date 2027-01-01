@@ -151,6 +151,11 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 
 func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> bool:
 	"""Returns false when no valid cards exist in the origin zone (or condition fails)."""
+	if origin_zone == GameZone.e.EXTRA_DECK_PLAYER and targets.is_empty() \
+			and defined != "Self" and parameters.get("Affected", "") not in ["Card.Triggered", "Card.Remembered", "Card.InFrontOfMe"]:
+		if condition.is_empty() or context.condition_matches(condition):
+			print("NOT IMPLEMENTED YET")
+		return false
 	print("🔍 [MOVE CAN_EXECUTE] Called with parameters: ", parameters.keys())
 	print("  Has Targets in parameters: ", parameters.has("Targets"))
 	if parameters.has("Targets"):

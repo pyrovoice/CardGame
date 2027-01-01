@@ -111,7 +111,8 @@ static func _locate(card: CardData, data: GameData, permitted_zones: Array) -> D
 	var zone: GameZone.e = data.get_card_zone(card)
 	if zone != GameZone.e.UNKNOWN:
 		for permitted_zone: GameZone.e in permitted_zones:
-			if card in data.get_cards_in_zone(permitted_zone):
+			if card in data.get_cards_in_zone(permitted_zone) \
+					or (permitted_zone == zone and data.is_pending_extra_deck_cast(card)):
 				return {"zone": zone, "live": true}
 	var information: LastKnownInformation = data.card_history.last_in_zones(card, permitted_zones)
 	if information == null:

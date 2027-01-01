@@ -26,6 +26,63 @@ func play_admin(card: CardData, destination: GameZone.e, as_general: bool) -> bo
 		Mode.ADMIN_GENERAL if as_general else Mode.ADMIN)
 	return result.success
 
+func cast_extra_deck_slot(slot: ExtraDeckSlot, destination: GameZone.e = GameZone.e.UNKNOWN,
+		selections: MatchSelections.CardPlaySelections = null, mode: Mode = Mode.PAID,
+		context: ResolutionContext = null, parent: InteractionCoordinator.Session = null,
+		random_targets: bool = false) -> OperationResult:
+	if _game.interactions.is_stopped() or (context and context.is_cancelled()) or (parent and not parent.is_open):
+		return OperationResult.new(OperationResult.Status.CANCELLED)
+	if (parent and not _game.interactions.owns(parent)) or (not parent and _game.interactions.is_busy()):
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if parent and parent.kind in [InteractionCoordinator.Kind.SELECTION, InteractionCoordinator.Kind.CHOICE, InteractionCoordinator.Kind.PLACEMENT]:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if not _is_context_authorized(context, parent):
+		return OperationResult.new(OperationResult.Status.FAILED)
+	if not slot or slot not in _game.game_data.get_extra_deck_slots() \
+			or slot.casting or slot.refresh_remaining > 0:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var result: Variant = await _game.interactions.run(InteractionCoordinator.Kind.CAST,
+		_run_slot.bind(slot, destination, selections, mode, context, random_targets), null, parent)
+	if result is OperationResult:
+		return result
+	return OperationResult.new(OperationResult.Status.CANCELLED)
+
+func _run_slot(session: InteractionCoordinator.Session, slot: ExtraDeckSlot, destination: GameZone.e,
+		selections: MatchSelections.CardPlaySelections, mode: Mode, context: ResolutionContext,
+		random_targets: bool) -> OperationResult:
+	if slot not in _game.game_data.get_extra_deck_slots() or slot.casting or slot.refresh_remaining > 0:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	slot.casting = true
+	var card: CardData = _game.createCardData(slot.template, GameZone.e.EXTRA_DECK_PLAYER,
+		slot.player_owned, null, "", true, false, slot)
+	if not card:
+		slot.casting = false
+		return OperationResult.new(OperationResult.Status.FAILED)
+	session.source = card
+	session.add_cleanup(_cleanup_cancelled_slot_cast.bind(session, slot, card))
+	var result: OperationResult = await _run_play(session, card, destination, selections, mode, context, random_targets)
+	_game.game_data.set_extra_deck_cast_pending(card, false)
+	if not result.success and _game.game_data.get_card_zone(card) == GameZone.e.EXTRA_DECK_PLAYER:
+		_game.unregister_card_abilities(card)
+		if _game.game_data.destroy_card(card):
+			_game.presentation.destroy_card(card)
+	slot.casting = false
+	_game.presentation.refresh_highlights()
+	return result
+
+func _cleanup_cancelled_slot_cast(session: InteractionCoordinator.Session, _slot: ExtraDeckSlot,
+		card: CardData) -> void:
+	if not session.cancelled:
+		return
+	_game.game_data.set_extra_deck_cast_pending(card, false)
+	if _game.game_data.get_card_zone(card) == GameZone.e.EXTRA_DECK_PLAYER:
+		_game.unregister_card_abilities(card)
+		if _game.game_data.destroy_card(card):
+			_game.presentation.destroy_card(card)
+	# Keep the reservation until the suspended cast unwinds; otherwise its
+	# eventual cleanup could interfere with a new cast of the same slot.
+	_game.presentation.refresh_highlights()
+
 ## Result-returning entry for all casts. Nesting requires an explicitly approved
 ## current parent; an inherited context may belong to that parent or its ancestors.
 ## Random targeting applies only when selections are not supplied.
@@ -104,8 +161,10 @@ func _resolve_destination(card: CardData, destination: GameZone.e) -> GameZone.e
 
 func _can_start_cast(card: CardData, destination: GameZone.e, mode: Mode) -> bool:
 	var source_zone: GameZone.e = _game.game_data.get_card_zone(card)
-	if source_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card.is_extra_deck_slot or card.refresh_remaining > 0):
-		return false
+	if source_zone == GameZone.e.EXTRA_DECK_PLAYER:
+		var slot: ExtraDeckSlot = card.extra_deck_origin.get_ref() as ExtraDeckSlot if card.extra_deck_origin else null
+		if not slot or slot not in _game.game_data.get_extra_deck_slots() or not slot.casting or slot.refresh_remaining > 0:
+			return false
 	if source_zone == GameZone.e.UNKNOWN or (mode != Mode.EFFECT and not _game._canPlayCard(source_zone)):
 		print("CardCastCoordinator: cannot play from this zone")
 		return false
@@ -227,8 +286,10 @@ func _commit_cast(payment_context: ActionCosts.Context, selections: MatchSelecti
 		mode: Mode, context: ResolutionContext,
 		requirements: ActionRequirements = null) -> OperationResult:
 	var card: CardData = payment_context.card
-	if card.current_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card.is_extra_deck_slot or card.refresh_remaining > 0):
-		return OperationResult.new(OperationResult.Status.FAILED)
+	if card.current_zone == GameZone.e.EXTRA_DECK_PLAYER:
+		var slot: ExtraDeckSlot = card.extra_deck_origin.get_ref() as ExtraDeckSlot if card.extra_deck_origin else null
+		if not slot or slot not in _game.game_data.get_extra_deck_slots() or not slot.casting or slot.refresh_remaining > 0:
+			return OperationResult.new(OperationResult.Status.FAILED)
 	if requirements == null:
 		requirements = ActionRequirements.for_cast(card)
 	if requirements == null:
@@ -268,8 +329,23 @@ func _resolve_cast(payment_context: ActionCosts.Context, selections: MatchSelect
 			return paid
 	else:
 		card.x_value = 0
-	return await _game._executeCardPlay(card, selections.spell_targets, payment_context.destination, context,
+	var slot: ExtraDeckSlot = card.extra_deck_origin.get_ref() as ExtraDeckSlot if card.extra_deck_origin else null
+	var slot_cast: bool = slot != null and card.current_zone == GameZone.e.EXTRA_DECK_PLAYER
+	var moved_from_slot: Array[bool] = [false]
+	var observe_move: Callable = func(origin: GameZone.e, destination: GameZone.e) -> void:
+		if origin == GameZone.e.EXTRA_DECK_PLAYER and destination != GameZone.e.UNKNOWN:
+			moved_from_slot[0] = true
+	if slot_cast:
+		_game.game_data.set_extra_deck_cast_pending(card, false)
+		slot.refresh_remaining = slot.template.refresh_base
+		card.zone_changed.connect(observe_move)
+	var result: OperationResult = await _game._executeCardPlay(card, selections.spell_targets, payment_context.destination, context,
 		selections.spell_source_targets, selections.spell_target_groups, selections.spell_target_parameters)
+	if card.zone_changed.is_connected(observe_move):
+		card.zone_changed.disconnect(observe_move)
+	if slot_cast and not result.success and not moved_from_slot[0]:
+		slot.refresh_remaining = 0
+	return result
 
 func _validate_cast_targets(card: CardData, selections: MatchSelections.CardPlaySelections,
 		requirements: ActionTargets, chosen_x: int) -> bool:

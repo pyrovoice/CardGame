@@ -379,6 +379,10 @@ func createCardFromName(card_name: String, target_zone: GameZone.e, player_contr
 	# Use createCardData to properly duplicate and register abilities
 	if target_zone == GameZone.e.UNKNOWN:
 		return null  # Invalid target zone
+	if target_zone == GameZone.e.EXTRA_DECK_PLAYER:
+		var slot: ExtraDeckSlot = game.runtime.create_extra_deck_slot(card_data, player_controlled)
+		game.game_view.arrange_extra_deck_hand(game.game_data.get_extra_deck_slots())
+		return slot.template
 	var duplicated_card_data: CardData = create_combat_fixture(card_data, target_zone, player_controlled) \
 		if GameZone.is_combat_zone(target_zone) else game.createCardData(card_data, target_zone, player_controlled)
 	if not duplicated_card_data:
@@ -447,10 +451,7 @@ func addCardToBattlefield(card: Card):
 	game.game_view.combat_zones[0].place_in_camp(card)
 	
 func addCardToExtraDeck(card: CardData):
-	card.playerOwned = true
-	card.playerControlled = true
-	card.is_extra_deck_slot = true
-	game.game_data.add_card_to_zone(card, GameZone.e.EXTRA_DECK_PLAYER)
+	game.runtime.create_extra_deck_slot(card)
 
 func addCardToDeck(card_data: CardData, player_deck: bool = true):
 	"""Helper to add card to deck"""

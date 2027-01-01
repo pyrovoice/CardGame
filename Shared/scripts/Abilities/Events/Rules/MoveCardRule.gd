@@ -3,10 +3,16 @@ extends "res://Shared/scripts/Abilities/Events/EventRule.gd"
 func can_continue(game_context: MatchRuntime) -> bool:
 	if not super.can_continue(game_context):
 		return false
+	var targets: Array = event.parameters.get("Targets", [])
+	if targets.size() == 1 and targets[0] is CardData:
+		var target_card: CardData = targets[0]
+		if game_context.game_data.get_card_zone(target_card) == GameZone.e.EXTRA_DECK_PLAYER \
+				and not game_context.movement.is_authorized_cast_move(event._cast_move_authorization, target_card):
+			print("NOT IMPLEMENTED YET")
+			return false
 	var selector: GameZone.e = event.parameters.get("LogicalOriginZone", GameZone.e.UNKNOWN)
 	if selector == GameZone.e.UNKNOWN:
 		return true
-	var targets: Array = event.parameters.get("Targets", [])
 	if targets.size() != 1 or not targets[0] is CardData:
 		return false
 	var card: CardData = targets[0]

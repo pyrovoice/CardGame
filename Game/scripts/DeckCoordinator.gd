@@ -73,7 +73,11 @@ func replenish(zone: GameZone.e, copies: int = 1) -> void:
 	for _copy: int in range(copies):
 		var shuffled: Array[CardData] = templates.duplicate()
 		shuffled.shuffle()
-		_game.createCardDatas(shuffled, zone, player_owned)
+		if zone == GameZone.e.EXTRA_DECK_PLAYER:
+			for template: CardData in shuffled:
+				_game.create_extra_deck_slot(template, player_owned)
+		else:
+			_game.createCardDatas(shuffled, zone, player_owned)
 
 func add_consumables(zone: GameZone.e) -> void:
 	var templates: Array[CardData] = []

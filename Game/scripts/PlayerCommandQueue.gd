@@ -39,6 +39,12 @@ func can_issue_commands() -> bool:
 	return not _stopped and _game.runtime.player_actions.can_issue_commands()
 
 func can_prepare(card: CardData) -> bool:
+	var slot: ExtraDeckSlot = _game.game_data.extra_deck_slot_for_template(card)
+	if slot:
+		return not _stopped and not _game.interactions.is_stopped() \
+			and not _game.selection_manager.is_selecting() and not has_pending(card) \
+			and _game.activeHand == _game.game_view.extra_hand and slot.player_owned \
+			and not slot.casting and slot.refresh_remaining == 0
 	if not _is_source_available(card):
 		return false
 	var zone: GameZone.e = _game.game_data.get_card_zone(card)
@@ -101,6 +107,10 @@ func _validate(command: PlayerCommand, executing: bool) -> String:
 	var rejection: String = _game.runtime.player_actions.validate(command, executing)
 	if not rejection.is_empty():
 		return rejection
+	if command.extra_deck_slot:
+		if not executing and not can_prepare(card):
+			return "Extra deck slot is unavailable"
+		return ""
 	if command.kind in [PlayerCommand.Kind.PLAY, PlayerCommand.Kind.CHANNEL]:
 		if not (_is_source_available(card) if executing else can_prepare(card)):
 			return "Card is unavailable"
@@ -108,6 +118,8 @@ func _validate(command: PlayerCommand, executing: bool) -> String:
 
 func _invalidate(command: PlayerCommand) -> void:
 	if command.status != PlayerCommand.Status.QUEUED:
+		return
+	if command.extra_deck_slot:
 		return
 	if command.card.zone_revision != command.source_revision or (
 		not command.card.playerControlled and not (

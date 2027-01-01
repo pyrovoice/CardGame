@@ -8,6 +8,7 @@ signal settled
 
 var id: int = get_instance_id()
 var card: CardData
+var extra_deck_slot: ExtraDeckSlot
 var source_zone: GameZone.e
 var source_revision: int
 var destination: GameZone.e

@@ -31,9 +31,7 @@ func is_source_available(card: CardData) -> bool:
 		return false
 	if GameZone.is_in_play(card.current_zone):
 		return true
-	if card.current_zone == GameZone.e.EXTRA_DECK_PLAYER:
-		return card.is_extra_deck_slot and card.refresh_remaining == 0
-	return card.current_zone in [GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER]
+	return card.current_zone == GameZone.e.HAND_PLAYER
 
 func validate(command: PlayerCommand, executing: bool = true) -> String:
 	if _runtime.is_gameplay_cancelled() or _runtime.finished:
@@ -78,6 +76,15 @@ func validate(command: PlayerCommand, executing: bool = true) -> String:
 				if result["status"] != "VALID":
 					command.formation_result = result
 					return result["reason"]
+		return ""
+	if command.extra_deck_slot:
+		var slot: ExtraDeckSlot = command.extra_deck_slot
+		if command.kind != PlayerCommand.Kind.PLAY or slot not in _runtime.data.get_extra_deck_slots() \
+				or command.card != slot.template or not slot.player_owned \
+				or slot.casting or slot.refresh_remaining > 0:
+			return "Extra deck slot is unavailable"
+		if not GameZone.is_player_zone(command.destination) or not GameZone.is_in_play(command.destination):
+			return "Invalid play destination"
 		return ""
 	var card: CardData = command.card
 	if not is_instance_valid(card):
@@ -133,6 +140,10 @@ func execute(command: PlayerCommand) -> bool:
 		PlayerCommand.Kind.END_TURN:
 			return await _runtime.turns.start_turn(false)
 		PlayerCommand.Kind.PLAY:
+			if command.extra_deck_slot:
+				var result: OperationResult = await _runtime.casting.cast_extra_deck_slot(
+					command.extra_deck_slot, command.destination)
+				return result.success
 			return await _runtime.tryPlayCard(card, command.destination)
 		PlayerCommand.Kind.CHANNEL:
 			return await _runtime.channel_card(card)

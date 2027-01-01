@@ -269,8 +269,6 @@ func canPayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.U
 	"""Check if the card is castable at the given destination, or at any valid destination."""
 	if not card_data or not current_game:
 		return false
-	if card_data.current_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card_data.is_extra_deck_slot or card_data.refresh_remaining > 0):
-		return false
 
 	if destination_zone != GameZone.e.UNKNOWN:
 		return canMeetCastingConditions(card_data, destination_zone) \
@@ -289,8 +287,6 @@ func canPayCard(card_data: CardData, destination_zone: GameZone.e = GameZone.e.U
 func canPayCardAtBaseCost(card_data: CardData) -> bool:
 	"""Castable ignoring any location-based discount (i.e. at its printed cost, wherever it ends up)"""
 	if not card_data or not current_game:
-		return false
-	if card_data.current_zone == GameZone.e.EXTRA_DECK_PLAYER and (not card_data.is_extra_deck_slot or card_data.refresh_remaining > 0):
 		return false
 	if not _canPayCardForZone(card_data, GameZone.e.UNKNOWN):
 		return false

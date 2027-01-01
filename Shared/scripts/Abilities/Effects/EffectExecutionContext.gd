@@ -97,7 +97,8 @@ func source_live_zone() -> GameZone.e:
 	var zone: GameZone.e = _game.game_data.get_card_zone(_source)
 	if zone != GameZone.e.UNKNOWN:
 		for permitted_zone: GameZone.e in _source_zones:
-			if _source in _game.game_data.get_cards_in_zone(permitted_zone):
+			if _source in _game.game_data.get_cards_in_zone(permitted_zone) \
+					or (permitted_zone == zone and _game.game_data.is_pending_extra_deck_cast(_source)):
 				return zone
 	return GameZone.e.UNKNOWN
 
@@ -139,7 +140,8 @@ func resolve_combat_selector(zone: GameZone.e, parameters: Dictionary,
 
 func source_is_in_zone(zone: GameZone.e) -> bool:
 	return has_source() and source_live_zone() != GameZone.e.UNKNOWN \
-		and _source in _game.game_data.get_cards_in_zone(zone)
+		and (_source in _game.game_data.get_cards_in_zone(zone) \
+			or (zone == GameZone.e.EXTRA_DECK_PLAYER and _game.game_data.is_pending_extra_deck_cast(_source)))
 
 func source_participation_revision() -> int:
 	return _game.game_data.get_participation_revision(_source) if has_source() else -1

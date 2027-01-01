@@ -30,12 +30,7 @@ var refresh_base: int = 1
 var refresh_condition: String = ""  # Printed Refresh definition; empty means one-use.
 var refresh_event: String = ""
 var refresh_player_filter: String = ""
-var refresh_remaining: int = 0:
-	set(value):
-		if refresh_remaining != value:
-			refresh_remaining = value
-			dirty_data.emit()
-var is_extra_deck_slot: bool = false
+var extra_deck_origin: WeakRef
 
 # Core properties with _ prefix are modified through _get() interception
 var _types: Array[CardType] = []
@@ -161,7 +156,7 @@ func is_equal(other: CardData) -> bool:
 func _hand_group_state() -> Array:
 	return [cardName, goldCost, x_cost_count, min_x, max_x, x_value, colors, rarity,
 		durability, countdown, refresh_base, refresh_condition, refresh_event, refresh_player_filter,
-		refresh_remaining, is_extra_deck_slot, _types, _subtypes, _power, _toughness,
+		_types, _subtypes, _power, _toughness,
 		power_is_x, toughness_is_x, power_x_coefficient, toughness_x_coefficient, power, toughness,
 		text_box, text_box_small, spell_effects,
 		location_choice, general_timing, _keywords, printed_keywords, _legacy_elusive_normalized, additionalCosts,

@@ -1540,7 +1540,7 @@ func toggle_extra_deck_view() -> bool:
 	return true
 
 ## Arrange extra deck cards in hand (for display only)
-func arrange_extra_deck_hand(slots: Array[CardData]) -> void:
+func arrange_extra_deck_hand(slots: Array[ExtraDeckSlot]) -> void:
 	if headless:
 		return
 	
@@ -1553,8 +1553,10 @@ func arrange_extra_deck_hand(slots: Array[CardData]) -> void:
 		c.queue_free()
 	
 	# Create a view for each slot, including those on cooldown.
-	for card_data in slots:
-		var card = create_card_view(card_data, GameZone.e.UNKNOWN)
+	for slot: ExtraDeckSlot in slots:
+		var card: Card = create_card_view(slot.template, GameZone.e.UNKNOWN)
+		card.extra_deck_slot = slot
+		slot.changed.connect(card.updateDisplay)
 		extra_hand.add_child(card)
 		card.setFlip(true)
 		
@@ -1706,7 +1708,7 @@ func cleanup_cast_presentation(card: Card, original_parent: Node, original_zone:
 			or not card.is_inside_tree() or not original_parent.is_inside_tree() \
 			or card.get_parent() != get_parent() or card.cardData.current_zone != original_zone:
 		return
-	if original_zone == GameZone.e.EXTRA_DECK_PLAYER and card.cardData.is_extra_deck_slot \
+	if original_zone == GameZone.e.EXTRA_DECK_PLAYER and card.extra_deck_slot != null \
 			and (original_parent == extra_hand or extra_hand.visible):
 		var current_view: Card = get_card_view(card.cardData)
 		if current_view and current_view != card:

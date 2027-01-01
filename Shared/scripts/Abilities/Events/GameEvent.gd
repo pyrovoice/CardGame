@@ -10,6 +10,8 @@ var result: OperationResult = OperationResult.new(OperationResult.Status.FAILED)
 var resolution_started: bool = false
 # Attribution may be another creature; the bound instruction source is distinct.
 var _instruction_source: CardData
+# Private operation capability, never part of effect parameters or continuations.
+var _cast_move_authorization: RefCounted
 
 func _init(type: EffectType.Type, event_parameters: Dictionary, source_card: CardData,
 		take_parameters: bool = false) -> void:
@@ -51,7 +53,10 @@ func replaced_with(type: EffectType.Type, new_arguments: Dictionary) -> Variant:
 		push_error("GameEvent: replacement source does not match the bound instruction source")
 		return null
 	var derived: Dictionary = ResolutionContext.derive_instruction(parameters, new_arguments, true)
-	return get_script().new(type, derived, _instruction_source, true)
+	var replacement: Variant = get_script().new(type, derived, _instruction_source, true)
+	if event_type == EffectType.Type.MOVE_CARD and type == EffectType.Type.MOVE_CARD:
+		replacement._cast_move_authorization = _cast_move_authorization
+	return replacement
 
 ## Rules that split an operation into lower-level events retain attribution as
 ## well as the separate logical instruction source.
@@ -70,7 +75,7 @@ func resolve_instruction(game: MatchRuntime) -> OperationResult:
 	if not effect:
 		result = OperationResult.new(OperationResult.Status.FAILED)
 		return result
-	result = await effect._resolve(parameters, _instruction_source, game)
+	result = await effect._resolve(parameters, _instruction_source, game, _cast_move_authorization)
 	return result
 
 static func infer_owner(event_parameters: Dictionary, source_card: CardData) -> Owner:

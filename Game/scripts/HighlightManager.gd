@@ -90,7 +90,9 @@ func _highlightExtraDeckDisplayCards() -> void:
 		return
 	for card in game.game_view.extra_hand.get_children():
 		if card is Card:
-			set_card_highlight(card, _compute_castability_state(card.cardData))
+			var slot: ExtraDeckSlot = (card as Card).extra_deck_slot
+			set_card_highlight(card, _compute_castability_state(card.cardData) if slot \
+				and slot.refresh_remaining == 0 and not slot.casting else CardHighlightState.DIMMED)
 
 func _compute_castability_state(card_data: CardData) -> CardHighlightState:
 	"""Blue if affordable at its printed cost; yellow if only affordable via a location discount; dimmed otherwise."""

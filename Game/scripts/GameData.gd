@@ -98,6 +98,8 @@ var lieutenant_datas: Array[LieutenantData] = []
 # === CARD TRACKING (Data Model) ===
 # Unified zone tracking - all zones use the same pattern (PRIVATE: use get_cards_in_zone())
 var _cards_by_zone: Dictionary = {}  # GameZone.e -> Array[CardData]
+var _extra_deck_slots: Array[ExtraDeckSlot] = []
+var _pending_extra_deck_casts: Dictionary[CardData, bool] = {}
 var _compartment_cards: Dictionary[CardData, Array] = {}
 var _compartment_sources: Dictionary[CardData, CardData] = {}
 var _tracked_exile_cards: Dictionary[CardData, Array] = {}
@@ -115,6 +117,29 @@ signal zone_card_changed(zone: GameZone.e, card: CardData, added: bool, deferred
 signal compartments_changed
 signal game_reset
 signal player_resources_lost(amount: int)
+
+func add_extra_deck_slot(slot: ExtraDeckSlot) -> void:
+	if slot and not _extra_deck_slots.has(slot):
+		_extra_deck_slots.append(slot)
+
+func get_extra_deck_slots() -> Array[ExtraDeckSlot]:
+	return _extra_deck_slots.duplicate()
+
+func set_extra_deck_cast_pending(card: CardData, pending: bool) -> void:
+	if pending:
+		_pending_extra_deck_casts[card] = true
+	else:
+		_pending_extra_deck_casts.erase(card)
+
+func is_pending_extra_deck_cast(card: CardData) -> bool:
+	return _pending_extra_deck_casts.has(card) \
+		and get_card_zone(card) == GameZone.e.EXTRA_DECK_PLAYER
+
+func extra_deck_slot_for_template(template: CardData) -> ExtraDeckSlot:
+	for slot: ExtraDeckSlot in _extra_deck_slots:
+		if slot.template == template:
+			return slot
+	return null
 
 func _battlefield_signature(card: CardData) -> Array:
 	return [card.playerControlled, card.hasType(CardData.CardType.CREATURE),
@@ -826,6 +851,12 @@ func get_cards_in_zone(zone: GameZone.e) -> Array[CardData]:
 		return result
 	if not _cards_by_zone.has(zone):
 		return []
+	if zone == GameZone.e.EXTRA_DECK_PLAYER:
+		var cards: Array[CardData] = []
+		for card: CardData in _cards_by_zone[zone]:
+			if not _pending_extra_deck_casts.has(card):
+				cards.append(card)
+		return cards
 	return (_cards_by_zone[zone] as Array[CardData]).duplicate()
 
 func shuffle_deck(zone: GameZone.e) -> void:
@@ -1140,6 +1171,10 @@ func duplicate_state() -> GameData:
 	copy._fight_result_history = _fight_result_history.duplicate(true)
 	copy.fight_results_revision = fight_results_revision
 	copy.card_history = card_history.duplicate_state()
+	# Zone arrays and their card identities are shallow-copied below; preserve
+	# the same slot identities referenced by those cards' extra-deck origins.
+	copy._extra_deck_slots = _extra_deck_slots.duplicate()
+	copy._pending_extra_deck_casts = _pending_extra_deck_casts.duplicate()
 	copy.combatLocationDatas.clear()
 	for location: CombatLocationData in combatLocationDatas:
 		var copied_location: CombatLocationData = location.duplicate_state()

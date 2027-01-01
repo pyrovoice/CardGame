@@ -9,6 +9,8 @@ func requires_game(test_method: String) -> bool:
 	if test_method.begins_with("test_dsl_contract_") or test_method.begins_with("test_filter_contract_") \
 			or test_method.begins_with("test_payment_"):
 		return false
+	if test_method.begins_with("test_legendary_hand_"):
+		return false
 	if test_method.begins_with("test_lki_"):
 		return false
 	if test_method.begins_with("test_saboteur_contract_") \
@@ -2080,21 +2082,21 @@ func test_survivor_real_live_on_extra_deck_cast() -> bool:
 	var runtime := MatchRuntime.new(port)
 	runtime.data.playerDeckList = built
 	runtime.decks.replenish(GameZone.e.EXTRA_DECK_PLAYER)
-	var copies: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).filter(
-		func(card: CardData) -> bool: return card.cardName == "Live on to fight another day")
+	var copies: Array[ExtraDeckSlot] = runtime.data.get_extra_deck_slots().filter(
+		func(slot: ExtraDeckSlot) -> bool: return slot.template.cardName == "Live on to fight another day")
 	var passed: bool = false
 	if assert_test_equal(copies.size(), 1, "Initial extra deck must contain one playable copy"):
 		passed = await _survivor_check_real_live_on_cast(runtime, port, copies[0])
 	runtime.shutdown()
 	return passed and not current_test_failed
 
-func _survivor_check_real_live_on_cast(runtime: MatchRuntime, port: _RuntimePresentation, spell: CardData) -> bool:
+func _survivor_check_real_live_on_cast(runtime: MatchRuntime, port: _RuntimePresentation, spell: ExtraDeckSlot) -> bool:
 	var relic_template: CardData = CardLoaderAL.parse_card_data("Name:Target fixture relic\nTypes:Relic")
 	var relic: CardData = runtime.createCardData(relic_template, GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var gold: int = runtime.data.player_gold.value
-	var no_target: OperationResult = await runtime.casting.cast(spell)
-	if not assert_test_equal([no_target.status, spell.current_zone, runtime.data.player_gold.value],
-			[OperationResult.Status.FAILED, GameZone.e.EXTRA_DECK_PLAYER, gold],
+	var no_target: OperationResult = await runtime.casting.cast_extra_deck_slot(spell)
+	if not assert_test_equal([no_target.status, spell in runtime.data.get_extra_deck_slots(), runtime.data.player_gold.value],
+			[OperationResult.Status.FAILED, true, gold],
 			"No eligible creature must reject the cast without moving or paying"):
 		return false
 
@@ -2104,28 +2106,28 @@ func _survivor_check_real_live_on_cast(runtime: MatchRuntime, port: _RuntimePres
 	for invalid: CardData in [null, relic, in_hand]:
 		var selections := MatchSelections.CardPlaySelections.new()
 		selections.spell_targets = [invalid]
-		var rejected: OperationResult = await runtime.casting.cast(spell, GameZone.e.UNKNOWN, selections)
-		if not assert_test_equal([rejected.status, spell.current_zone, runtime.data.player_gold.value],
-				[OperationResult.Status.FAILED, GameZone.e.EXTRA_DECK_PLAYER, gold],
+		var rejected: OperationResult = await runtime.casting.cast_extra_deck_slot(spell, GameZone.e.UNKNOWN, selections)
+		if not assert_test_equal([rejected.status, spell in runtime.data.get_extra_deck_slots(), runtime.data.player_gold.value],
+				[OperationResult.Status.FAILED, true, gold],
 				"Missing, non-creature, and out-of-play targets must not cast or pay"):
 			return false
 
 	port.selected_cards = [ally]
-	var cast: OperationResult = await runtime.casting.cast(spell)
+	var cast: OperationResult = await runtime.casting.cast_extra_deck_slot(spell)
 	if not assert_test_not_null(port.request_seen, "Casting must prompt for a creature target"):
 		return false
 	var pool: Array[CardData] = port.request_seen.pool
 	if not assert_test_true(ally in pool and enemy in pool and relic not in pool and in_hand not in pool,
 			"The actual target prompt must include both controllers' creatures in play, not relics or hand cards"):
 		return false
-	if not assert_test_equal([cast.status, spell.current_zone, spell.is_extra_deck_slot, spell.refresh_remaining, ally.has_keyword("Survivor"),
+	if not assert_test_equal([cast.status, spell in runtime.data.get_extra_deck_slots(), spell.refresh_remaining, ally.has_keyword("Survivor"),
 			enemy.has_keyword("Survivor"), relic.has_keyword("Survivor")],
-			[OperationResult.Status.COMPLETED, GameZone.e.EXTRA_DECK_PLAYER, true, 1, true, false, false],
+			[OperationResult.Status.COMPLETED, true, 1, true, false, false],
 			"Casting must retain the refreshing slot and grant Survivor only to the selected creature"):
 		return false
 	var graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
 	if not assert_test_true(graveyard.any(func(card: CardData) -> bool:
-			return card != spell and card.cardName == spell.cardName and not card.is_extra_deck_slot),
+			return card.cardName == spell.template.cardName and card.extra_deck_origin.get_ref() == spell),
 			"The spell's separate played copy must be in the graveyard"):
 		return false
 	await runtime.turns.trigger_phase("EndOfTurn")
@@ -2159,24 +2161,24 @@ func test_refresh_independent_slots_and_damage() -> bool:
 
 func _check_refresh_independent_slots(runtime: MatchRuntime) -> bool:
 	var template: CardData = _refresh_fixture(3)
-	var first: CardData = runtime.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
-	var second: CardData = runtime.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
-	if not assert_test_equal([first.refresh_base, second.refresh_condition, first.refresh_event,
-			first.refresh_player_filter, second.refresh_event, second.refresh_player_filter, first.refresh_remaining],
+	var first: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	var second: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	if not assert_test_equal([first.template.refresh_base, second.template.refresh_condition, first.template.refresh_event,
+			first.template.refresh_player_filter, second.template.refresh_event, second.template.refresh_player_filter, first.refresh_remaining],
 			[3, "Mode$ LoseHeartOrArmor | ValidPlayer$ Player", "LoseHeartOrArmor",
 			"Player", "LoseHeartOrArmor", "Player", 0], "Parsed refresh fields must survive slot creation"):
 		return false
 	runtime.data.damage_player(1)
-	var cast_first: OperationResult = await runtime.casting.cast(first)
+	var cast_first: OperationResult = await runtime.casting.cast_extra_deck_slot(first)
 	if not assert_test_equal([cast_first.status, first.refresh_remaining, second.refresh_remaining],
 			[OperationResult.Status.COMPLETED, 3, 0], "Damage while ready must not be banked"):
 		return false
 	runtime.data.damage_player(1)
-	var cast_second: OperationResult = await runtime.casting.cast(second)
+	var cast_second: OperationResult = await runtime.casting.cast_extra_deck_slot(second)
 	if not assert_test_equal([cast_second.status, first.refresh_remaining, second.refresh_remaining],
 			[OperationResult.Status.COMPLETED, 2, 3], "Slots must start independent countdowns"):
 		return false
-	var blocked: OperationResult = await runtime.casting.cast(first)
+	var blocked: OperationResult = await runtime.casting.cast_extra_deck_slot(first)
 	if not assert_test_equal([blocked.status, first.refresh_remaining],
 			[OperationResult.Status.FAILED, 2], "A refreshing slot cannot be cast"):
 		return false
@@ -2189,12 +2191,12 @@ func _check_refresh_independent_slots(runtime: MatchRuntime) -> bool:
 	if not assert_test_equal([first.refresh_remaining, second.refresh_remaining], [0, 0],
 			"Ready slots must stay at zero while other slots finish"):
 		return false
-	var recast: OperationResult = await runtime.casting.cast(first)
+	var recast: OperationResult = await runtime.casting.cast_extra_deck_slot(first)
 	var graveyard: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER)
 	if not assert_test_equal([recast.status, first.refresh_remaining, second.refresh_remaining, graveyard.size()],
 			[OperationResult.Status.COMPLETED, 3, 0, 3], "Recast must restart only its own countdown and create another copy"):
 		return false
-	return assert_test_true(first != second and first not in graveyard and second not in graveyard
+	return assert_test_true(first != second and runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).is_empty()
 			and graveyard[0] != graveyard[1] and graveyard[1] != graveyard[2] and graveyard[0] != graveyard[2],
 			"Slots and all played copies must be distinct")
 
@@ -2205,11 +2207,11 @@ func test_refresh_event_player_filter_and_unfiltered() -> bool:
 	return passed
 
 func _check_refresh_event_player_filter_and_unfiltered(runtime: MatchRuntime) -> bool:
-	var filtered: CardData = runtime.createCardData(_refresh_fixture(), GameZone.e.EXTRA_DECK_PLAYER, true)
-	var unfiltered: CardData = runtime.createCardData(_refresh_fixture(1, true, false, false), GameZone.e.EXTRA_DECK_PLAYER, true)
-	var no_condition: CardData = runtime.createCardData(_refresh_fixture(1, false), GameZone.e.EXTRA_DECK_PLAYER, true)
-	if not assert_test_equal([unfiltered.refresh_condition, unfiltered.refresh_event, unfiltered.refresh_player_filter,
-			no_condition.refresh_condition, no_condition.refresh_event, no_condition.refresh_player_filter],
+	var filtered: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture())
+	var unfiltered: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(1, true, false, false))
+	var no_condition: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(1, false))
+	if not assert_test_equal([unfiltered.template.refresh_condition, unfiltered.template.refresh_event, unfiltered.template.refresh_player_filter,
+			no_condition.template.refresh_condition, no_condition.template.refresh_event, no_condition.template.refresh_player_filter],
 			["Mode$ LoseHeartOrArmor", "LoseHeartOrArmor", "", "", "", ""],
 			"Unfiltered and absent Refresh must retain distinct parsed fields"):
 		return false
@@ -2238,6 +2240,26 @@ func test_refresh_invalid_syntax_is_rejected() -> bool:
 		assert_test_null(card, "Invalid Refresh must be rejected: " + definition)
 	return not current_test_failed
 
+func test_extra_deck_slots_are_not_cards_and_effect_move_is_unimplemented() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var ready: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture())
+	var refreshing: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(3))
+	refreshing.refresh_remaining = 2
+	var source: CardData = _runtime_creature(runtime, "Extra deck move fixture", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Extra deck move spell\nTypes:Spell\nE:$ MoveCard | Origin$ ExtraDeck | Destination$ Hand.Player")
+	var instruction: Dictionary = template.spell_effects[0]
+	var result: OperationResult = await EffectFactory.execute_effect(
+		instruction["effect_type"], instruction["effect_parameters"], source, runtime)
+	var passed: bool = assert_test_true(not result.success
+			and runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).is_empty()
+			and runtime.data.get_cards_in_zone(GameZone.e.HAND_PLAYER).is_empty()
+			and runtime.data.get_extra_deck_slots() == [ready, refreshing]
+			and ready.refresh_remaining == 0 and refreshing.refresh_remaining == 2,
+			"Non-cast moves from the extra deck must leave both slots and countdowns unchanged")
+	runtime.shutdown()
+	return passed
+
 func test_refresh_declined_invalid_and_one_use() -> bool:
 	var port := _RuntimePresentation.new()
 	var runtime := MatchRuntime.new(port)
@@ -2246,43 +2268,43 @@ func test_refresh_declined_invalid_and_one_use() -> bool:
 	return passed
 
 func _check_refresh_declined_invalid_and_one_use(runtime: MatchRuntime, port: _RuntimePresentation) -> bool:
-	var slot: CardData = runtime.createCardData(_refresh_fixture(2, true, true), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(2, true, true))
 	var target: CardData = _runtime_creature(runtime, "Refresh target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	_runtime_creature(runtime, "Other refresh target", GameZone.e.LOCATION_2_PLAYER_CAMP, true)
 	port.selected_cards = null
-	var declined: OperationResult = await runtime.casting.cast(slot)
+	var declined: OperationResult = await runtime.casting.cast_extra_deck_slot(slot)
 	var selections := MatchSelections.CardPlaySelections.new()
 	selections.spell_targets = [null]
-	var invalid: OperationResult = await runtime.casting.cast(slot, GameZone.e.UNKNOWN, selections)
-	if not assert_test_equal([declined.status, invalid.status, slot.refresh_remaining, slot.current_zone,
+	var invalid: OperationResult = await runtime.casting.cast_extra_deck_slot(slot, GameZone.e.UNKNOWN, selections)
+	if not assert_test_equal([declined.status, invalid.status, slot.refresh_remaining, slot in runtime.data.get_extra_deck_slots(),
 			runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size()],
-			[OperationResult.Status.DECLINED, OperationResult.Status.FAILED, 0, GameZone.e.EXTRA_DECK_PLAYER, 0],
+			[OperationResult.Status.DECLINED, OperationResult.Status.FAILED, 0, true, 0],
 			"Declined and invalid casts must not start refresh or create copies"):
 		return false
 	selections.spell_targets = [target]
-	var accepted: OperationResult = await runtime.casting.cast(slot, GameZone.e.UNKNOWN, selections)
+	var accepted: OperationResult = await runtime.casting.cast_extra_deck_slot(slot, GameZone.e.UNKNOWN, selections)
 	if not assert_test_equal([accepted.status, slot.refresh_remaining], [OperationResult.Status.COMPLETED, 2],
 			"A subsequent valid cast must start refresh"):
 		return false
-	var one_use: CardData = runtime.createCardData(_refresh_fixture(1, false), GameZone.e.EXTRA_DECK_PLAYER, true)
-	var first_cast: OperationResult = await runtime.casting.cast(one_use)
+	var one_use: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(1, false))
+	var first_cast: OperationResult = await runtime.casting.cast_extra_deck_slot(one_use)
 	runtime.data.damage_player(3)
-	var retry: OperationResult = await runtime.casting.cast(one_use)
-	return assert_test_equal([first_cast.status, one_use.refresh_remaining, one_use.current_zone, retry.status],
-			[OperationResult.Status.COMPLETED, 1, GameZone.e.EXTRA_DECK_PLAYER, OperationResult.Status.FAILED],
+	var retry: OperationResult = await runtime.casting.cast_extra_deck_slot(one_use)
+	return assert_test_equal([first_cast.status, one_use.refresh_remaining, one_use in runtime.data.get_extra_deck_slots(), retry.status],
+			[OperationResult.Status.COMPLETED, 1, true, OperationResult.Status.FAILED],
 			"A slot without a refresh condition must remain unavailable after damage")
 
 func test_refresh_starts_before_spell_cast_event() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
-	var slot: CardData = runtime.createCardData(_refresh_fixture(2), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(2))
 	var observed: Array = []
 	var on_cast: Callable = func(copy: CardData) -> void:
-		observed.append([slot.refresh_remaining, copy != slot, copy.is_extra_deck_slot])
+		observed.append([slot.refresh_remaining, copy.extra_deck_origin.get_ref() == slot])
 		runtime.data.damage_player(1)
 	runtime.spell_cast.connect(on_cast)
-	var result: OperationResult = await runtime.casting.cast(slot)
+	var result: OperationResult = await runtime.casting.cast_extra_deck_slot(slot)
 	var passed: bool = assert_test_equal([result.status, observed, slot.refresh_remaining],
-			[OperationResult.Status.COMPLETED, [[2, true, false]], 1],
+			[OperationResult.Status.COMPLETED, [[2, true]], 1],
 			"Countdown must start before spell-cast event and respond to immediate damage")
 	runtime.spell_cast.disconnect(on_cast)
 	runtime.shutdown()
@@ -2290,7 +2312,7 @@ func test_refresh_starts_before_spell_cast_event() -> bool:
 
 func test_refresh_during_spell_effect() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
-	var slot: CardData = runtime.createCardData(_refresh_fixture(1, true, true), GameZone.e.EXTRA_DECK_PLAYER, true)
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(1, true, true))
 	var target: CardData = _runtime_creature(runtime, "Refresh effect target", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
 	var on_changed: Callable = func() -> void:
 		if target.has_keyword("Survivor"):
@@ -2298,7 +2320,7 @@ func test_refresh_during_spell_effect() -> bool:
 	target.dirty_data.connect(on_changed, CONNECT_ONE_SHOT)
 	var selections := MatchSelections.CardPlaySelections.new()
 	selections.spell_targets = [target]
-	var result: OperationResult = await runtime.casting.cast(slot, GameZone.e.UNKNOWN, selections)
+	var result: OperationResult = await runtime.casting.cast_extra_deck_slot(slot, GameZone.e.UNKNOWN, selections)
 	var passed: bool = assert_test_equal([result.status, target.has_keyword("Survivor"), slot.refresh_remaining],
 			[OperationResult.Status.COMPLETED, true, 0],
 			"A loss during the spell's effect must refresh its slot before the spell finishes")
@@ -2309,16 +2331,278 @@ func test_refresh_prevented_permanent_cast_cleans_copy() -> bool:
 	var runtime := MatchRuntime.new(_RuntimePresentation.new())
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Refresh prevented\nTypes:Legendary Creature\nPower:1\nToughness:1\nRefresh:Mode$ LoseHeartOrArmor | ValidPlayer$ Player")
-	var slot: CardData = runtime.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
-	var prevention := _SubstituteEventReplacement.new(slot, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	var provider: CardData = _runtime_creature(runtime, "Prevent cast provider", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	var prevention := _SubstituteEventReplacement.new(provider, {"EventType": EffectType.Type.MOVE_CARD}, {})
 	runtime.replacements.register_replacement_effect(prevention)
-	var result: OperationResult = await runtime.casting.cast(slot)
+	var result: OperationResult = await runtime.casting.cast_extra_deck_slot(slot)
 	var cards: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER)
-	var passed: bool = assert_test_equal([result.status, slot.refresh_remaining, cards],
-			[OperationResult.Status.PREVENTED, 0, [slot]],
+	var passed: bool = assert_test_equal([result.status, slot.refresh_remaining, cards, runtime.data.get_extra_deck_slots()],
+			[OperationResult.Status.PREVENTED, 0, [], [slot]],
 			"A prevented cast must leave the slot ready without a stray copy")
 	runtime.shutdown()
 	return passed
+
+func test_refresh_cancelled_after_permanent_enters_play() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Refresh cancelled\nTypes:Legendary Creature\nPower:1\nToughness:1\nRefresh:Mode$ LoseHeartOrArmor | ValidPlayer$ Player")
+	template.refresh_base = 2
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	var on_zone_changed: Callable = func(zone: GameZone.e, card: CardData, added: bool, _deferred: bool) -> void:
+		if added and GameZone.is_in_play(zone) and card.extra_deck_origin \
+				and card.extra_deck_origin.get_ref() == slot:
+			runtime.interactions.cancel_current()
+	runtime.data.zone_card_changed.connect(on_zone_changed)
+	var result: OperationResult = await runtime.casting.cast_extra_deck_slot(slot)
+	var cards: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var passed: bool = assert_test_equal([result.status, slot.refresh_remaining, cards.size()],
+			[OperationResult.Status.CANCELLED, 2, 1],
+			"Cancelling after a permanent enters play must not restore its slot")
+	runtime.data.zone_card_changed.disconnect(on_zone_changed)
+	runtime.shutdown()
+	return passed
+
+func test_failed_cast_of_slot_copy_from_hand_preserves_refresh() -> bool:
+	var runtime := MatchRuntime.new(_RuntimePresentation.new())
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Refresh hand copy\nTypes:Legendary Creature\nPower:1\nToughness:1\nRefresh:Mode$ LoseHeartOrArmor | ValidPlayer$ Player")
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	slot.refresh_remaining = 2
+	var card: CardData = runtime.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	card.extra_deck_origin = weakref(slot)
+	var provider: CardData = _runtime_creature(runtime, "Prevent hand cast", GameZone.e.LOCATION_1_PLAYER_CAMP, true)
+	runtime.replacements.register_replacement_effect(
+		_SubstituteEventReplacement.new(provider, {"EventType": EffectType.Type.MOVE_CARD}, {}))
+	var result: OperationResult = await runtime.casting.cast(card, GameZone.e.UNKNOWN, null, CardCastCoordinator.Mode.FREE)
+	var passed: bool = assert_test_equal([result.status, slot.refresh_remaining],
+			[OperationResult.Status.PREVENTED, 2],
+			"A failed cast from hand must not reset its originating slot")
+	runtime.shutdown()
+	return passed
+
+class _LegendaryHandPresentation extends _RuntimePresentation:
+	var transitions: Array = []
+
+	func reveal_card(card: CardData) -> void:
+		transitions.append(["reveal", card, card.current_zone])
+
+	func move_card(card: CardData, origin: GameZone.e, destination: GameZone.e, _index: int) -> void:
+		transitions.append(["move", card, origin, destination])
+
+	func destroy_card(card: CardData) -> void:
+		transitions.append(["remove", card])
+
+class _LegendaryHandReplacement extends ReplacementEffect:
+	var target: CardData
+	var witness: CardData
+	var prevent: bool = false
+	var count: int = 0
+	var observations: Array = []
+
+	func applies_to_specific(context: Dictionary, _runtime: MatchRuntime) -> bool:
+		return target in context.get("Targets", []) \
+			and GameZone.is_hand_zone(context.get("OriginZone", GameZone.e.UNKNOWN)) \
+			and context.get("DestinationZone") == GameZone.e.EXTRA_DECK_PLAYER
+
+	func apply_modification(context: Dictionary, runtime: MatchRuntime) -> Dictionary:
+		count += 1
+		observations.append([target.current_zone, runtime.trigger_queue.size()])
+		# Force another state iteration even though the move is prevented.
+		if witness and count == 1:
+			witness.power += 1
+		if prevent and count < 4:
+			context["event_was_replaced"] = true
+		elif not prevent:
+			context["DestinationZone"] = GameZone.e.EXILE_PLAYER
+		# The fourth attempt is allowed to finish so a retry-loop regression
+		# fails the assertion instead of hanging the entire suite.
+		return context
+
+func _legendary_hand_cast_copy(runtime: MatchRuntime, slot: ExtraDeckSlot) -> CardData:
+	var result: OperationResult = await runtime.casting.cast_extra_deck_slot(slot)
+	if not assert_test_equal(result.status, OperationResult.Status.COMPLETED, "Fixture extra-deck cast must succeed"):
+		return null
+	var copies: Array[CardData] = runtime.data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).filter(
+		func(card: CardData) -> bool:
+			return card.extra_deck_origin != null and card.extra_deck_origin.get_ref() == slot)
+	if not assert_test_equal(copies.size(), 1, "The normal cast must associate its copy with this exact slot"):
+		return null
+	return copies[0]
+
+func test_legendary_hand_exact_slot_one_use_and_zero_floor() -> bool:
+	var port := _LegendaryHandPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_legendary_hand_exact_slot(runtime)
+	runtime.shutdown()
+	return passed and not current_test_failed
+
+func _check_legendary_hand_exact_slot(runtime: MatchRuntime) -> bool:
+	var template: CardData = _refresh_fixture(3)
+	var first: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	var second: ExtraDeckSlot = runtime.create_extra_deck_slot(template)
+	var one_use: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(1, false))
+	var first_copy: CardData = await _legendary_hand_cast_copy(runtime, first)
+	var second_copy: CardData = await _legendary_hand_cast_copy(runtime, second)
+	var one_use_copy: CardData = await _legendary_hand_cast_copy(runtime, one_use)
+	if not first_copy or not second_copy or not one_use_copy:
+		return false
+	# Stage hand membership without running a checkpoint between fixture steps.
+	assert_test_true(runtime.data.move_card(first_copy, GameZone.e.HAND_PLAYER) >= 0, "Stage first copy")
+	assert_test_true(runtime.data.move_card(one_use_copy, GameZone.e.HAND_CONTROL) >= 0, "Stage one-use copy")
+	if not assert_test_equal([first.refresh_remaining, second.refresh_remaining, one_use.refresh_remaining,
+			first_copy.current_zone, one_use_copy.current_zone],
+			[3, 3, 1, GameZone.e.HAND_PLAYER, GameZone.e.HAND_CONTROL],
+			"Returns must wait for the next checkpoint"):
+		return false
+	await runtime.resolveStateBasedAction()
+	if not assert_test_equal([first.refresh_remaining, second.refresh_remaining, one_use.refresh_remaining,
+			first_copy.current_zone, one_use_copy.current_zone, second_copy.current_zone],
+			[2, 3, 0, GameZone.e.UNKNOWN, GameZone.e.UNKNOWN, GameZone.e.GRAVEYARD_PLAYER],
+			"Only originating slots refresh, including a one-use slot; returned copies are removed"):
+		return false
+	# A separately cast copy returning to an already-ready slot must not go negative.
+	second.refresh_remaining = 0
+	assert_test_true(runtime.data.move_card(second_copy, GameZone.e.HAND_COMMANDER) >= 0, "Stage ready-slot copy")
+	await runtime.resolveStateBasedAction()
+	return assert_test_equal([first.refresh_remaining, second.refresh_remaining, second_copy.current_zone,
+			runtime.data.get_extra_deck_slots()],
+			[2, 0, GameZone.e.UNKNOWN, [first, second, one_use]],
+			"Refresh is capped at zero and the extra deck retains slots, not returned copies")
+
+func test_legendary_hand_all_hands_reveal_move_and_zone_trigger() -> bool:
+	var port := _LegendaryHandPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_legendary_hand_all_hands(runtime, port)
+	runtime.shutdown()
+	return passed and not current_test_failed
+
+func _check_legendary_hand_all_hands(runtime: MatchRuntime, port: _LegendaryHandPresentation) -> bool:
+	var hands: Array[GameZone.e] = [GameZone.e.HAND_PLAYER, GameZone.e.HAND_AGGRO,
+		GameZone.e.HAND_CONTROL, GameZone.e.HAND_COMBO, GameZone.e.HAND_COMMANDER]
+	var cards: Array[CardData] = []
+	for zone: GameZone.e in hands:
+		cards.append(runtime.createCardData(_refresh_fixture(), zone, zone == GameZone.e.HAND_PLAYER))
+	var ordinary: CardData = _runtime_creature(runtime, "Ordinary hand card", GameZone.e.HAND_PLAYER, true)
+	var outside: CardData = runtime.createCardData(_refresh_fixture(), GameZone.e.GRAVEYARD_PLAYER, true)
+	var watcher: CardData = _runtime_creature(runtime, "Return watcher", GameZone.e.BATTLEFIELD_PLAYER_1, true)
+	var trigger := TriggeredAbility.new(watcher, TriggeredAbility.GameEventType.CARD_CHANGED_ZONES, EffectType.Type.ADD_GOLD)
+	trigger.trigger_conditions = {TriggeredAbility.TriggerCondition.ORIGIN: "Hand",
+		TriggeredAbility.TriggerCondition.DESTINATION: "ExtraDeck"}
+	trigger.effect_parameters = {"Amount": 1}
+	trigger.exhausts_on_use = false
+	watcher.triggered_abilities.append(trigger)
+	trigger.register_to_game(runtime)
+	var queued: Array = []
+	var changed: Array = []
+	runtime.trigger_queue.resolvable_collected.connect(func(entry: ResolvableQueue.QueuedResolvable) -> void:
+		queued.append(entry.ability))
+	var on_changed: Callable = func(card: CardData, origin: GameZone.e, destination: GameZone.e) -> void:
+		if card in cards:
+			changed.append([card, origin, destination, runtime.resolution.is_checking_state])
+	runtime.card_changed_zones.connect(on_changed)
+	var start_gold: int = runtime.data.player_gold.value
+	port.transitions.clear()
+	await runtime.resolveStateBasedAction()
+	runtime.card_changed_zones.disconnect(on_changed)
+	for index: int in range(hands.size()):
+		var card: CardData = cards[index]
+		var reveal: Array = ["reveal", card, hands[index]]
+		var move: Array = ["move", card, hands[index], GameZone.e.EXTRA_DECK_PLAYER]
+		var removal: Array = ["remove", card]
+		var reveal_index: int = port.transitions.find(reveal)
+		var move_index: int = port.transitions.find(move)
+		var removal_index: int = port.transitions.find(removal)
+		assert_test_true(reveal_index >= 0 and move_index > reveal_index and removal_index > move_index
+				and port.transitions.count(reveal) == 1 and port.transitions.count(move) == 1
+				and port.transitions.count(removal) == 1,
+				"Each copy must be revealed before its normal movement and subsequent removal")
+		assert_test_equal(changed.count([card, hands[index], GameZone.e.EXTRA_DECK_PLAYER, true]), 1,
+			"Each zone change must happen once during state checking, not as a queued action")
+		assert_test_equal(card.current_zone, GameZone.e.UNKNOWN, "A legendary without a slot is still removed")
+	if not assert_test_equal([changed.size(), port.transitions.size(), queued, runtime.data.player_gold.value],
+			[5, 15, [trigger, trigger, trigger, trigger, trigger], start_gold + 5],
+			"Only ordinary zone-change triggers are collected and resolved"):
+		return false
+	return assert_test_true(ordinary.current_zone == GameZone.e.HAND_PLAYER
+			and outside.current_zone == GameZone.e.GRAVEYARD_PLAYER
+			and runtime.data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).is_empty()
+			and not runtime.trigger_queue.has_resolvables(),
+			"Nonlegendary hands and legendary cards outside hands stay put; the queue drains")
+
+func test_legendary_hand_missing_origin_slot_still_returns() -> bool:
+	var runtime := MatchRuntime.new(_LegendaryHandPresentation.new())
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(3))
+	var copy: CardData = await _legendary_hand_cast_copy(runtime, slot)
+	if not copy:
+		runtime.shutdown()
+		return false
+	runtime.data._extra_deck_slots.erase(slot)
+	assert_test_true(runtime.data.move_card(copy, GameZone.e.HAND_PLAYER) >= 0, "Stage the cast copy")
+	await runtime.resolveStateBasedAction()
+	var passed: bool = assert_test_equal([slot.refresh_remaining, copy.current_zone,
+			runtime.data.get_extra_deck_slots()],
+			[3, GameZone.e.UNKNOWN, []],
+			"A slot no longer in extra deck is not refreshed, but its copy still returns and is removed")
+	runtime.shutdown()
+	return passed and not current_test_failed
+
+func test_legendary_hand_prevented_once_per_checkpoint_then_retries() -> bool:
+	var port := _LegendaryHandPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var passed: bool = await _check_legendary_hand_prevented(runtime, port)
+	runtime.shutdown()
+	return passed and not current_test_failed
+
+func _check_legendary_hand_prevented(runtime: MatchRuntime, port: _LegendaryHandPresentation) -> bool:
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(3))
+	var copy: CardData = await _legendary_hand_cast_copy(runtime, slot)
+	if not copy:
+		return false
+	assert_test_true(runtime.data.move_card(copy, GameZone.e.HAND_PLAYER) >= 0, "Stage prevented return")
+	var witness: CardData = _runtime_creature(runtime, "State iteration witness", GameZone.e.BATTLEFIELD_PLAYER_1, true)
+	var replacement := _LegendaryHandReplacement.new(witness, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	replacement.target = copy
+	replacement.witness = witness
+	replacement.prevent = true
+	runtime.replacements.register_replacement_effect(replacement)
+	port.transitions.clear()
+	await runtime.resolveStateBasedAction()
+	if not assert_test_equal([replacement.count, copy.current_zone, slot.refresh_remaining, port.transitions],
+			[1, GameZone.e.HAND_PLAYER, 3, [["reveal", copy, GameZone.e.HAND_PLAYER]]],
+			"Prevention leaves the copy in hand and attempts it only once despite another state iteration"):
+		return false
+	runtime.replacements.unregister_replacement_effect(replacement)
+	port.transitions.clear()
+	await runtime.resolveStateBasedAction()
+	return assert_test_equal([copy.current_zone, slot.refresh_remaining, port.transitions],
+			[GameZone.e.UNKNOWN, 2, [["reveal", copy, GameZone.e.HAND_PLAYER],
+				["move", copy, GameZone.e.HAND_PLAYER, GameZone.e.EXTRA_DECK_PLAYER], ["remove", copy]]],
+			"A later checkpoint retries the previously prevented return")
+
+func test_legendary_hand_redirect_does_not_refresh_or_remove() -> bool:
+	var port := _LegendaryHandPresentation.new()
+	var runtime := MatchRuntime.new(port)
+	var slot: ExtraDeckSlot = runtime.create_extra_deck_slot(_refresh_fixture(3))
+	var copy: CardData = await _legendary_hand_cast_copy(runtime, slot)
+	if not copy:
+		runtime.shutdown()
+		return false
+	assert_test_true(runtime.data.move_card(copy, GameZone.e.HAND_COMBO) >= 0, "Stage redirected return")
+	var replacement := _LegendaryHandReplacement.new(copy, {"EventType": EffectType.Type.MOVE_CARD}, {})
+	replacement.target = copy
+	runtime.replacements.register_replacement_effect(replacement)
+	port.transitions.clear()
+	await runtime.resolveStateBasedAction()
+	var passed: bool = assert_test_equal([replacement.count, replacement.observations, copy.current_zone,
+			slot.refresh_remaining, port.transitions],
+			[1, [[GameZone.e.HAND_COMBO, 0]], GameZone.e.EXILE_PLAYER, 3,
+				[["reveal", copy, GameZone.e.HAND_COMBO],
+				["move", copy, GameZone.e.HAND_COMBO, GameZone.e.EXILE_PLAYER]]],
+			"Redirected movement is replaceable after reveal, never queued as an action, and neither refreshes nor removes")
+	runtime.replacements.unregister_replacement_effect(replacement)
+	runtime.shutdown()
+	return passed and not current_test_failed
 
 func test_survivor_parser_copy_is_independent() -> bool:
 	var original: CardData = _survivor_template()
@@ -13382,7 +13666,7 @@ func test_deck_coordinator_preserves_population_refill_thresholds_and_ownership(
 				return false
 			if not assert_test_true(card != regular and card != consumable, "Population must create instances rather than register templates"):
 				return false
-	if not assert_test_equal(data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).size(), 1, "Extra deck population must use its own templates"):
+	if not assert_test_equal(data.get_extra_deck_slots().size(), 1, "Extra deck population must use its own templates"):
 		return false
 	if not assert_test_true(data.get_cards_in_zone(GameZone.e.DECK_COMMANDER).is_empty(), "Population must preserve the existing omission of the Commander deck"):
 		return false
@@ -14954,18 +15238,23 @@ func test_player_deck_config_counts_coordinator_initial_and_refill() -> bool:
 		assert_test_equal(batch_size, (builder.owned_card_names.size() - 1) * 2, "Built batch must contain exactly configured two per nonlegendary")
 		runtime.decks.populate()
 		var main: Array[CardData] = runtime.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)
-		var extra: Array[CardData] = runtime.game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER)
+		var extra: Array[ExtraDeckSlot] = runtime.game_data.get_extra_deck_slots()
 		assert_test_equal(main.size(), batch_size * 2, "Initial population must create two configured batches")
 		assert_test_equal(extra.size(), 2, "Legendary initial population remains one batch of two")
 		for card_name: String in builder.owned_card_names:
 			if card_name != "Punglynd Prince":
 				assert_test_equal(_count_cards_by_name(main, card_name), 4, "Initial actual player deck must have four: " + card_name)
 		var identities: Dictionary = {}
-		for card: CardData in main + extra:
+		for card: CardData in main:
 			assert_test_false(identities.has(card.get_instance_id()), "Every populated card must be independent")
 			identities[card.get_instance_id()] = true
 			assert_test_true(card.playerOwned and card.playerControlled, "Coordinator must use real player-owned card creation")
 			assert_test_false(card in runtime.game_data.playerDeckList.deck_cards or card in runtime.game_data.playerDeckList.extra_deck_cards, "Populated cards must not reuse built-list templates")
+		for slot: ExtraDeckSlot in extra:
+			assert_test_false(identities.has(slot.get_instance_id()), "Every extra deck slot must be independent")
+			identities[slot.get_instance_id()] = true
+			assert_test_true(slot.player_owned and slot.template not in runtime.game_data.playerDeckList.extra_deck_cards,
+				"Slots must own independent copies of their templates")
 		runtime.decks.refill_at_end_of_turn()
 		main = runtime.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)
 		assert_test_equal(main.size(), batch_size * 2, "Above the one-batch threshold there must be no refill")
@@ -14987,7 +15276,7 @@ func test_player_deck_config_counts_coordinator_initial_and_refill() -> bool:
 		for card_name: String in builder.owned_card_names:
 			if card_name != "Punglynd Prince":
 				assert_test_equal(_count_cards_by_name(main, card_name), 4, "Refill adds configured two to remaining two: " + card_name)
-		assert_test_equal(runtime.game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).size(), 2,
+		assert_test_equal(runtime.game_data.get_extra_deck_slots().size(), 2,
 			"Main-deck refills must not replenish the legendary extra deck")
 		await runtime.drawCard(batch_size * 2, true)
 		main = runtime.game_data.get_cards_in_zone(GameZone.e.DECK_PLAYER)
@@ -14998,7 +15287,7 @@ func test_player_deck_config_counts_coordinator_initial_and_refill() -> bool:
 		for card_name: String in builder.owned_card_names:
 			if card_name != "Punglynd Prince":
 				assert_test_equal(_count_cards_by_name(main, card_name), 2, "Each refill must add configured two: " + card_name)
-		assert_test_equal(runtime.game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER).size(), 2,
+		assert_test_equal(runtime.game_data.get_extra_deck_slots().size(), 2,
 			"Repeated refills preserve the existing legendary quantity")
 		runtime.shutdown()
 	config.free()

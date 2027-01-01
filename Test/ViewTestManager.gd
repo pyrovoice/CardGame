@@ -2948,8 +2948,8 @@ func test_hand_group_card_data_compares_effective_state() -> bool:
 	if not assert_test_false(first.is_equal(second), "Different effective power must prevent grouping"):
 		return false
 	second.x_value = 1
-	second.refresh_remaining = 1
-	return assert_test_false(first.is_equal(second), "Different refresh state must prevent grouping")
+	second.countdown = 1
+	return assert_test_false(first.is_equal(second), "Different countdown state must prevent grouping")
 
 func test_hand_group_updates_when_ability_availability_changes() -> bool:
 	var first: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -7867,7 +7867,7 @@ func test_queued_hand_actions_survive_switching_displayed_hand() -> bool:
 	if not assert_test_equal(extra_play.status, PlayerCommand.Status.COMPLETED, "Accepted extra-deck play must survive hiding its hand"):
 		return false
 	var destination_cards: Array[CardData] = game.game_data.get_cards_in_zone(GameZone.e.LOCATION_2_PLAYER_CAMP)
-	return assert_test_true(extra.current_zone == GameZone.e.EXTRA_DECK_PLAYER and destination_cards.any(
+	return assert_test_true(game.game_data.extra_deck_slot_for_template(extra) != null and destination_cards.any(
 		func(card: CardData) -> bool: return card != extra and card.cardName == extra.cardName),
 		"Hidden-hand play must leave its slot and put the copy at the captured destination")
 
@@ -8072,7 +8072,8 @@ func test_hand_hover_uses_lower_screen_position() -> bool:
 func test_extra_hand_hover_uses_hand_screen_position() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Extra hand hover fixture\nTypes:Legendary Creature\nPower:1\nToughness:1")
-	var data: CardData = game.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	var slot: ExtraDeckSlot = game.runtime.create_extra_deck_slot(template)
+	var data: CardData = slot.template
 	await game._toggleExtraDeckView()
 	await _wait_for_formation_preview()
 	var card: Card = game.game_view.get_card_view(data)
@@ -8099,7 +8100,7 @@ func test_extra_hand_hover_uses_hand_screen_position() -> bool:
 	if not assert_test_true(card.card_representation.position.is_zero_approx(),
 			"An extra-hand card must return to its slot on hover exit"):
 		return false
-	data.refresh_remaining = 1
+	slot.refresh_remaining = 1
 	if not assert_test_true(game.game_view.can_hover_player_card(card)
 			and not game.game_view.can_start_player_card_movement(card),
 			"A refreshing slot must remain hoverable without becoming draggable"):
@@ -11623,6 +11624,28 @@ func test_channeling_cleans_up_card_view() -> bool:
 		return false
 	return assert_test_false(is_instance_valid(card_view), "Channeled card view should be destroyed")
 
+func test_legendary_hand_return_reveals_and_cleans_up_view() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Returning legendary view fixture\nTypes:Legendary Creature\nPower:1\nToughness:1")
+	var card: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	var view: Card = game.game_view.get_card_view(card)
+	if not assert_test_not_null(view, "The legendary in hand must have a view"):
+		return false
+	view.setFlip(false)
+	var visible_on_return: Array[bool] = []
+	card.zone_changed.connect(func(_origin: GameZone.e, destination: GameZone.e) -> void:
+		if destination == GameZone.e.EXTRA_DECK_PLAYER:
+			visible_on_return.append(view.is_display_face_up()))
+	await game.runtime.resolveStateBasedAction()
+	if not assert_test_equal(visible_on_return, [true], "The card must be revealed before leaving hand"):
+		return false
+	if not assert_test_equal(card.current_zone, GameZone.e.UNKNOWN, "The returned copy must be removed"):
+		return false
+	var deadline: int = Time.get_ticks_msec() + 2000
+	while is_instance_valid(view) and Time.get_ticks_msec() < deadline:
+		await test_runner.get_tree().process_frame
+	return assert_test_false(is_instance_valid(view), "The returned copy's view must be removed")
+
 func test_extra_deck_casting_with_sacrifice():
 	"""Test playing an extra deck card with a casting condition and sacrifice cost."""
 	# Setup: Give player plenty of gold
@@ -11632,7 +11655,8 @@ func test_extra_deck_casting_with_sacrifice():
 		"Name:Extra deck test card\nTypes:Legendary Creature\nPower:5\nToughness:5\n" +
 		"CC:$ LocationCount>=2:Creature+YouCtrl+Goblin\n" +
 		"AC:$ SacrificePermanent | ValidCard$ Card.YouCtrl+Goblin | Count 2")
-	var extra_card: CardData = game.createCardData(extra_template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	var extra_slot: ExtraDeckSlot = game.runtime.create_extra_deck_slot(extra_template)
+	var extra_card: CardData = extra_slot.template
 	var goblin_template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Sacrifice test goblin\nTypes:Creature Goblin\nPower:1\nToughness:1")
 	for _index: int in range(2):
@@ -11642,10 +11666,7 @@ func test_extra_deck_casting_with_sacrifice():
 	
 	# Step 2: Show extra deck hand directly (bypass outline visibility check)
 	game.game_view.show_extra_hand()
-	var castable_cards: Array[CardData] = []
-	for card_data: CardData in game.game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
-		castable_cards.append(card_data)
-	await game.game_view.arrange_extra_deck_hand(castable_cards)
+	await game.game_view.arrange_extra_deck_hand(game.game_data.get_extra_deck_slots())
 
 	# Step 3: Assert that the test card appears in the extra hand display
 	var extra_hand_cards = game.game_view.extra_hand.get_children().filter(func(child): return child is Card)
@@ -11675,18 +11696,18 @@ func test_extra_deck_casting_with_sacrifice():
 	selections.add_sacrifice_target(goblins_in_play[0])
 	selections.add_sacrifice_target(goblins_in_play[1])
 	
-	await game.tryPlayCard(extra_card_view.cardData, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
+	await game.runtime.casting.cast_extra_deck_slot(extra_slot, GameZone.e.LOCATION_1_PLAYER_CAMP, selections)
 	
 	# Step 5: Assert final state
 	var final_cards = getCardsInPlayData()
-	if not assert_test_equal([extra_card.current_zone, extra_card.is_extra_deck_slot, extra_card.refresh_remaining],
-			[GameZone.e.EXTRA_DECK_PLAYER, true, 1], "The extra deck slot must remain unavailable after the cast"):
+	if not assert_test_equal([extra_slot in game.game_data.get_extra_deck_slots(), extra_slot.refresh_remaining],
+			[true, 1], "The extra deck slot must remain unavailable after the cast"):
 		return false
 	if not assert_test_equal(final_cards.size(), 1, "Only the extra deck card should remain in play"):
 		return false
 	var played: CardData = final_cards[0]
 	if not assert_test_true(played != extra_card and played.cardName == extra_card.cardName
-			and not played.is_extra_deck_slot, "The permanent in play must be a separate copy"):
+			and played.extra_deck_origin.get_ref() == extra_slot, "The permanent in play must be a separate copy"):
 		return false
 	return assert_test_not_null(game.game_view.get_card_view(played), "The played copy must have a battlefield view")
 
@@ -11694,16 +11715,16 @@ func test_refresh_extra_deck_counter_view() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Refresh view fixture\nTypes:Legendary Spell\nManaCost:0\n" +
 		"Refresh:Mode$ LoseHeartOrArmor | ValidPlayer$ Player\nRefreshValue:2\n")
-	var slot: CardData = game.createCardData(template, GameZone.e.EXTRA_DECK_PLAYER, true)
+	var slot: ExtraDeckSlot = game.runtime.create_extra_deck_slot(template)
 	game.game_view.show_extra_hand()
 	await game.game_view.arrange_extra_deck_hand([slot])
-	var view: Card = game.game_view.get_card_view(slot)
+	var view: Card = game.game_view.get_card_view(slot.template)
 	if not assert_test_not_null(view, "The slot must have an extra-hand view"):
 		return false
 	if not assert_test_false(view._refresh_badge.visible, "A ready slot must hide its refresh counter"):
 		return false
-	await game.tryPlayCard(slot, GameZone.e.LOCATION_1_PLAYER_CAMP)
-	view = game.game_view.get_card_view(slot)
+	await game.runtime.casting.cast_extra_deck_slot(slot, GameZone.e.LOCATION_1_PLAYER_CAMP)
+	view = game.game_view.get_card_view(slot.template)
 	if not assert_test_not_null(view, "The slot view must survive casting"):
 		return false
 	if not assert_test_equal([slot.refresh_remaining, view._refresh_badge.visible, view._refresh_label.text],
@@ -11714,7 +11735,7 @@ func test_refresh_extra_deck_counter_view() -> bool:
 	if not assert_test_false(game.game_view.extra_deck.outline.visible, "An unavailable slot must not be highlighted as castable"):
 		return false
 	await game._toggleExtraDeckView()
-	view = game.game_view.get_card_view(slot)
+	view = game.game_view.get_card_view(slot.template)
 	if not assert_test_true(game.game_view.extra_hand.visible and is_instance_valid(view) and view._refresh_badge.visible,
 			"An unavailable slot must remain visible when reopening the extra deck"):
 		return false

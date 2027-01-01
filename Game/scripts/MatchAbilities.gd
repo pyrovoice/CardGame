@@ -270,6 +270,11 @@ func executeAbilityEffect(source_card_data: CardData, ability, game_context: Mat
 	# If required targeting cannot be satisfied, cancel effect execution.
 	var has_preselected_targets: bool = resolved_parameters.has(InstructionSequence.EXPLICIT_TARGET_FILTER) \
 		or (resolved_parameters.has("Targets") and not resolved_parameters.get("Targets", []).is_empty())
+	if effect_type_enum == EffectType.Type.MOVE_CARD and not has_preselected_targets \
+			and Effect.try_parse_destination(str(resolved_parameters.get("Origin", "")), true) == GameZone.e.EXTRA_DECK_PLAYER \
+			and resolved_parameters.get("Defined", "") != "Self" \
+			and resolved_parameters.get("Affected", "") not in ["Card.Triggered", "Card.Remembered", "Card.InFrontOfMe"]:
+		return await EffectFactory.execute_effect(effect_type_enum, resolved_parameters, source_card_data, game_context)
 	var has_targeting_spec = resolved_parameters.has("Target") or resolved_parameters.has("ValidCards") or resolved_parameters.has("ValidTargets")
 	var requires_targets = (bool(target_conditions.get("required", false)) or EffectType.requires_targeting(effect_type_enum)) and not resolved_parameters.has("Affected")
 

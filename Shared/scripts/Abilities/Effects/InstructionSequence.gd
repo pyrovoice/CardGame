@@ -14,7 +14,8 @@ static func _merge_failure_status(previous: OperationResult.Status, incoming: Op
 		return OperationResult.Status.FAILED
 	return incoming
 
-static func run(effect: Effect, parameters: Dictionary, source: CardData, game: MatchRuntime) -> OperationResult:
+static func run(effect: Effect, parameters: Dictionary, source: CardData, game: MatchRuntime,
+		cast_move_authorization: RefCounted = null) -> OperationResult:
 	parameters = parameters.duplicate()
 	if parameters.has("BoundSourceCardData") and parameters["BoundSourceCardData"] != source:
 		push_error("InstructionSequence: effect source does not match its bound source")
@@ -32,17 +33,23 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	parameters["ResolutionContext"] = context
 	parameters["PreviousResult"] = context.previous_result.to_dictionary()
 	Effect._resolve_previous_values(parameters)
+	var unsupported_extra_deck_move: bool = cast_move_authorization == null and effect is MoveCardEffect \
+		and Effect.try_parse_destination(str(parameters.get("Origin", "")), true) == GameZone.e.EXTRA_DECK_PLAYER \
+		and (not parameters.has("Targets") or parameters.get("_SelectValidCardTargets", false) \
+			or (parameters["Targets"] is Array and parameters["Targets"].is_empty())) \
+		and parameters.get("Defined", "") != "Self" \
+		and parameters.get("Affected", "") not in ["Card.Triggered", "Card.Remembered", "Card.InFrontOfMe"]
 	var explicit_targets_invalid: bool = _revalidate_explicit_targets(parameters, source, game)
 	if not explicit_targets_invalid and not LingeringEffect.bind_resolution_values(parameters, source, game):
 		return OperationResult.new(OperationResult.Status.FAILED)
 	if not explicit_targets_invalid and not _resolve_power_formulas(parameters, source, game):
 		return OperationResult.new(OperationResult.Status.FAILED)
-	if not explicit_targets_invalid and not parameters.has("Targets") \
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and not parameters.has("Targets") \
 			and parameters.get("Target", "") in TargetResolver.TARGETS:
 		parameters["Targets"] = TargetResolver.resolve_targets(parameters, source, game)
 	# Direct spell/continuation execution does not pass through MatchAbilities.
 	var choice: String = str(parameters.get("Choice", "")).to_lower()
-	if not explicit_targets_invalid and not parameters.has("_SelectValidCardTargets") \
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and not parameters.has("_SelectValidCardTargets") \
 			and not parameters.has("Targets") and not parameters.has(EXPLICIT_TARGET_FILTER) \
 			and not parameters.has("Target") and parameters.has("ValidCards") \
 			and (choice == "player" or (choice == "random" and parameters.has("NumCard"))):
@@ -54,10 +61,10 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			and parameters.get("Defined", "") != "Self")
 	var has_choice_controls: bool = parameters.has("ChoiceMode") or parameters.has("ChoiceMin") \
 		or parameters.has("ChoiceMax")
-	if not explicit_targets_invalid and uses_card_choice and has_choice_controls and choice != "player":
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and uses_card_choice and has_choice_controls and choice != "player":
 		push_error("InstructionSequence: choice count controls require Choice$ Player")
 		return OperationResult.new(OperationResult.Status.FAILED)
-	if not explicit_targets_invalid and uses_card_choice and choice == "player":
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and uses_card_choice and choice == "player":
 		var count_value: Variant = parameters.get("NumCard", 1)
 		if not count_value is int:
 			push_error("InstructionSequence: NumCard must resolve to an integer")
@@ -65,9 +72,15 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 		if Effect._player_choice_limits(parameters, count_value, 0).is_empty():
 			return OperationResult.new(OperationResult.Status.FAILED)
 	var execution_context := EffectExecutionContext.new(parameters, source, game)
+	# Slots are not cards and cannot be offered as candidates to a move effect.
+	# Reject the attempted operation before an empty selection can short-circuit it.
+	if unsupported_extra_deck_move and not explicit_targets_invalid:
+		var condition: String = str(parameters.get("Condition", ""))
+		if condition.is_empty() or execution_context.condition_matches(condition):
+			print("NOT IMPLEMENTED YET")
 	var empty_chosen_pool: bool = false
 	var target_selection_declined: bool = false
-	if not explicit_targets_invalid and parameters.get("_SelectValidCardTargets", false):
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and parameters.get("_SelectValidCardTargets", false):
 		var count_value: Variant = parameters.get("NumCard", 1)
 		if not count_value is int:
 			push_error("InstructionSequence: NumCard must resolve to an integer")
@@ -92,7 +105,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 		parameters.erase("_SelectValidCardTargets")
 		empty_chosen_pool = selected.is_empty()
 	var resolved_empty_random_pool: bool = false
-	if not explicit_targets_invalid and not parameters.has(EXPLICIT_TARGET_FILTER) \
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and not parameters.has(EXPLICIT_TARGET_FILTER) \
 			and parameters.get("_LimitBoundTargetPool", false):
 		var count: int = int(parameters.get("NumCard", 0))
 		var pool: Array = parameters.get("Targets", []).duplicate()
@@ -114,7 +127,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	if not effect.validate_parameters(effect_parameters):
 		push_error("InstructionSequence: invalid parameters for " + effect.get_script().resource_path)
 		return step
-	if not explicit_targets_invalid and not empty_chosen_pool and not resolved_empty_random_pool \
+	if not unsupported_extra_deck_move and not explicit_targets_invalid and not empty_chosen_pool and not resolved_empty_random_pool \
 			and effect.can_execute(effect_parameters, execution_context):
 		var declined: bool = false
 		for request: SelectionRequest in effect.declare_selections(effect_parameters, execution_context):
@@ -148,6 +161,9 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 				if context.is_cancelled():
 					step.status = OperationResult.Status.CANCELLED
 					break
+				if cast_move_authorization and effect is MoveCardEffect \
+						and event.event_type == EffectType.Type.MOVE_CARD:
+					event._cast_move_authorization = cast_move_authorization
 				event.parameters["ResolutionContext"] = context
 				await game.event_resolver.resolve(event, game, context.lineage)
 				step.events.append_array(event.result.events)

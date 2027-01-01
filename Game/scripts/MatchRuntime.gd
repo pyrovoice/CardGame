@@ -97,22 +97,22 @@ func _init(presentation_port: MatchPresentation, initial_data: GameData = null) 
 	lingering_controller.restore_scheduled_effects()
 
 func _on_player_resources_lost(amount: int) -> void:
-	for slot: CardData in data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
-		if slot.is_extra_deck_slot and slot.refresh_remaining > 0 \
+	for slot: ExtraDeckSlot in data.get_extra_deck_slots():
+		if slot.refresh_remaining > 0 \
 				and _matches_refresh_event(slot, "LoseHeartOrArmor", "Player"):
 			slot.refresh_remaining = maxi(0, slot.refresh_remaining - amount)
 	presentation.refresh_highlights()
 
-func _matches_refresh_event(slot: CardData, event_type: String, event_player: String) -> bool:
-	if slot.refresh_event != event_type:
+func _matches_refresh_event(slot: ExtraDeckSlot, event_type: String, event_player: String) -> bool:
+	if slot.template.refresh_event != event_type:
 		return false
-	match slot.refresh_player_filter:
+	match slot.template.refresh_player_filter:
 		"":
 			return true
 		"Player":
 			return event_player == "Player"
 		_:
-			push_error("MatchRuntime: unsupported Refresh ValidPlayer '" + slot.refresh_player_filter + "'")
+			push_error("MatchRuntime: unsupported Refresh ValidPlayer '" + slot.template.refresh_player_filter + "'")
 			return false
 
 func choose_card(items: Array[CardData], dismissible: bool, source: CardData) -> Variant:
@@ -238,6 +238,14 @@ func _resolve_card_movement(card: CardData, destination: GameZone.e, origin: Gam
 	request.context = context
 	return await movement.resolve_move(request)
 
+func _resolve_cast_movement(card: CardData, destination: GameZone.e,
+		source: CardData, context: ResolutionContext) -> OperationResult:
+	var request := MoveRequest.new(card, destination)
+	request.cause = "Cast"
+	request.source = source
+	request.context = context
+	return await movement._resolve_cast_move(request)
+
 func apply_card_movement(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1,
 		defer_draw_view: bool = false, allowed_columns: Variant = null,
 		placement_owner: GameEventScript.Owner = GameEventScript.Owner.UNASSIGNED,
@@ -343,6 +351,15 @@ func apply_location_damage(index: int, damage: int, by_player: bool, source: Car
 		else:
 			presentation.location_damage(index, damage, by_player)
 
+func create_extra_deck_slot(template: CardData, player_owned: bool = true) -> ExtraDeckSlot:
+	if not template:
+		return null
+	var slot := ExtraDeckSlot.new(CardLoaderAL.duplicateCardScript(template), player_owned)
+	slot.template.playerOwned = player_owned
+	slot.template.playerControlled = player_owned
+	data.add_extra_deck_slot(slot)
+	return slot
+
 func createCardDatas(card_data_templates: Array[CardData], destination_zone: GameZone.e, player_owned: bool) -> Array[CardData]:
 	var new_cards: Array[CardData] = []
 	for c in card_data_templates:
@@ -354,20 +371,23 @@ func createCardDatas(card_data_templates: Array[CardData], destination_zone: Gam
 
 func createCardData(card_data_template: CardData, destination_zone: GameZone.e, player_owned: bool,
 		compartment_source: CardData = null, owner_role: String = "", played_copy: bool = false,
-		is_token: bool = false) -> CardData:
+		is_token: bool = false, extra_deck_slot: ExtraDeckSlot = null) -> CardData:
 	"""Create a new CardData by duplicating a template and registering its abilities to game signals"""
 	if destination_zone == GameZone.e.UNKNOWN:
 		push_error("createCardData: destination_zone cannot be UNKNOWN")
 		return null
 	var new_card_data = CardLoaderAL.duplicateCardScript(card_data_template)
 	new_card_data.isToken = is_token
-	new_card_data.is_extra_deck_slot = destination_zone == GameZone.e.EXTRA_DECK_PLAYER and not played_copy
+	if extra_deck_slot:
+		new_card_data.extra_deck_origin = weakref(extra_deck_slot)
+		game_data.set_extra_deck_cast_pending(new_card_data, true)
 	new_card_data.playerOwned = player_owned
 	new_card_data.playerControlled = player_owned
 	if not player_owned and not owner_role.is_empty():
 		new_card_data.lieutenant_role = owner_role
 
 	if not game_data.validate_card_destination(new_card_data, destination_zone):
+		game_data.set_extra_deck_cast_pending(new_card_data, false)
 		return null
 
 	for ability: StaticAbility in new_card_data.static_abilities:
@@ -376,6 +396,7 @@ func createCardData(card_data_template: CardData, destination_zone: GameZone.e, 
 	# Add to zone first
 	if game_data.add_card_to_zone(new_card_data, destination_zone, -1, false, compartment_source) < 0:
 		push_error("createCardData: could not add card to destination")
+		game_data.set_extra_deck_cast_pending(new_card_data, false)
 		return null
 
 	# Create view
@@ -441,31 +462,9 @@ func _executeCardPlay(cardData: CardData, spell_targets: Array[CardData],
 		destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null,
 		spell_source_targets: Array[CardData] = [], spell_target_groups: Array = [],
 		spell_target_parameters: Array[Dictionary] = []) -> OperationResult:
-	var slot: CardData = null
-	if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER and cardData.is_extra_deck_slot:
-		if cardData.refresh_remaining > 0:
-			return OperationResult.new(OperationResult.Status.FAILED)
-		slot = cardData
-		cardData = createCardData(slot, GameZone.e.EXTRA_DECK_PLAYER, slot.playerOwned, null, slot.lieutenant_role, true)
-		if not cardData:
-			return OperationResult.new(OperationResult.Status.FAILED)
-		cardData.playerControlled = slot.playerControlled
-		cardData.played_by_general = slot.played_by_general
-		cardData.casting_location = slot.casting_location
-		cardData.x_value = slot.x_value
-		slot.refresh_remaining = slot.refresh_base
-	var result: OperationResult = await _execute_card_play_instance(
+	return await _execute_card_play_instance(
 		cardData, spell_targets, destination_zone, context, spell_source_targets,
 		spell_target_groups, spell_target_parameters)
-	if slot and not result.success:
-		slot.refresh_remaining = 0
-		if cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER:
-			unregister_card_abilities(cardData)
-			if not data.destroy_card(cardData):
-				push_error("Failed to remove unsuccessful extra-deck cast copy")
-			else:
-				presentation.destroy_card(cardData)
-	return result
 
 func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardData],
 		destination_zone: GameZone.e, context: ResolutionContext,
@@ -493,7 +492,7 @@ func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardDa
 			return cast
 		# Move spell to graveyard after effects resolve using centralized movement system
 		var graveyard_zone = GameZone.e.GRAVEYARD_PLAYER if cardData.playerOwned else GameZone.e.GRAVEYARD_OPPONENT
-		var cleanup: OperationResult = await _resolve_card_movement(cardData, graveyard_zone, GameZone.e.UNKNOWN, -1, "Cast", movement_source, context)
+		var cleanup: OperationResult = await _resolve_cast_movement(cardData, graveyard_zone, movement_source, context)
 		cast.events.append_array(cleanup.events)
 		return cast
 	elif cardData.playerControlled:
@@ -509,7 +508,7 @@ func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardDa
 
 
 func _resolve_permanent_play(card: CardData, destination: GameZone.e, source: CardData, context: ResolutionContext) -> OperationResult:
-	var movement: OperationResult = await _resolve_card_movement(card, destination, GameZone.e.UNKNOWN, -1, "Cast", source, context)
+	var movement: OperationResult = await _resolve_cast_movement(card, destination, source, context)
 	if movement.status == OperationResult.Status.CANCELLED:
 		return movement
 	var played: bool = card in movement.affected_cards and GameZone.is_in_play(card.current_zone)
@@ -666,7 +665,7 @@ func _get_all_player_card_data() -> Array[CardData]:
 	return all_cards
 
 
-func _apply_state_based_actions() -> void:
+func _apply_state_based_actions(attempted_legendary_returns: Dictionary = {}) -> void:
 	# Query GameData for all cards in play (MVC pattern)
 	var cards_in_play_data = game_data.get_cards_in_play()
 	print("🔍 [SBA] Checking ", cards_in_play_data.size(), " cards in play for state-based actions")
@@ -701,10 +700,40 @@ func _apply_state_based_actions() -> void:
 	# (Handled by CardMovementCoordinator's CARD_DIED event)
 	if dying_creatures.size() > 0:
 		print("  ✅ [SBA] Finished processing ", dying_creatures.size(), " death(s)")
+	await _return_legendary_cards_in_hand(attempted_legendary_returns)
+	if is_gameplay_cancelled():
+		return
 	if not outcomes.has_pending_captures() and _check_battle_end():
 		return
 	# Check and highlight castable cards
 	presentation.refresh_highlights()
+
+
+func _return_legendary_cards_in_hand(attempted: Dictionary) -> void:
+	for zone: GameZone.e in GameZone.e.values():
+		if not GameZone.is_hand_zone(zone):
+			continue
+		for card: CardData in game_data.get_cards_in_zone(zone):
+			if not card.hasType(CardData.CardType.LEGENDARY) or attempted.has(card) \
+					or game_data.get_card_zone(card) != zone:
+				continue
+			attempted[card] = true
+			card.is_facedown = false
+			card.dirty_data.emit()
+			presentation.reveal_card(card)
+			await execute_move_card(card, GameZone.e.EXTRA_DECK_PLAYER, zone, -1, "LegendaryReturn")
+			if is_gameplay_cancelled():
+				return
+			if game_data.get_card_zone(card) != GameZone.e.EXTRA_DECK_PLAYER:
+				continue
+			var slot: ExtraDeckSlot = card.extra_deck_origin.get_ref() as ExtraDeckSlot if card.extra_deck_origin else null
+			if slot and slot in game_data.get_extra_deck_slots():
+				slot.refresh_remaining = maxi(0, slot.refresh_remaining - 1)
+			unregister_card_abilities(card)
+			if not game_data.destroy_card(card):
+				push_error("Failed to remove returned legendary " + card.cardName)
+				continue
+			presentation.destroy_card(card)
 
 
 func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data, event_context: Dictionary = {}) -> void:

@@ -91,8 +91,9 @@ func resolve(parameters: Dictionary, source_card_data: CardData, host: Object) -
 	var game_context: MatchRuntime = MatchContext.from_host(host)
 	return await game_context.resolve_effect(self, parameters, source_card_data)
 
-func _resolve(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime) -> OperationResult:
-	return await InstructionSequence.run(self, parameters, source_card_data, game_context)
+func _resolve(parameters: Dictionary, source_card_data: CardData, game_context: MatchRuntime,
+		cast_move_authorization: RefCounted = null) -> OperationResult:
+	return await InstructionSequence.run(self, parameters, source_card_data, game_context, cast_move_authorization)
 
 ## Validate that required parameters are present
 ## @param parameters: Dictionary - Effect parameters to validate

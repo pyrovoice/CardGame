@@ -352,6 +352,16 @@ func submit_player_drop(card: CardData, target: Node3D) -> PlayerCommand:
 		push_error("Game: cannot queue a drop without a card")
 		command.finish(PlayerCommand.Status.REJECTED, "Card no longer exists")
 		return command
+	command.extra_deck_slot = game_data.extra_deck_slot_for_template(card)
+	if command.extra_deck_slot:
+		command.source_zone = GameZone.e.EXTRA_DECK_PLAYER
+		var slot_target: Node3D = target.get_parent() as Node3D if target is CombatSlotIndicator else target
+		command.destination = _get_target_zone(slot_target) if slot_target else GameZone.battlefield_zone_for(0, true)
+		command.kind = PlayerCommand.Kind.PLAY
+		submit_player_action(command)
+		if command.status == PlayerCommand.Status.REJECTED:
+			game_view.restore_player_card_layout(card)
+		return command
 	command.source_zone = game_data.get_card_zone(card)
 	command.source_revision = card.zone_revision
 	if GameZone.is_battlefield_zone(command.source_zone):
@@ -651,8 +661,8 @@ func _updateExtraDeckOutline():
 	"""Update extra deck outline visibility based on whether there are castable cards"""
 	var has_castable_cards = false
 	
-	for card_data: CardData in game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
-		if card_data.is_extra_deck_slot and runtime.payment.isCardDataCastable(card_data):
+	for slot: ExtraDeckSlot in game_data.get_extra_deck_slots():
+		if slot.refresh_remaining == 0 and not slot.casting and runtime.payment.isCardDataCastable(slot.template):
 			has_castable_cards = true
 			break
 	
@@ -663,11 +673,7 @@ func _toggleExtraDeckView():
 	var extra_hand_shown = game_view.toggle_extra_deck_view()
 	if extra_hand_shown:
 		setActiveHand(game_view.extra_hand)
-		var slots: Array[CardData] = []
-		for card_data: CardData in game_data.get_cards_in_zone(GameZone.e.EXTRA_DECK_PLAYER):
-			if card_data.is_extra_deck_slot:
-				slots.append(card_data)
-		await game_view.arrange_extra_deck_hand(slots)
+		await game_view.arrange_extra_deck_hand(game_data.get_extra_deck_slots())
 	else:
 		setActiveHand(game_view.player_hand)
 

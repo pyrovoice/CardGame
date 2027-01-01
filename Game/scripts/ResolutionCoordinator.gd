@@ -210,6 +210,11 @@ func _state_snapshot() -> Array:
 		state.append([location.player_life.value, location.opponent_life.value])
 	for card: CardData in _game.game_data.get_cards_in_play():
 		state.append([card, card.current_zone, card.getDamage(), card.power, card.toughness])
+	for zone: GameZone.e in GameZone.e.values():
+		if GameZone.is_hand_zone(zone):
+			state.append(_game.game_data.get_cards_in_zone(zone))
+	for slot: ExtraDeckSlot in _game.game_data.get_extra_deck_slots():
+		state.append([slot, slot.refresh_remaining])
 	return state
 
 func _settle_state_checks() -> void:
@@ -217,9 +222,10 @@ func _settle_state_checks() -> void:
 		return
 	is_checking_state = true
 	state_checks_pending = false
+	var attempted_legendary_returns: Dictionary = {}
 	while true:
 		var before: Array = _state_snapshot()
-		await _game._apply_state_based_actions()
+		await _game._apply_state_based_actions(attempted_legendary_returns)
 		if _game.is_gameplay_cancelled() or before == _state_snapshot():
 			break
 	is_checking_state = false

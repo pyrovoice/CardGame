@@ -8,10 +8,24 @@ var _game_ref: WeakRef
 var _game: MatchRuntime:
 	get:
 		return _game_ref.get_ref() as MatchRuntime
+var _cast_move_authorizations: Dictionary[RefCounted, CardData] = {}
+
 func _init(game: MatchRuntime) -> void:
 	_game_ref = weakref(game)
 
 func resolve_move(request: MoveRequest) -> OperationResult:
+	return await _resolve_move(request, false)
+
+## Only the casting lifecycle uses this entry point. The permit is scoped to
+## this one resolved operation and cannot be supplied by an effect's parameters.
+func _resolve_cast_move(request: MoveRequest) -> OperationResult:
+	return await _resolve_move(request, true)
+
+func is_authorized_cast_move(authorization: RefCounted, card: CardData) -> bool:
+	return authorization != null and _cast_move_authorizations.get(authorization) == card \
+		and _game.interactions.casting_card_data() == card
+
+func _resolve_move(request: MoveRequest, cast_move: bool) -> OperationResult:
 	if not request or not request.card:
 		push_error("execute_move_card: cardData is required")
 		return OperationResult.new(OperationResult.Status.FAILED)
@@ -47,7 +61,15 @@ func resolve_move(request: MoveRequest) -> OperationResult:
 		parameters["eventOwner"] = context.event_owner
 		parameters["eventOwnerRole"] = context.owner_role
 	var event := GameEventScript.new(EffectType.Type.MOVE_CARD, parameters, request.source)
+	var authorization: RefCounted
+	if cast_move and actual_origin == GameZone.e.EXTRA_DECK_PLAYER \
+			and _game.interactions.casting_card_data() == card:
+		authorization = RefCounted.new()
+		_cast_move_authorizations[authorization] = card
+		event._cast_move_authorization = authorization
 	await _game.event_resolver.resolve(event, _game, context.lineage if context else [])
+	if authorization:
+		_cast_move_authorizations.erase(authorization)
 	return event.result
 
 func apply_move(card: CardData, destination: GameZone.e, origin: GameZone.e, index: int = -1,

@@ -42,6 +42,7 @@ var _refresh_badge: MeshInstance3D
 var _refresh_label: Label3D
 
 var cardData: CardData
+var extra_deck_slot: ExtraDeckSlot
 var objectID
 
 signal display_visibility_changed
@@ -250,10 +251,9 @@ func _update_badges() -> void:
 	var face_up: bool = is_display_face_up()
 	var in_hand: bool = GameZone.is_hand_zone(cardData.current_zone)
 	var in_play: bool = GameZone.is_in_play(cardData.current_zone)
-	_refresh_badge.visible = face_up and cardData.current_zone == GameZone.e.EXTRA_DECK_PLAYER \
-			and cardData.is_extra_deck_slot and cardData.refresh_remaining > 0
+	_refresh_badge.visible = face_up and extra_deck_slot != null and extra_deck_slot.refresh_remaining > 0
 	if _refresh_badge.visible:
-		_refresh_label.text = "Used" if cardData.refresh_condition.is_empty() else "Refresh: %d" % cardData.refresh_remaining
+		_refresh_label.text = "Used" if cardData.refresh_condition.is_empty() else "Refresh: %d" % extra_deck_slot.refresh_remaining
 	cost_badge.visible = face_up and in_hand
 	_update_cost_badge()
 	var is_artifact: bool = cardData.hasSubtype("Artifact")
