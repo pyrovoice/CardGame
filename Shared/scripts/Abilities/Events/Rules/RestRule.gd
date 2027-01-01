@@ -11,5 +11,5 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		for ability: CardAbility in abilities:
 			if not ability.refreshes_on_turn_start:
 				ability.refresh()
-	await game_context.emit_game_event(TriggeredAbility.GameEventType.ON_REST, card)
+	await emit_game_event(game_context, TriggeredAbility.GameEventType.ON_REST, card)
 	return [card]

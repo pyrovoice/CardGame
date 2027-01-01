@@ -1,7 +1,7 @@
 extends RefCounted
 class_name LastKnownInformation
 
-## Effective characteristics captured immediately before a card leaves a zone.
+## Immutable effective characteristics captured immediately before a card leaves a zone.
 var _values: Dictionary = {}:
 	set(value):
 		if not _values.is_empty():
@@ -75,9 +75,21 @@ var lieutenant_role: String:
 var zone_revision: int:
 	get: return _values["zone_revision"]
 	set(_value): _reject_mutation()
+var combat_column: int:
+	get: return _values["combat_column"]
+	set(_value): _reject_mutation()
+var combat_size: int:
+	get: return _values["combat_size"]
+	set(_value): _reject_mutation()
 
 func _init(values: Dictionary) -> void:
 	var frozen: Dictionary = values.duplicate(true)
+	# Keep older snapshot producers source-compatible until all history
+	# producers populate these formation fields.
+	if not frozen.has("combat_column"):
+		frozen["combat_column"] = -1
+	if not frozen.has("combat_size"):
+		frozen["combat_size"] = 1
 	for key: String in ["types", "subtypes", "keywords", "colors"]:
 		var entries: Array = frozen[key]
 		entries.make_read_only()

@@ -57,6 +57,8 @@ static func validate(properties: Dictionary, loader: CardLoader) -> String:
 				if kind != "E" else _effect_line(line.trim_prefix("$ "), definitions, loader)
 			if not error.is_empty():
 				return kind + ": " + error
+			if kind == "E" and _spell_targets_depend_on_payment(line.trim_prefix("$ "), definitions):
+				return "E: targeted repetitions depending on payment require a separate queued effect"
 	for kind: String in ["AC", "AC$"]:
 		for line: String in properties.get(kind, []):
 			var error: String = _additional_cost(line, loader)
@@ -66,6 +68,22 @@ static func validate(properties: Dictionary, loader: CardLoader) -> String:
 		if ActionCondition.parse(definition) == null:
 			return "CC: invalid casting condition '" + definition + "'"
 	return ""
+
+static func _spell_targets_depend_on_payment(line: String, definitions: Dictionary) -> bool:
+	var fields: Dictionary = {}
+	for part: String in line.split(" | ").slice(1):
+		var pair: PackedStringArray = part.split("$", true, 1)
+		if pair.size() == 2:
+			fields[pair[0]] = pair[1].strip_edges()
+	if str(fields.get("ForEach", "")).begins_with("Paid.") \
+			and (fields.has("ValidTgts") or fields.has("ValidTargets")):
+		return true
+	for key: String in ["SubAbility", "FollowUp", "IfPaid", "IfYouDo", "IfYouDont",
+			"AlternativeResolve", "IfNotFound"]:
+		var name: String = fields.get(key, "")
+		if definitions.has(name) and _spell_targets_depend_on_payment(definitions[name], definitions):
+			return true
+	return false
 
 static func _implemented(name: String) -> bool:
 	return EffectType.is_valid_string(name) and EffectFactory.supports(EffectType.string_to_type(name))
@@ -91,7 +109,40 @@ static func _effect_line(line: String, definitions: Dictionary, loader: CardLoad
 			var zone: GameZone.e = Effect.try_parse_destination(fields[key], true)
 			if GameZone.is_camp_zone(zone) or GameZone.is_combat_zone(zone):
 				return "Camp and Combat selectors require MoveCard"
+		if fields[key] == "Hand.TargetController" \
+				and (key != "Destination" or effect_name != "MoveCard"):
+			return "Hand.TargetController is only supported by MoveCard"
+		if fields[key] == "Hand.OpponentAtLocation" and key != "Origin":
+			return "Hand.OpponentAtLocation is only supported as an origin"
+		if key == "Duration" and fields[key] == "UntilPlayed" and effect_name not in ["ReduceCost", "IncreaseCost"]:
+			return "UntilPlayed is only supported by ReduceCost and IncreaseCost"
+	if effect_name == "ReduceCost":
+		var selector_valid: bool = (fields.get("Defined", "") == "LastDrafted" and not fields.has("Affected")) \
+			or (fields.get("Affected", "") == "Card.Remembered" and not fields.has("Defined"))
+		if not selector_valid:
+			return "ReduceCost requires Defined$ LastDrafted or Affected$ Card.Remembered"
+		if fields.get("Duration", "Permanent") not in ["Permanent", "EndOfTurn", "UntilPlayed"]:
+			return "unsupported ReduceCost duration"
+	if effect_name == "SpreadDamage" and fields.get("Location", "") != "Source":
+		return "SpreadDamage requires Location$ Source"
+	if effect_name == "IncreaseCost" and fields.get("Duration", "Permanent") not in ["Permanent", "EndOfTurn", "UntilPlayed"]:
+		return "unsupported IncreaseCost duration"
+	if effect_name == "AddColor":
+		var error: String = _add_color_fields(fields)
+		if not error.is_empty():
+			return error
 	return _field_constraints(fields)
+
+static func _add_color_fields(fields: Dictionary) -> String:
+	for key: String in fields:
+		if key not in ["AB", "Cost", "Description", "Activator", "Defined", "Colors",
+				"Choice", "Duration", "Condition", "ForEach", "SpellDescription"] \
+				and key not in REFERENCES:
+			return "unsupported AddColor field '" + key + "'"
+	var effect: Effect = EffectFactory.create_effect(EffectType.Type.ADD_COLOR)
+	if not effect.validate_parameters(fields):
+		return "AddColor requires Defined$ Self, Choice$ Random, and a nonempty valid Colors$ list; only Permanent duration is supported"
+	return ""
 
 static func _effect_field(part: String, definitions: Dictionary, loader: CardLoader) -> String:
 	var pair: PackedStringArray = part.split("$", true, 1)
@@ -110,13 +161,19 @@ static func _effect_field(part: String, definitions: Dictionary, loader: CardLoa
 	var base_key: String = key.trim_prefix("Alternative")
 	if base_key != "NumTarget" and loader._parse_effect_parameters_from_parts([base_key + "$ " + value]).is_empty():
 		return "unsupported field '" + key + "'"
-	if base_key in ["Mandatory", "Optional", "TrackExile", "RefreshReward"] \
+	if base_key in ["Mandatory", "Optional", "TrackExile", "RefreshReward", "Strongest"] \
 			and value.to_lower() not in ["true", "false"]:
 		return "invalid boolean in '" + key + "'"
 	if base_key in NUMERIC_FIELDS and not value.is_valid_int() and value not in NUMERIC_EXPRESSIONS:
 		return "invalid numeric expression '" + value + "' in " + key
 	if base_key in ["ChoiceMin", "ChoiceMax"] and value.is_valid_int() and int(value) < 0:
 		return "invalid choice bound in '" + key + "'"
+	if base_key == "ForEach":
+		var path: PackedStringArray = value.split(".")
+		if path.size() != 4 or path[0] != "Paid" \
+				or path[1] not in ["Sacrifices", "Replacements", "Recycled"] \
+				or path[2] != "Colors" or path[3] not in ["Red", "Green", "Blue", "White", "Black"]:
+			return "unsupported ForEach '" + value + "'"
 	if base_key in ["ValidCard", "ValidCards", "ValidTgts", "ValidTargets", "SourceValidTargets", "CountValid"] \
 			and not CardFilter.is_valid(value):
 		return "invalid filter '" + value + "'"
@@ -130,7 +187,7 @@ static func _effect_field(part: String, definitions: Dictionary, loader: CardLoa
 		return "unsupported Choice '" + value + "'"
 	if base_key == "ChoiceMode" and value.to_lower() not in ["exact", "upto", "atleast"]:
 		return "unsupported ChoiceMode '" + value + "'"
-	if base_key == "Duration" and value not in Effect.DURATIONS:
+	if base_key == "Duration" and value not in Effect.DURATIONS and value != "UntilPlayed":
 		return "unsupported Duration '" + value + "'"
 	if base_key in ["Origin", "Destination"] \
 			and Effect.try_parse_destination(value, true) == GameZone.e.UNKNOWN:
@@ -160,7 +217,7 @@ static func _ability_line(kind: String, line: String, definitions: Dictionary, l
 			if key == "ExhaustsOnUse" and value.to_lower() not in ["true", "false"]:
 				return "invalid boolean in ExhaustsOnUse"
 		elif key == "AB":
-			if not _implemented(value) and not (kind == "S" and value == "SetBaseStats"):
+			if not _implemented(value) and not (kind == "S" and value in ["SetBaseStats", "AllColors"]):
 				return "unsupported ability effect '" + value + "'"
 		elif key == "Cost" and kind in ["A", "AA"]:
 			var costs: Array[Dictionary] = loader.parse_activation_costs(value)
@@ -206,6 +263,19 @@ static func _ability_line(kind: String, line: String, definitions: Dictionary, l
 			return "unknown ReplaceWith '" + replacement + "'"
 	elif not fields.has("AB"):
 		return "missing AB"
+	if fields.get("Duration", "") == "UntilPlayed" and fields.get("AB", "") not in ["ReduceCost", "IncreaseCost"]:
+		return "UntilPlayed is only supported by ReduceCost and IncreaseCost"
+	if fields.get("AB", "") == "ReduceCost":
+		var selector_valid: bool = (fields.get("Defined", "") == "LastDrafted" and not fields.has("Affected")) \
+			or (fields.get("Affected", "") == "Card.Remembered" and not fields.has("Defined"))
+		if not selector_valid or fields.get("Duration", "Permanent") not in ["Permanent", "EndOfTurn", "UntilPlayed"]:
+			return "invalid ReduceCost selector or duration"
+	if fields.get("AB", "") == "IncreaseCost" and fields.get("Duration", "Permanent") not in ["Permanent", "EndOfTurn", "UntilPlayed"]:
+		return "unsupported IncreaseCost duration"
+	if fields.get("AB", "") == "AddColor":
+		var error: String = _add_color_fields(fields)
+		if not error.is_empty():
+			return error
 	return _field_constraints(fields)
 
 static func _field_constraints(fields: Dictionary) -> String:
@@ -306,8 +376,12 @@ static func _additional_cost(line: String, loader: CardLoader) -> String:
 	var cost_type: String = parsed.get("cost_type", "")
 	if cost_type.is_empty():
 		return "unsupported additional cost '" + line + "'"
+	var has_count: bool = false
+	var has_min_count: bool = false
 	for part: String in line.split(" | ").slice(1):
 		if part.begins_with("Count ") or part.begins_with("MinCount ") or part.begins_with("AddReduction "):
+			has_count = has_count or part.begins_with("Count ")
+			has_min_count = has_min_count or part.begins_with("MinCount ")
 			var number: String = part.get_slice(" ", 1)
 			if not number.is_valid_int() or int(number) < 0:
 				return "invalid additional cost '" + part + "'"
@@ -320,4 +394,6 @@ static func _additional_cost(line: String, loader: CardLoader) -> String:
 				return "invalid additional cost filter '" + part + "'"
 		else:
 			return "unsupported additional cost field '" + part + "'"
+	if cost_type == "SacrificePermanent" and has_count and has_min_count:
+		return "SacrificePermanent cannot specify both Count and MinCount"
 	return ""

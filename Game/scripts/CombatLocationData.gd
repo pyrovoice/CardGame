@@ -12,6 +12,8 @@ var player_combat_damage_received: int = 0
 var player_effect_damage_received: int = 0
 var opponent_combat_damage_received: int = 0
 var opponent_effect_damage_received: int = 0
+var player_location_shield: int = 0
+var opponent_location_shield: int = 0
 var reset_revision: int = 0
 signal location_reset
 var isCombatResolved: SignalBool = SignalBool.new(false)
@@ -94,6 +96,27 @@ func reset_turn_damage() -> void:
 	opponent_effect_damage_received = 0
 	snapshot_fight_damage()
 
+func add_location_shield(player_side: bool, amount: int) -> void:
+	if amount <= 0:
+		return
+	if player_side:
+		player_location_shield += amount
+	else:
+		opponent_location_shield += amount
+
+func prevent_location_damage(amount: int, player_side: bool) -> int:
+	var shield: int = player_location_shield if player_side else opponent_location_shield
+	var prevented: int = mini(maxi(0, amount), shield)
+	if player_side:
+		player_location_shield -= prevented
+	else:
+		opponent_location_shield -= prevented
+	return amount - prevented
+
+func reset_location_shields() -> void:
+	player_location_shield = 0
+	opponent_location_shield = 0
+
 func get_total_danger() -> int:
 	return int(base_danger.value + accumulated_danger.value)
 
@@ -120,6 +143,8 @@ func serialize() -> Dictionary:
 		"player_effect_damage_received": player_effect_damage_received,
 		"opponent_combat_damage_received": opponent_combat_damage_received,
 		"opponent_effect_damage_received": opponent_effect_damage_received,
+		"player_location_shield": player_location_shield,
+		"opponent_location_shield": opponent_location_shield,
 		"lingering_effects": lingering_effects.map(func(card: CardData) -> int: return card.get_instance_id()),
 		"isCombatStarted": isCombatStarted,
 		"isCombatResolved": isCombatResolved.value,
@@ -142,6 +167,8 @@ func duplicate_state() -> CombatLocationData:
 	copy.player_effect_damage_received = player_effect_damage_received
 	copy.opponent_combat_damage_received = opponent_combat_damage_received
 	copy.opponent_effect_damage_received = opponent_effect_damage_received
+	copy.player_location_shield = player_location_shield
+	copy.opponent_location_shield = opponent_location_shield
 	copy.lingering_effects.assign(lingering_effects)
 	copy.isCombatStarted = isCombatStarted
 	copy.combat_generation = combat_generation

@@ -84,6 +84,27 @@ This file tracks completed and planned work across sub-branches.
 - Keep the glow style consistent while adapting its color to the interaction
   or feedback being communicated.
 
+## Game-state snapshots and saving (future branch)
+
+- Evaluate a reusable way to save and restore the game data model rather than
+  relying on the current shallow `GameData.duplicate_state()` copy.
+- A snapshot must remain independent of later changes to the live game while
+  preserving shared card identity within the restored state. Cover card zones,
+  costs and temporary modifiers, and other state needed to resume play.
+- Test saving, changing the live game, and restoring the snapshot, including
+  multiple references to the same card. Determine the supported save points and
+  how runtime-only objects and signal connections are reconstructed.
+- Investigate these tools before choosing an approach:
+  - Godot's [Resource.duplicate_deep()](https://docs.godotengine.org/en/stable/classes/class_resource.html#class-resource-method-duplicate-deep)
+    for in-memory snapshots and [ResourceSaver](https://docs.godotengine.org/en/stable/classes/class_resourcesaver.html)
+    for disk saves. They require appropriately storage-marked Resource data.
+  - [SaveKit](https://github.com/fernforestgames/godot-savekit), which supports
+    in-memory and disk saves and deduplicates its supported custom resources.
+  - [Godot Ref Serializer](https://github.com/KoBeWi/Godot-Ref-Serializer),
+    which supports registered `RefCounted` data but not Resources or Nodes.
+- None of these is a verified drop-in solution: `GameData` is `RefCounted`,
+  `CardData` is a `Resource`, and much of their state is not storage-marked.
+
 ## Details to resolve
 
 - What happens to win rewards after the third win?

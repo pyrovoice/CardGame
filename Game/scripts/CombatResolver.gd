@@ -155,27 +155,43 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	var columns: int = maxi(_entries_end(player_entries), _entries_end(opponent_entries))
 	if columns > 0 and on_strikes_start.is_valid():
 		on_strikes_start.call()
-	var resolved: Array[CardData] = []
-	_game.presentation.begin_combat()
-	_game.state_based_defer_depth += 1
-	for column: int in range(columns):
+	var first_strike_eligible: Array[CardData] = []
+	for card: CardData in player_cards + opponent_cards:
+		if card.has_keyword("First Strike"):
+			first_strike_eligible.append(card)
+	var first_strike_cards: Array[CardData] = []
+	if not first_strike_eligible.is_empty():
+		var no_prior_strikes: Array[CardData] = []
+		_game.presentation.begin_combat()
+		_game.state_based_defer_depth += 1
+		first_strike_cards = await _resolve_strike_phase(
+			player_entries, opponent_entries, player_zone, location_index,
+			initial_reset_revision, initial_generation, true, first_strike_eligible, no_prior_strikes)
+		await _game.presentation.finish_combat()
+		_game.state_based_defer_depth -= 1
 		if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
 				or location.combat_generation != initial_generation:
-			break
-		var player_entry: Dictionary = _entry_at_column(player_entries, column)
-		if not player_entry.is_empty() and player_entry["card"] not in resolved \
-				and _combat_entry_is_current(player_entry, location_index, true):
-			resolved.append(player_entry["card"])
-			await _resolve_strike(player_entry["card"], _find_live_overlapping(player_entry, opponent_entries, location_index, false), true, location_index, initial_reset_revision, initial_generation)
-			if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
-					or location.combat_generation != initial_generation:
-				break
-		var opponent_entry: Dictionary = _entry_at_column(opponent_entries, column)
-		if not opponent_entry.is_empty() and opponent_entry["card"] not in resolved \
-				and _combat_entry_is_current(opponent_entry, location_index, false):
-			resolved.append(opponent_entry["card"])
-			await _resolve_strike(opponent_entry["card"], _find_live_overlapping(opponent_entry, player_entries, location_index, true), false, location_index, initial_reset_revision, initial_generation)
-	# Presentation completion also releases collection state on cancellation.
+			return
+		_game.request_state_based_actions()
+		await _game.resolution.settle_combat_state_checks()
+		if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
+				or location.combat_generation != initial_generation:
+			return
+		_game.trigger_queue.end_batch()
+		await _game.resolve_queue()
+		_game.trigger_queue.begin_batch()
+		if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
+				or location.combat_generation != initial_generation:
+			return
+		player_cards = _creatures_in_combat_zone(player_zone)
+		opponent_cards = _creatures_in_combat_zone(opponent_zone)
+		player_entries = _assign_columns(player_cards)
+		opponent_entries = _assign_columns(opponent_cards)
+	_game.presentation.begin_combat()
+	_game.state_based_defer_depth += 1
+	await _resolve_strike_phase(
+		player_entries, opponent_entries, player_zone, location_index,
+		initial_reset_revision, initial_generation, false, first_strike_eligible, first_strike_cards)
 	await _game.presentation.finish_combat()
 	_game.state_based_defer_depth -= 1
 	if _game.is_gameplay_cancelled() or location.reset_revision != initial_reset_revision \
@@ -209,6 +225,48 @@ func _resolve_combat_step(player_cards: Array[CardData], opponent_cards: Array[C
 	if not _game.is_gameplay_cancelled() and _combat_end_is_current(combat_context) \
 			and on_fight_completed.is_valid():
 		on_fight_completed.call()
+
+func _creatures_in_combat_zone(zone: GameZone.e) -> Array[CardData]:
+	var creatures: Array[CardData] = []
+	for card: CardData in _game.game_data.get_cards_in_zone(zone):
+		if card.hasType(CardData.CardType.CREATURE):
+			creatures.append(card)
+	return creatures
+
+func _resolve_strike_phase(player_entries: Array[Dictionary], opponent_entries: Array[Dictionary],
+		player_zone: GameZone.e, location_index: int, expected_revision: int,
+		expected_generation: int, first_strike_phase: bool,
+		first_strike_eligible: Array[CardData], already_struck: Array[CardData]) -> Array[CardData]:
+	var struck: Array[CardData] = []
+	var columns: int = maxi(_entries_end(player_entries), _entries_end(opponent_entries))
+	for column: int in range(columns):
+		if _game.is_gameplay_cancelled() or not _combat_revision_is_current(
+				location_index, expected_revision, expected_generation):
+			break
+		var player_entry: Dictionary = _entry_at_column(player_entries, column)
+		if not player_entry.is_empty():
+			var player_card: CardData = player_entry["card"]
+			if (not first_strike_phase or player_card in first_strike_eligible) \
+					and player_card not in already_struck and player_card not in struck \
+					and _combat_entry_is_current(player_entry, location_index, true):
+				struck.append(player_card)
+				await _resolve_strike(player_card, _find_live_overlapping(
+					player_entry, opponent_entries, location_index, false),
+					true, location_index, expected_revision, expected_generation)
+			if _game.is_gameplay_cancelled() or not _combat_revision_is_current(
+					location_index, expected_revision, expected_generation):
+				break
+		var opponent_entry: Dictionary = _entry_at_column(opponent_entries, column)
+		if not opponent_entry.is_empty():
+			var opponent_card: CardData = opponent_entry["card"]
+			if (not first_strike_phase or opponent_card in first_strike_eligible) \
+					and opponent_card not in already_struck and opponent_card not in struck \
+					and _combat_entry_is_current(opponent_entry, location_index, false):
+				struck.append(opponent_card)
+				await _resolve_strike(opponent_card,
+					_find_live_overlapping(opponent_entry, player_entries, location_index, true), false,
+					location_index, expected_revision, expected_generation)
+	return struck
 
 func _snapshot_combat_end(index: int) -> Dictionary:
 	var context: Dictionary = {
@@ -298,20 +356,40 @@ func _find_live_overlapping(entry: Dictionary, others: Array[Dictionary],
 			result.append(other["card"])
 	return result
 
-func get_creatures_in_front(card: CardData) -> Array[CardData]:
+func get_creatures_in_front(card: CardData, source_view: SourceCardView = null) -> Array[CardData]:
+	var use_source_view: bool = source_view != null and source_view.is_for(card)
 	var zone: GameZone.e = _game.game_data.get_card_zone(card)
-	if _game.game_data.get_combat_column(card) < 0:
+	if use_source_view:
+		zone = source_view.zone
+	if not GameZone.is_in_play(zone):
+		return []
+	var historical_source: bool = use_source_view and not source_view.is_live
+	if historical_source:
+		if not source_view.was_combatant or source_view.combat_column < 0:
+			return []
+	elif _game.game_data.get_combat_column(card) < 0:
 		return []
 	var index: int = GameZone.location_index_of(zone)
 	var player_side: bool = GameZone.is_player_zone(zone)
-	var own_zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
-	var own: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(own_zone))
+	var source_entry: Dictionary = {}
+	if historical_source:
+		source_entry = {
+			"card": card,
+			"start": source_view.combat_column,
+			"end": source_view.combat_column + source_view.combat_size,
+		}
+	else:
+		var own_zone: GameZone.e = GameZone.combat_zone_for(index, player_side)
+		var own: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(own_zone))
+		for entry: Dictionary in own:
+			if entry["card"] == card:
+				source_entry = entry
+				break
+	if source_entry.is_empty():
+		return []
 	var opposite: GameZone.e = GameZone.combat_zone_for(index, not player_side)
 	var others: Array[Dictionary] = _assign_columns(_game.game_data.get_cards_in_zone(opposite))
-	for entry: Dictionary in own:
-		if entry["card"] == card:
-			return _find_overlapping(entry, others)
-	return []
+	return _find_overlapping(source_entry, others)
 
 func _combat_revision_is_current(location_index: int, expected_revision: int, expected_generation: int) -> bool:
 	if expected_revision < 0 and expected_generation < 0:

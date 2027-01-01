@@ -24,6 +24,12 @@ static func numeric_parameters(_type: EffectType.Type) -> Dictionary:
 func resolve_numeric(value: Variant) -> int:
 	return Effect.resolve_numeric(value, ResolutionContext.from_parameters(event.parameters))
 
+func emit_game_event(game: MatchRuntime, type: TriggeredAbility.GameEventType,
+		card: CardData, details: Dictionary = {}) -> void:
+	var context: Dictionary = details.duplicate()
+	context["ResolutionContext"] = ResolutionContext.from_parameters(event.parameters)
+	await game.emit_game_event(type, card, context)
+
 func prepare_event(_game_context: MatchRuntime) -> GameEventScript:
 	return null
 

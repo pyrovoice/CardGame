@@ -44,6 +44,7 @@ applyTo: "**/*.gd"
 - Bind resolution choices into `SelectionRequest` and dispatch through `EffectExecutionContext`. Share request count and membership validation rather than forwarding individual selection fields.
 - Choose X before dependent targets through `XCost`. Keep its value in the preparation context until payment preflight succeeds; automated choice policy belongs to `OpponentAI`.
 - Keep resolution-only choices at resolution. Source and recipient targets use the same `TargetRequirement` path with explicit named bindings.
+- Use `ActionTargets` and `MatchSelections.TargetBindings` for target groups on spells and queued abilities, including repeated instructions. Choose each group before resolution and revalidate it independently.
 
 ## Queued Effect Presentation
 - Queue ordinary effects through `ResolvableQueue`; its notifications make queuing independently presentable without awaiting or changing gameplay order.

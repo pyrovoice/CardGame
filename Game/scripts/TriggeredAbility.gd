@@ -275,6 +275,8 @@ func _prepare_game_event(event_card_data: CardData, from_zone, to_zone, event_de
 	
 	# Package the event context
 	var event_context: Dictionary = {"EventContext": event_details.duplicate(true)}
+	if game.event_resolution_context:
+		event_context["ResolutionContext"] = game.event_resolution_context.for_trigger()
 	event_context[CardAbility.SOURCE_ZONES] = expected_source_zones()
 	event_context["TriggerPresentationTicket"] = ticket
 	var combat_context: Dictionary = game.combat.ending_context()

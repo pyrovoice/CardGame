@@ -1,0 +1,15 @@
+Name:Mamorigami of Air
+Color:White
+Rarity:Common
+ManaCost:1
+Types:Creature Mamorigami
+Power:0
+Toughness:1
+K:Elusive
+K:First Strike
+K:Duplicate 2
+T:Mode$ Strikes | ValidCard$ Card.Self | Execute$ AirStrike
+SVar:AirStrike$ MoveCard | Origin$ Battlefield | Destination$ Hand.TargetController | ValidCards$ Creature.OppCtrl | Location$ Source | Strongest$ True | IfYouDo$ AirDiscount
+SVar:AirDiscount$ ReduceCost | Affected$ Card.Remembered | Amount$ 2 | Duration$ UntilPlayed
+CardTextSmall: 
+CardText: When I strike, return a random highest-strength opponent at this location to its controller's hand. It costs 2 less until played.

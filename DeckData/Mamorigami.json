@@ -1,0 +1,18 @@
+{
+	"name": "Mamorigami",
+	"limits": [
+		{ "color": "White", "rarity": "Common", "count": 2 },
+		{ "color": "Green", "rarity": "Common", "count": 2 },
+		{ "color": "Red", "rarity": "Common", "count": 2 },
+		{ "color": "Blue", "rarity": "Common", "count": 2 },
+		{ "color": "Green", "rarity": "Mythic", "count": 1 }
+	],
+	"cards": [
+		{ "card": "Mamorigami of Air", "count": 2 },
+		{ "card": "Mamorigami of Earth", "count": 2 },
+		{ "card": "Mamorigami of Fire", "count": 2 },
+		{ "card": "Mamorigami of Water", "count": 2 },
+		{ "card": "Mamorigami of the Forest", "count": 2 },
+		{ "card": "Holy Mamorigami", "count": 1 }
+	]
+}

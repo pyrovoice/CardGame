@@ -8,10 +8,16 @@ func _move_card_event(card: CardData, parameters: Dictionary, context: EffectExe
 	event_params["Targets"] = [card]
 	if parameters.has("DestinationZone"):
 		event_params["DestinationZone"] = parameters["DestinationZone"]
+	elif parameters.get("Destination", "") == "Hand.TargetController":
+		event_params["DestinationZone"] = context.controller_hand_zone(card)
 	else:
 		event_params["DestinationZone"] = context.resolve_combat_selector(dest_zone, parameters, card, true)
 		event_params["OwnerRelativeDestination"] = parameters.get("Destination", "Battlefield")
 		event_params["OwnerDestinationZone"] = event_params["DestinationZone"]
+	if parameters.get("Destination", "") == "Battlefield" and parameters.get("Location", "") == "Source":
+		var location_index: int = context.source_location(parameters)
+		event_params["DestinationZone"] = GameZone.camp_zone_for(
+			location_index, event_owner == GameEventScript.Owner.PLAYER)
 	var actual_origin: GameZone.e = context.target_zone(card)
 	event_params["OriginZone"] = from_zone if from_zone != GameZone.e.UNKNOWN else actual_origin
 	event_params["Cause"] = parameters.get("Cause", "Search" if GameZone.is_deck_zone(event_params["OriginZone"]) and choice_type == "Player" else "Move")
@@ -23,6 +29,11 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 	print("🔍 [MOVE DEBUG] MoveCardEffect.create_events called")
 	print("  Parameters: ", parameters)
 	print("  Source card present: ", context.has_source())
+	if parameters.get("Destination", "") == "Battlefield" and parameters.get("Location", "") == "Source" \
+			and not context.valid_location(context.source_location(parameters)):
+		_event_creation_failed = true
+		push_error("MoveCardEffect: Location$ Source requires a valid source location")
+		return []
 	
 	# condition, defined, origin_zone, dest_zone, and targets are already parsed by _parse_parameters()
 	print("  Defined parameter: '", defined, "' (length: ", defined.length(), ")")
@@ -52,6 +63,19 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 		elif context.target_zone(card) != details.get("destination_zone", GameZone.e.UNKNOWN):
 			return []
 		return [_move_card_event(card, parameters, context)]
+
+	if parameters.get("Strongest", false):
+		var location_index: int = context.source_location(parameters)
+		var source_view: SourceCardView = context.source_view()
+		if not context.valid_location(location_index) or not source_view:
+			_event_creation_failed = true
+			push_error("MoveCard: Strongest$ True requires a valid source location")
+			return []
+		var strongest: Array[CardData] = context.strongest_opponent_at_location(
+			parameters, location_index, source_view.player_controlled)
+		if strongest.is_empty():
+			return []
+		return [_move_card_event(strongest[0], parameters, context)]
 	
 	# Affected$ Card.Remembered — operate on remembered cards, bypassing zone filtering
 	var affected: Array[CardData] = context.affected_cards(parameters)
@@ -92,6 +116,9 @@ func create_events(parameters: Dictionary, context: EffectExecutionContext) -> A
 			return []
 		if parameters.has("DestinationZone"):
 			self_params["DestinationZone"] = parameters["DestinationZone"]
+		elif parameters.get("Destination", "") == "Battlefield" and parameters.get("Location", "") == "Source":
+			self_params["DestinationZone"] = GameZone.battlefield_zone_for(
+				context.source_location(parameters), event_owner == GameEventScript.Owner.PLAYER)
 		else:
 			var source_zone: GameZone.e = context.source_live_zone()
 			var destination: GameZone.e = context.resolve_combat_selector(dest_zone, parameters)
@@ -181,6 +208,11 @@ func can_execute(parameters: Dictionary, context: EffectExecutionContext) -> boo
 			return false
 	if parameters.get("Affected", "") == "Card.Triggered":
 		return parameters.get("TriggeredCardData") != null
+	if parameters.get("Strongest", false):
+		if not context.valid_location(context.source_location(parameters)) or not context.source_view():
+			push_error("MoveCard: Strongest$ True requires a valid source location")
+			return false
+		return true
 	if parameters.get("Affected", "") in ["Card.Remembered", "Card.InFrontOfMe"]:
 		return not context.affected_cards(parameters).is_empty()
 

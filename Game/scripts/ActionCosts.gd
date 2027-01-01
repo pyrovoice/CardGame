@@ -2,6 +2,7 @@ extends RefCounted
 class_name ActionCosts
 
 const MAX_INT_VALUE: int = 9223372036854775807
+const PaidCostScript = preload("res://Shared/scripts/Abilities/Events/PaidCost.gd")
 
 class Context:
 	var card: CardData
@@ -10,10 +11,17 @@ class Context:
 	var x: int = 0
 	var selected: Array[CardData] = []
 	var general: bool = false
+	var cast_discount: int = 0
+	var cast_discount_ids: Array[int] = []
+	var paid: PaidCostScript
 
 	func _init(p_card: CardData, p_game: MatchRuntime) -> void:
 		card = p_card
 		game = p_game
+		if card and game:
+			for discount: Dictionary in game.game_data.get_next_cast_cost_discounts(card):
+				cast_discount += int(discount.get("amount", 0))
+				cast_discount_ids.append(int(discount.get("id", -1)))
 
 class Sacrifice:
 	var definition: Dictionary
@@ -34,22 +42,37 @@ class Sacrifice:
 		if definition.get("target", "") == "Self":
 			matching.append(source)
 		elif _filter:
-			matching = _filter.select(pool, source, null, {"controller_is_player": source.playerControlled})
+			var evaluation: Dictionary = {"controller_is_player": source.playerControlled}
+			if definition.get("controller", "Default") == "Default":
+				evaluation["default_controller_is_player"] = source.playerControlled
+			matching = _filter.select(pool, source, null, evaluation)
 		var result: Array[CardData] = []
 		for card: CardData in matching:
 			if card not in pool:
 				continue
-			if definition.get("controller", "Source") != "Any" and card.playerControlled != source.playerControlled:
+			if definition.get("controller", "Default") == "Source" and card.playerControlled != source.playerControlled:
 				continue
 			if definition.get("location", "") == "Source" \
 					and GameZone.location_index_of(game.game_data.get_card_zone(card)) != location:
 				continue
+			if not _cost_is_permitted(source, card, game):
+				continue
 			result.append(card)
 		return result
 
+	func _cost_is_permitted(source: CardData, candidate: CardData, game: MatchRuntime) -> bool:
+		for permanent: CardData in game.game_data.get_cards_in_play():
+			for ability: StaticAbility in permanent.static_abilities:
+				if not ability.permits_cost(source, definition.duplicate(true), candidate):
+					return false
+		return true
+
 	func label() -> String:
-		return "Sacrifice this card" if definition.get("target", "") == "Self" else \
-			"Sacrifice %d %s" % [int(definition.get("count", 1)), str(definition.get("target", "Card"))]
+		if definition.get("target", "") == "Self":
+			return "Sacrifice this card"
+		var count: int = int(definition.get("min_count", definition.get("count", 1)))
+		var qualifier: String = "at least " if definition.has("min_count") else ""
+		return "Sacrifice %s%d %s" % [qualifier, count, str(definition.get("target", "Card"))]
 
 class Modifier:
 	func reduction(_context: Context) -> int:
@@ -90,7 +113,7 @@ class Replace extends Modifier:
 		return 0
 
 	func amount_for(card: CardData, source: CardData) -> int:
-		var amount: int = card.goldCost
+		var amount: int = card.effective_gold_cost()
 		var selected: Array[CardData] = [card]
 		if _alternative and not _alternative.select(selected, source, null,
 				{"controller_is_player": source.playerControlled}).is_empty():
@@ -142,9 +165,13 @@ static func for_additional(costs: Array[Dictionary]) -> ActionCosts:
 	for data: Dictionary in costs:
 		match str(data.get("cost_type", "")):
 			"SacrificePermanent":
-				var cost: Dictionary = {"type": "Sacrifice", "target": data.get("valid_card", "Card"),
-					"count": data.get("count", 1), "controller": data.get("controller", "Any"),
+				var cost: Dictionary = {"type": "Sacrifice", "target": data.get("valid_card", "Card.Creature"),
+					"controller": data.get("controller", "Default"),
 					"location": data.get("location", "")}
+				if data.has("min_count"):
+					cost["min_count"] = data["min_count"]
+				else:
+					cost["count"] = data.get("count", 1)
 				result.sacrifices.append(Sacrifice.new(cost))
 			"Replace":
 				var replace := Replace.new(data)
@@ -187,7 +214,9 @@ func label() -> String:
 	return ", ".join(_labels) if not _labels.is_empty() else "No cost"
 
 func reduction(context: Context) -> int:
-	var total: int = 0
+	var total: int = context.cast_discount
+	if context.card:
+		total += context.card.cost_reduction_amount()
 	for modifier: Modifier in modifiers:
 		total += modifier.reduction(context)
 	return total

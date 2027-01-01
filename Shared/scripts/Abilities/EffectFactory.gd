@@ -15,6 +15,7 @@ const IMPLEMENTATIONS: Dictionary = {
 	EffectType.Type.CREATE_DELAYED_EFFECT: preload("res://Shared/scripts/Abilities/Effects/CreateDelayedEffectEffect.gd"),
 	EffectType.Type.DRAW: preload("res://Shared/scripts/Abilities/Effects/DrawCardEffect.gd"),
 	EffectType.Type.ADD_TYPE: preload("res://Shared/scripts/Abilities/Effects/AddTypeEffect.gd"),
+	EffectType.Type.ADD_COLOR: preload("res://Shared/scripts/Abilities/Effects/AddColorEffect.gd"),
 	EffectType.Type.CHANGE_ART: preload("res://Shared/scripts/Abilities/Effects/ChangeArtEffect.gd"),
 	EffectType.Type.MOVE_CARD: preload("res://Shared/scripts/Abilities/Effects/MoveCardEffect.gd"),
 	EffectType.Type.SWITCH_POSITIONS: preload("res://Shared/scripts/Abilities/Effects/SwitchPositionsEffect.gd"),
@@ -23,10 +24,15 @@ const IMPLEMENTATIONS: Dictionary = {
 	EffectType.Type.ADD_GOLD: preload("res://Shared/scripts/Abilities/Effects/AddGoldEffect.gd"),
 	EffectType.Type.LOSE_GOLD: preload("res://Shared/scripts/Abilities/Effects/LoseGoldEffect.gd"),
 	EffectType.Type.REFRESH_COMBAT: preload("res://Shared/scripts/Abilities/Effects/RefreshCombatEffect.gd"),
+	EffectType.Type.ADD_LOCATION_SHIELD: preload("res://Shared/scripts/Abilities/Effects/AddLocationShieldEffect.gd"),
+	EffectType.Type.SPREAD_DAMAGE: preload("res://Shared/scripts/Abilities/Effects/SpreadDamageEffect.gd"),
+	EffectType.Type.ADD_CAST_DISCOUNT: preload("res://Shared/scripts/Abilities/Effects/AddCastDiscountEffect.gd"),
+	EffectType.Type.DUPLICATE: preload("res://Shared/scripts/Abilities/Effects/DuplicateEffect.gd"),
 	EffectType.Type.DRAFT: preload("res://Shared/scripts/Abilities/Effects/DraftEffect.gd"),
 	EffectType.Type.RECYCLE: preload("res://Shared/scripts/Abilities/Effects/RecycleEffect.gd"),
 	EffectType.Type.CHANNEL: preload("res://Shared/scripts/Abilities/Effects/ChannelEffect.gd"),
 	EffectType.Type.REDUCE_COST: preload("res://Shared/scripts/Abilities/Effects/ReduceCostEffect.gd"),
+	EffectType.Type.INCREASE_COST: preload("res://Shared/scripts/Abilities/Effects/IncreaseCostEffect.gd"),
 	EffectType.Type.RELIC_DURABILITY_TICK: preload("res://Shared/scripts/Abilities/Effects/RelicDurabilityEffect.gd"),
 }
 const GENERIC_EFFECTS: Array[EffectType.Type] = [

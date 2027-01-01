@@ -254,7 +254,8 @@ func _ready() -> void:
 		print("⚠️ No deck configuration found - decks will be empty")
 	
 	highlightManager = HighlightManager.new(self)
-	game_data.fight_wins_changed.connect(_on_fight_wins_changed)
+	game_data.fight_wins_changed.connect(_on_cast_costs_changed)
+	game_data.cast_cost_discounts_changed.connect(_on_cast_costs_changed)
 	
 	for index: int in range(game_view.get_combat_zones().size()):
 		game_view.get_combat_zones()[index].bind_location(game_data.get_combat_location(index))
@@ -579,8 +580,10 @@ func _show_combat_transition_error(result: Error) -> void:
 	_combat_transition_retry.grab_focus()
 
 func _exit_tree() -> void:
-	if game_data.fight_wins_changed.is_connected(_on_fight_wins_changed):
-		game_data.fight_wins_changed.disconnect(_on_fight_wins_changed)
+	if game_data.fight_wins_changed.is_connected(_on_cast_costs_changed):
+		game_data.fight_wins_changed.disconnect(_on_cast_costs_changed)
+	if game_data.cast_cost_discounts_changed.is_connected(_on_cast_costs_changed):
+		game_data.cast_cost_discounts_changed.disconnect(_on_cast_costs_changed)
 	cancel_player_commands()
 	runtime.shutdown()
 	outcomes.disconnect_presentation()
@@ -684,7 +687,7 @@ func _refresh_interaction_highlights() -> void:
 	if is_inside_tree() and not is_queued_for_deletion():
 		highlightCastableCards()
 
-func _on_fight_wins_changed() -> void:
+func _on_cast_costs_changed() -> void:
 	if highlightManager and not selection_manager.is_selecting():
 		highlightManager.refresh_cost_dependencies()
 
@@ -816,7 +819,7 @@ func _matches_card_filter(filter: String, possible_cards: Array[CardData] = [], 
 	var pool: Array[CardData] = possible_cards if not possible_cards.is_empty() else game_data.get_cards_in_play()
 	return CardFilter.select(filter, pool, source_card)
 
-func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[CardData] = []) -> MatchSelections.SpellTargetBindings:
+func _getSpellTargetsIfRequired(card_data: CardData, preselected_targets: Array[CardData] = []) -> MatchSelections.TargetBindings:
 	return await casting.select_spell_targets(card_data, preselected_targets)
 
 func tryPayAndSelectsForCardPlay(card_data: CardData, selection_data: MatchSelections.CardPlaySelections, pay_cost: bool = true, destination_zone: GameZone.e = GameZone.e.UNKNOWN, context: ResolutionContext = null) -> OperationResult:

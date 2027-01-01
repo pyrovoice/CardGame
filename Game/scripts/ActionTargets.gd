@@ -5,7 +5,7 @@ class Group:
 	var requirements: Array[TargetRequirement] = []
 
 	func prepare(source: CardData, game: MatchRuntime, policy: TargetRequirement.Policy,
-			context: Dictionary) -> MatchSelections.SpellTargetBindings:
+			context: Dictionary) -> MatchSelections.TargetBindings:
 		var values: Dictionary = context.duplicate()
 		var frozen: Dictionary = {}
 		for index: int in range(requirements.size()):
@@ -21,14 +21,14 @@ class Group:
 				request.pool = feasible
 			var choice: MatchSelections.SelectionResult = await requirement.select_targets(request, game, policy)
 			if not choice.success:
-				return MatchSelections.SpellTargetBindings.new(choice.status)
+				return MatchSelections.TargetBindings.new(choice.status)
 			requirement.bind(values, choice.cards)
 			frozen.merge(request.result_parameters, true)
 		return _bindings(values, frozen)
 
 	# Validation is synchronous; it uses the same prepared requests as collection.
 	func validate(source: CardData, game: MatchRuntime, context: Dictionary,
-			supplied: Dictionary) -> MatchSelections.SpellTargetBindings:
+			supplied: Dictionary) -> MatchSelections.TargetBindings:
 		var values: Dictionary = context.duplicate()
 		var frozen: Dictionary = {}
 		for requirement: TargetRequirement in requirements:
@@ -36,15 +36,15 @@ class Group:
 			var request: SelectionRequest = requirement.make_request(source, game, values)
 			var choice: MatchSelections.SelectionResult = requirement.validate(request, selected)
 			if not choice.success:
-				return MatchSelections.SpellTargetBindings.new(choice.status)
+				return MatchSelections.TargetBindings.new(choice.status)
 			requirement.bind(values, choice.cards)
 			frozen.merge(request.result_parameters, true)
 		return _bindings(values, frozen)
 
-	func _bindings(values: Dictionary, frozen: Dictionary) -> MatchSelections.SpellTargetBindings:
+	func _bindings(values: Dictionary, frozen: Dictionary) -> MatchSelections.TargetBindings:
 		var selected: Array[CardData] = []
 		selected.assign(values.get("Targets", []))
-		return MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED,
+		return MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED,
 			[selected[0] if not selected.is_empty() else null],
 			[values.get("PowerSourceTarget")], [selected], [frozen])
 
@@ -83,28 +83,49 @@ class Group:
 
 var groups: Array[Group] = []
 var _frozen_parameters: Array[Dictionary] = []
-var _supplied_bindings: MatchSelections.SpellTargetBindings
+var _supplied_bindings: MatchSelections.TargetBindings
 
 func use_supplied(selections: MatchSelections.CardPlaySelections) -> void:
-	_supplied_bindings = MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED,
+	_supplied_bindings = MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED,
 		selections.spell_targets, selections.spell_source_targets, selections.spell_target_groups)
 
 static func for_spell(card: CardData) -> ActionTargets:
 	var result := ActionTargets.new()
 	for effect: Dictionary in card.spell_effects:
 		var parameters: Dictionary = effect.get("effect_parameters", {})
-		if not result._add_group(parameters, true, card.cardName):
+		if not result._add_sequence(parameters, card.cardName, true):
 			return null
 	return result
 
-static func for_activation(ability: ActivatedAbility) -> ActionTargets:
-	var result := ActionTargets.new()
+func _add_sequence(parameters: Dictionary, card_name: String, casting: bool) -> bool:
+	if not _add_group(parameters, casting, card_name):
+		return false
+	if parameters.has("subAbility_parameters") and parameters.get("subAbility_mode", "always") != "when_success":
+		if not _add_sequence(parameters["subAbility_parameters"], card_name, casting):
+			return false
+	if parameters.has("alternativeResolve_parameters"):
+		return _add_sequence(parameters["alternativeResolve_parameters"], card_name, casting)
+	return true
+
+static func activation_parameters(ability: ActivatedAbility) -> Dictionary:
 	var parameters: Dictionary = ability.effect_parameters.duplicate(true)
 	parameters.merge(ability.targeting_requirements, false)
 	if not parameters.has("ValidTargets") and ability.effect_type in [
 			EffectType.Type.REDIRECT_DAMAGE, EffectType.Type.PUMP]:
 		parameters["ValidTargets"] = parameters.get("ValidCards", "Creature")
-	if not result._add_group(parameters, false, ability.get_owner().cardName):
+	return parameters
+
+static func for_activation(ability: ActivatedAbility) -> ActionTargets:
+	var result := ActionTargets.new()
+	if not result._add_sequence(activation_parameters(ability), ability.get_owner().cardName, false):
+		return null
+	return result
+
+static func for_queued_instruction(parameters: Dictionary, card_name: String) -> ActionTargets:
+	var result := ActionTargets.new()
+	var instruction: Dictionary = parameters.duplicate()
+	instruction.erase("ForEach")
+	if not result._add_group(instruction, false, card_name):
 		return null
 	return result
 
@@ -115,6 +136,9 @@ func _add_group(parameters: Dictionary, casting: bool, card_name: String) -> boo
 		return false
 	if not Effect.requires_target(parameters):
 		return true
+	if parameters.has("ForEach"):
+		push_warning("Targeted repetitions depending on payment require a separate queued effect")
+		return false
 	var group := Group.new()
 	if not source_filter.is_empty():
 		var source := TargetRequirement.new("spell_source_target_" + card_name if casting else "source_target",
@@ -138,19 +162,19 @@ func _add_group(parameters: Dictionary, casting: bool, card_name: String) -> boo
 	return true
 
 func collect(source: CardData, game: MatchRuntime, policy: TargetRequirement.Policy,
-		context: Dictionary = {}) -> MatchSelections.SpellTargetBindings:
-	var result := MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED)
+		context: Dictionary = {}) -> MatchSelections.TargetBindings:
+	var result := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED)
 	for group: Group in groups:
-		var selected: MatchSelections.SpellTargetBindings = await group.prepare(source, game, policy, context)
+		var selected: MatchSelections.TargetBindings = await group.prepare(source, game, policy, context)
 		if not selected.success:
 			return selected
-		_append(result, selected)
+		result.append(selected)
 	_frozen_parameters = result.target_parameters.duplicate(true)
 	return result
 
-func validate(source: CardData, game: MatchRuntime, supplied: MatchSelections.SpellTargetBindings,
-		context: Dictionary = {}) -> MatchSelections.SpellTargetBindings:
-	var result := MatchSelections.SpellTargetBindings.new(OperationResult.Status.COMPLETED)
+func validate(source: CardData, game: MatchRuntime, supplied: MatchSelections.TargetBindings,
+		context: Dictionary = {}) -> MatchSelections.TargetBindings:
+	var result := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED)
 	for index: int in range(groups.size()):
 		var values: Dictionary = context.duplicate()
 		if index < _frozen_parameters.size():
@@ -158,11 +182,11 @@ func validate(source: CardData, game: MatchRuntime, supplied: MatchSelections.Sp
 		var bindings: Dictionary = _group_bindings(supplied, index)
 		if bindings.get("PowerSourceTarget") and not groups[index].requirements[0].single_binding:
 			push_error("ActionTargets: unexpected source-power target")
-			return MatchSelections.SpellTargetBindings.new(OperationResult.Status.FAILED)
-		var checked: MatchSelections.SpellTargetBindings = groups[index].validate(source, game, values, bindings)
+			return MatchSelections.TargetBindings.new(OperationResult.Status.FAILED)
+		var checked: MatchSelections.TargetBindings = groups[index].validate(source, game, values, bindings)
 		if not checked.success:
 			return checked
-		_append(result, checked)
+		result.append(checked)
 	_frozen_parameters = result.target_parameters.duplicate(true)
 	return result
 
@@ -176,7 +200,7 @@ func can_prepare(source: CardData, game: MatchRuntime, chosen_x: int) -> bool:
 			return false
 	return true
 
-func _group_bindings(supplied: MatchSelections.SpellTargetBindings, index: int) -> Dictionary:
+func _group_bindings(supplied: MatchSelections.TargetBindings, index: int) -> Dictionary:
 	var selected: Array[CardData] = []
 	if index < supplied.target_groups.size():
 		selected.assign(supplied.target_groups[index])
@@ -187,17 +211,10 @@ func _group_bindings(supplied: MatchSelections.SpellTargetBindings, index: int) 
 		result["PowerSourceTarget"] = supplied.source_targets[index]
 	return result
 
-static func _append(result: MatchSelections.SpellTargetBindings, selected: MatchSelections.SpellTargetBindings) -> void:
-	result.targets.append_array(selected.targets)
-	result.source_targets.append_array(selected.source_targets)
-	result.target_groups.append_array(selected.target_groups)
-	result.target_parameters.append_array(selected.target_parameters)
-
-func effect_context(bindings: MatchSelections.SpellTargetBindings) -> Dictionary:
+func effect_context(bindings: MatchSelections.TargetBindings) -> Dictionary:
 	if groups.is_empty():
 		return {}
-	var result: Dictionary = bindings.target_parameters[0].duplicate()
-	result["Targets"] = bindings.target_groups[0].duplicate()
+	var result: Dictionary = bindings.parameters_for(0)
 	var recipient: TargetRequirement = groups[0].requirements.back()
 	result[InstructionSequence.EXPLICIT_TARGET_FILTER] = recipient.description
 	result[InstructionSequence.EXPLICIT_TARGET_POOL] = "Battlefield"
@@ -206,3 +223,26 @@ func effect_context(bindings: MatchSelections.SpellTargetBindings) -> Dictionary
 		result["PowerSourceTarget"] = bindings.source_targets[0]
 		result[InstructionSequence.EXPLICIT_POWER_SOURCE_FILTER] = groups[0].requirements[0].description
 	return result
+
+static func bind_sequence(parameters: Dictionary, index: int,
+		bindings: MatchSelections.TargetBindings, casting: bool) -> int:
+	if Effect.requires_target(parameters):
+		var binding: Dictionary = bindings.parameters_for(index)
+		if binding.has("Targets"):
+			binding[InstructionSequence.EXPLICIT_TARGET_FILTER] = str(parameters["ValidTargets"])
+			binding[InstructionSequence.EXPLICIT_TARGET_POOL] = "Spell" if casting else "Battlefield"
+		if not str(parameters.get("SourceValidTargets", "")).is_empty():
+			binding[InstructionSequence.EXPLICIT_TARGET_CASTER_RELATIVE] = true
+			binding["PowerSourceTarget"] = bindings.source_targets[index] if index < bindings.source_targets.size() else null
+			binding[InstructionSequence.EXPLICIT_POWER_SOURCE_FILTER] = str(parameters["SourceValidTargets"])
+		parameters.merge(binding, true)
+		index += 1
+	if parameters.has("subAbility_parameters") and parameters.get("subAbility_mode", "always") != "when_success":
+		var nested: Dictionary = parameters["subAbility_parameters"].duplicate(true)
+		index = bind_sequence(nested, index, bindings, casting)
+		parameters["subAbility_parameters"] = nested
+	if parameters.has("alternativeResolve_parameters"):
+		var fallback: Dictionary = parameters["alternativeResolve_parameters"].duplicate(true)
+		index = bind_sequence(fallback, index, bindings, casting)
+		parameters["alternativeResolve_parameters"] = fallback
+	return index

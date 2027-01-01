@@ -62,6 +62,13 @@ enum Type {
 	SET_BASE_STATS,  # Static, self-only battlefield characteristic
 	LOSE_GOLD,  # Lose gold from the recipient's pool
 	REFRESH_COMBAT,  # Make another combat available at a location
+	ADD_LOCATION_SHIELD,
+	SPREAD_DAMAGE,
+	ADD_CAST_DISCOUNT,
+	SET_ALL_COLORS,  # Static, makes the source all colors while in play
+	DUPLICATE,
+	INCREASE_COST,
+	ADD_COLOR,  # Permanently gain one currently absent color
 }
 
 # Convert effect type enum to string representation (for display/debugging)
@@ -89,6 +96,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "CreateDelayedEffect"
 		Type.ADD_TYPE:
 			return "AddType"
+		Type.ADD_COLOR:
+			return "AddColor"
 		Type.ADD_KEYWORD:
 			return "AddKeyword"
 		Type.CHANGE_ART:
@@ -121,6 +130,16 @@ static func type_to_string(effect_type: Type) -> String:
 			return "LoseGold"
 		Type.REFRESH_COMBAT:
 			return "RefreshCombat"
+		Type.ADD_LOCATION_SHIELD:
+			return "AddLocationShield"
+		Type.SPREAD_DAMAGE:
+			return "SpreadDamage"
+		Type.ADD_CAST_DISCOUNT:
+			return "AddCastDiscount"
+		Type.DUPLICATE:
+			return "Duplicate"
+		Type.SET_ALL_COLORS:
+			return "AllColors"
 		Type.RECYCLE:
 			return "Recycle"
 		Type.CHANNEL:
@@ -131,6 +150,8 @@ static func type_to_string(effect_type: Type) -> String:
 			return "RedirectDamage"
 		Type.REDUCE_COST:
 			return "ReduceCost"
+		Type.INCREASE_COST:
+			return "IncreaseCost"
 		Type.DESTROY:
 			return "Destroy"
 		Type.BOUNCE:
@@ -176,6 +197,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.CREATE_DELAYED_EFFECT
 		"AddType":
 			return Type.ADD_TYPE
+		"AddColor":
+			return Type.ADD_COLOR
 		"AddKeyword", "PumpAll":  # PumpAll is alias for AddKeyword
 			return Type.ADD_KEYWORD
 		"ChangeArt":
@@ -208,6 +231,16 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.LOSE_GOLD
 		"RefreshCombat":
 			return Type.REFRESH_COMBAT
+		"AddLocationShield":
+			return Type.ADD_LOCATION_SHIELD
+		"SpreadDamage":
+			return Type.SPREAD_DAMAGE
+		"AddCastDiscount":
+			return Type.ADD_CAST_DISCOUNT
+		"Duplicate":
+			return Type.DUPLICATE
+		"AllColors":
+			return Type.SET_ALL_COLORS
 		"Recycle":
 			return Type.RECYCLE
 		"Channel":
@@ -218,6 +251,8 @@ static func string_to_type(effect_string: String) -> Type:
 			return Type.REDIRECT_DAMAGE
 		"ReduceCost":
 			return Type.REDUCE_COST
+		"IncreaseCost":
+			return Type.INCREASE_COST
 		"Destroy":
 			return Type.DESTROY
 		"Bounce":
@@ -244,6 +279,7 @@ static func get_all_strings() -> Array[String]:
 	return [
 		"DealDamage", "Heal", "Pump", "Weaken", "Draw", "CreateToken", "CreateCard", "Cast", "RaiseCountdown", "AddType", "LoseGold", "RefreshCombat",
 		"AddKeyword", "ChangeArt", "MoveCard", "SwitchPositions", "Channel", "Recycle", "RecycleCard", "RedirectDamage", "Destroy", "Bounce", "Exile", "Mill",
+		"AddLocationShield", "SpreadDamage", "AddCastDiscount", "Duplicate", "IncreaseCost", "AddColor",
 		"Discard", "Search", "Shuffle"
 	]
 
@@ -266,7 +302,8 @@ static func is_spell_effect(effect_type: Type) -> bool:
 # Check if an effect type is a triggered ability effect
 static func is_triggered_effect(effect_type: Type) -> bool:
 	match effect_type:
-		Type.CREATE_TOKEN, Type.DRAW, Type.ADD_TYPE, Type.ADD_KEYWORD, Type.CHANGE_ART, Type.WEAKEN:
+		Type.CREATE_TOKEN, Type.DRAW, Type.ADD_TYPE, Type.ADD_KEYWORD, Type.CHANGE_ART, Type.WEAKEN, \
+		Type.ADD_LOCATION_SHIELD, Type.SPREAD_DAMAGE, Type.ADD_CAST_DISCOUNT, Type.DUPLICATE, Type.INCREASE_COST, Type.ADD_COLOR:
 			return true
 		_:
 			return false

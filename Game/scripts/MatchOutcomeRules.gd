@@ -39,18 +39,23 @@ func result() -> Result:
 		return Result.VICTORY
 	return Result.ONGOING
 
-func apply_location_damage(index: int, damage: int, by_player: bool, combat_damage: bool = false) -> void:
+func apply_location_damage(index: int, damage: int, by_player: bool, combat_damage: bool = false) -> int:
 	if damage <= 0:
-		return
+		return 0
 	var location: CombatLocationData = _data.get_combat_location(index)
 	if not location:
-		return
+		return 0
 	if _runtime.is_gameplay_cancelled():
-		return
-	var life: SignalInt = location.opponent_life if by_player else location.player_life
-	location.record_damage(damage, by_player, combat_damage)
-	life.value -= damage
+		return 0
+	var player_side: bool = not by_player
+	var applied_damage: int = location.prevent_location_damage(damage, player_side)
+	if applied_damage <= 0:
+		return 0
+	var life: SignalInt = location.player_life if player_side else location.opponent_life
+	location.record_damage(applied_damage, by_player, combat_damage)
+	life.value -= applied_damage
 	_runtime.request_state_based_actions()
+	return applied_damage
 
 func check_captures() -> void:
 	await resolve_capture_step()

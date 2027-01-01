@@ -6,7 +6,21 @@ var _zone_information: Dictionary[CardData, Dictionary] = {}
 var _battlefield_exits: Dictionary[CardData, LastKnownInformation] = {}
 
 func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
-		leaving_battlefield: bool) -> LastKnownInformation:
+		leaving_battlefield: bool, combat_column: int = -1) -> LastKnownInformation:
+	var information: LastKnownInformation = capture_snapshot(card, zone, was_combatant, combat_column)
+	if information == null:
+		return null
+	if not _zone_information.has(card):
+		_zone_information[card] = {}
+	var zone_information: Dictionary = _zone_information[card]
+	zone_information[zone] = information
+	if leaving_battlefield and GameZone.is_in_play(zone):
+		_battlefield_exits[card] = information
+	return information
+
+## Capture characteristics without recording a zone departure.
+static func capture_snapshot(card: CardData, zone: GameZone.e, was_combatant: bool,
+		combat_column: int = -1) -> LastKnownInformation:
 	if not card:
 		push_error("CardHistory.capture_zone requires a card")
 		return null
@@ -21,12 +35,12 @@ func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
 	var effective_keywords: Array[String] = []
 	effective_keywords.assign(card.get("keywords"))
 	var effective_colors: Array[int] = []
-	for card_color: CardData.CardColor in card.colors:
+	for card_color: CardData.CardColor in card.get_effective_colors():
 		effective_colors.append(card_color)
-	var information := LastKnownInformation.new({
+	return LastKnownInformation.new({
 		"power": card.power,
 		"toughness": card.toughness,
-		"cost": card.goldCost,
+		"cost": card.effective_gold_cost(),
 		"countdown": card.countdown,
 		"attacked_this_turn": card.hasAttackedThisTurn,
 		"card_name": card.cardName,
@@ -36,6 +50,8 @@ func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
 		"casting_location": card.casting_location,
 		"played_by_general": card.played_by_general,
 		"was_combatant": GameZone.is_battlefield_zone(zone) and was_combatant,
+		"combat_column": combat_column,
+		"combat_size": card.get_combat_size(),
 		"types": effective_types,
 		"subtypes": effective_subtypes,
 		"keywords": effective_keywords,
@@ -48,14 +64,6 @@ func capture_zone(card: CardData, zone: GameZone.e, was_combatant: bool,
 		"lieutenant_role": card.lieutenant_role,
 		"zone_revision": card.zone_revision,
 	})
-	if not _zone_information.has(card):
-		_zone_information[card] = {}
-	var zone_information: Dictionary = _zone_information[card]
-	zone_information[zone] = information
-	if leaving_battlefield and GameZone.is_in_play(zone):
-		_battlefield_exits[card] = information
-	return information
-
 ## The most recent true battlefield exit; intermediate battlefield moves do not replace it.
 func last_battlefield(card: CardData) -> LastKnownInformation:
 	return _battlefield_exits.get(card)

@@ -59,7 +59,7 @@ func pay_for_general_card(card: CardData, chosen_x: int = -1) -> bool:
 	var is_free: bool = card.has_keyword("Free")
 	if (not is_free and _general_cast_count >= 2) or _general_used_names.has(card.cardName):
 		return false
-	var allocation: Array[int] = _get_general_card_allocation(card, card.x_value if chosen_x < 0 else chosen_x)
+	var allocation: Array[int] = _get_general_card_allocation(card, chosen_x)
 	if allocation.is_empty():
 		return false
 	for index: int in range(allocation.size()):

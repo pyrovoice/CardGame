@@ -6,7 +6,7 @@ signal selection_cancelled()
 signal selection_started()  # Emitted when selection UI is shown and ready
 signal selection_updated(description: String, can_validate: bool)  # Emitted each time selection state changes
 
-const SpellTargetBindings = MatchSelections.SpellTargetBindings
+const TargetBindings = MatchSelections.TargetBindings
 const CardPlaySelections = MatchSelections.CardPlaySelections
 
 var current_selection: RefCounted = null  # PlayerSelection
@@ -29,8 +29,11 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 	
 	# Pre-selected cards bypass the UI entirely
 	if not request.preselected.is_empty():
+		if not request.accepts(request.preselected):
+			push_warning("Selection rejected invalid preselected cards")
+			return null
 		print("Using pre-selected cards: ", request.preselected.size())
-		return request.preselected
+		return request.preselected.duplicate()
 	_interaction = session
 	session.add_cleanup(_cleanup_interaction.bind(session))
 	
@@ -88,11 +91,9 @@ func start_selection_and_wait(game_ref: Game, request: SelectionRequest, session
 	var completion: Array = []
 	var observer: Callable = func(value: Variant) -> void: completion.append(value)
 	selection_completed.connect(observer)
-	_update_ui(false)
+	_update_ui()
 	if completion.is_empty():
 		selection_started.emit()
-	if completion.is_empty() and _should_auto_validate():
-		validate_selection()
 	
 	if completion.is_empty():
 		await selection_completed
@@ -166,7 +167,7 @@ func handle_card_click(card_node: Card):
 			hm.set_card_highlight(card_node, state)
 		_update_ui()
 
-func _update_ui(auto_validate: bool = true):
+func _update_ui():
 	if not current_selection:
 		return
 	
@@ -178,7 +179,8 @@ func _update_ui(auto_validate: bool = true):
 	else:
 		# Build description text with count
 		desc = current_selection.get_requirement_description()
-		desc += " (" + str(current_selection.selected_cards.size()) + "/" + str(current_selection.request.count) + ")"
+		desc += " (" + str(current_selection.selected_cards.size()) + "/" \
+			+ current_selection.get_count_description() + ")"
 	var game: Game = game_reference as Game
 	game.game_view.set_session_action_buttons(_interaction,
 		{"text": desc, "callback": validate_selection.bind(_interaction), "disabled": not current_selection.is_complete},
@@ -190,19 +192,6 @@ func _update_ui(auto_validate: bool = true):
 	
 	# Notify any UI listening (SelectionUI connects to this signal via link())
 	selection_updated.emit(desc, current_selection.is_complete)
-	
-	# Auto-validate when selection is mandatory and full (optional selections require explicit confirmation)
-	if auto_validate and _should_auto_validate():
-		validate_selection()
-
-func _should_auto_validate() -> bool:
-	"""Returns true when a mandatory selection is full and should auto-confirm without user clicking Validate."""
-	if not current_selection or not current_selection.is_complete:
-		return false
-	if current_selection.request.is_optional:
-		return false
-	var max_count = current_selection.request.effective_max()
-	return current_selection.selected_cards.size() >= max_count
 
 func validate_selection(owner: InteractionCoordinator.Session = null):
 	"""Public method for controller to validate selection"""

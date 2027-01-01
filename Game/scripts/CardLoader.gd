@@ -6,7 +6,7 @@ const DslValidator = preload("res://Game/scripts/CardDslValidator.gd")
 const INVALID_DSL_META: StringName = &"_card_loader_invalid_dsl"
 const DELAYED_CONTROL_FIELDS: Array[String] = [
 	"Bind", "TriggerEvent", "Effect", "TriggerValid", "TriggerLocation", "LingeringText",
-	"Timing", "Recipient", "AmountFrom", "Lifetime", "RemoveOnCapture",
+	"Timing", "Recipient", "AmountFrom", "Lifetime", "RemoveOnCapture", "ResolutionCondition", "CancelTrigger",
 ]
 const PHASE_EVENTS: Dictionary = {
 	"EndOfTurn": TriggeredAbility.GameEventType.END_OF_TURN,
@@ -21,6 +21,7 @@ enum Archetype {
 	UNKNOWN,
 	PUNGLYND,
 	NECROMANCER,
+	MAMORIGAMI,
 	# Add more archetypes as new folders are created
 }
 
@@ -60,12 +61,12 @@ func _parse_refresh(card: CardData) -> bool:
 		seen[key] = true
 		match key:
 			"Mode":
-				if value != "LoseHeartOrArmor":
+				if value not in ["LoseHeartOrArmor", "TurnStart"]:
 					push_error("CardLoader: unsupported Refresh mode '" + value + "' on " + card.cardName)
 					return false
 				card.refresh_event = value
 			"ValidPlayer":
-				if value != "Player":
+				if value != "Player" or card.refresh_event == "TurnStart":
 					push_error("CardLoader: unsupported Refresh ValidPlayer '" + value + "' on " + card.cardName)
 					return false
 				card.refresh_player_filter = value
@@ -166,24 +167,36 @@ func parse_card_data(card_text: String) -> CardData:
 	if "Power" in properties:
 		var printed_power: String = properties["Power"]
 		card_data.power_is_x = printed_power.ends_with("X")
-		if card_data.power_is_x:
+		if printed_power.ends_with("*Paid.Sacrifices"):
+			var coefficient: String = printed_power.trim_suffix("*Paid.Sacrifices")
+			if not _is_unsigned_decimal(coefficient):
+				push_error("CardLoader: invalid Power on " + card_data.cardName)
+				return null
+			card_data.power_sacrifice_coefficient = int(coefficient)
+		elif card_data.power_is_x:
 			var coefficient: String = printed_power.left(-1)
 			if not coefficient.is_empty() and not _is_unsigned_decimal(coefficient):
 				push_error("CardLoader: invalid Power on " + card_data.cardName)
 				return null
 			card_data.power_x_coefficient = int(coefficient) if not coefficient.is_empty() else 1
-		if not card_data.power_is_x:
+		else:
 			card_data.power = int(properties["Power"])
 	if "Toughness" in properties:
 		var printed_toughness: String = properties["Toughness"]
 		card_data.toughness_is_x = printed_toughness.ends_with("X")
-		if card_data.toughness_is_x:
+		if printed_toughness.ends_with("*Paid.Sacrifices"):
+			var coefficient: String = printed_toughness.trim_suffix("*Paid.Sacrifices")
+			if not _is_unsigned_decimal(coefficient):
+				push_error("CardLoader: invalid Toughness on " + card_data.cardName)
+				return null
+			card_data.toughness_sacrifice_coefficient = int(coefficient)
+		elif card_data.toughness_is_x:
 			var coefficient: String = printed_toughness.left(-1)
 			if not coefficient.is_empty() and not _is_unsigned_decimal(coefficient):
 				push_error("CardLoader: invalid Toughness on " + card_data.cardName)
 				return null
 			card_data.toughness_x_coefficient = int(coefficient) if not coefficient.is_empty() else 1
-		if not card_data.toughness_is_x:
+		else:
 			card_data.toughness = int(properties["Toughness"])
 	
 	if "Color" in properties:
@@ -418,6 +431,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 				parameters["ValidCards"] = spaced_value
 			"ValidCard":
 				parameters["ValidCard"] = spaced_value
+			"ForEach":
+				parameters["ForEach"] = spaced_value
 			"TokenScript":
 				parameters["TokenScript"] = spaced_value
 			"NumCards":
@@ -430,6 +445,13 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 			"NumDmg":
 				var val: String = spaced_value.strip_edges()
 				parameters["NumDamage"] = int(val) if val.is_valid_int() else val
+			"Strongest":
+				var value: String = spaced_value.to_lower()
+				if value in ["true", "false"]:
+					parameters["Strongest"] = value == "true"
+				else:
+					push_error("CardLoader: invalid Strongest value '" + value + "'")
+					parameters["Strongest"] = value
 			"Num":
 				parameters["Num"] = spaced_value
 			"Pow":
@@ -449,6 +471,8 @@ func _parse_effect_parameters_from_parts(parts: Array) -> Dictionary:
 				parameters["Parameter"] = spaced_value.strip_edges()
 			"Types":
 				parameters["Types"] = spaced_value
+			"Colors":
+				parameters["Colors"] = spaced_value
 			"KW":
 				parameters["KW"] = spaced_value.strip_edges()
 			"Art":
@@ -582,6 +606,13 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 		return _invalid_delayed_dsl("unsupported Recipient$", card_data)
 	if controls.get("Lifetime", "OnceThisTurn") not in ["Once", "OnceThisTurn", "EndOfTurn"]:
 		return _invalid_delayed_dsl("unsupported Lifetime$", card_data)
+	if controls.get("CancelTrigger", "") not in ["", "EndOfTurn"]:
+		return _invalid_delayed_dsl("unsupported CancelTrigger$", card_data)
+	if controls.has("CancelTrigger") and trigger_name == "EndOfTurn":
+		return _invalid_delayed_dsl("CancelTrigger$ EndOfTurn requires a different primary trigger", card_data)
+	if controls.has("ResolutionCondition") and (trigger_name != "CombatCompleted" \
+			or controls["ResolutionCondition"] != "ControllerWonCombat"):
+		return _invalid_delayed_dsl("unsupported delayed ResolutionCondition$", card_data)
 	var remove_on_capture: String = str(controls.get("RemoveOnCapture", "False")).to_lower()
 	if remove_on_capture not in ["true", "false"]:
 		return _invalid_delayed_dsl("RemoveOnCapture$ requires True or False", card_data)
@@ -625,7 +656,9 @@ func _parse_create_delayed_effect_dict(parts: Array, card_data: CardData) -> Dic
 		"Timing": controls.get("Timing", "Trigger"),
 		"Recipient": controls.get("Recipient", "Controller"),
 		"Lifetime": controls.get("Lifetime", ""),
+		"ResolutionCondition": controls.get("ResolutionCondition", ""),
 		"RemoveOnCapture": remove_on_capture == "true",
+		"CancelTrigger": controls.get("CancelTrigger", ""),
 		"BindingSpecifications": specs,
 	}
 	return {"effect_type": EffectType.Type.CREATE_DELAYED_EFFECT, "effect_parameters": parameters}
@@ -699,6 +732,9 @@ func parse_abilities(properties: Dictionary, card_data: CardData) -> Array[CardA
 					var base_ability := StaticAbility.new(card_data, EffectType.Type.SET_BASE_STATS)
 					base_ability.effect_parameters = parameters
 					abilities.append(base_ability)
+					continue
+				if parts[0] == "AB$ AllColors":
+					abilities.append(StaticAbility.new(card_data, EffectType.Type.SET_ALL_COLORS))
 					continue
 				if parts[0] != "AB$ Pump" or not parameters.has("CountValid") or not (parameters.has("PowerBonus") or parameters.has("ToughnessBonus")):
 					push_error("Unsupported static stat ability: " + line)
@@ -1013,7 +1049,7 @@ func _parse_rarity(rarity_str: String) -> CardData.Rarity:
 	match rarity_str.to_lower():
 		"uncommon": return CardData.Rarity.UNCOMMON
 		"rare":     return CardData.Rarity.RARE
-		"mythic":   return CardData.Rarity.MYTHIC
+		"mythic", "legendary mythic": return CardData.Rarity.MYTHIC
 		_:          return CardData.Rarity.COMMON
 
 # Parse a single replacement effect
@@ -1656,6 +1692,8 @@ func _extract_archetype_from_path(file_path: String, root_path: String) -> Arche
 			result = Archetype.PUNGLYND
 		"NECROMANCER":
 			result = Archetype.NECROMANCER
+		"MAMORIGAMI":
+			result = Archetype.MAMORIGAMI
 		_:
 			result = Archetype.UNKNOWN
 	return result
@@ -1770,6 +1808,8 @@ func duplicateCardScript(original: CardData) -> CardData:
 	copy.toughness_is_x = original.toughness_is_x
 	copy.power_x_coefficient = original.power_x_coefficient
 	copy.toughness_x_coefficient = original.toughness_x_coefficient
+	copy.power_sacrifice_coefficient = original.power_sacrifice_coefficient
+	copy.toughness_sacrifice_coefficient = original.toughness_sacrifice_coefficient
 	copy._power = original._power
 	copy._toughness = original._toughness
 	copy.text_box = original.text_box

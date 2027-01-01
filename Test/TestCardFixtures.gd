@@ -7,7 +7,7 @@ const DEFINITIONS: Dictionary = {
 		"Name:Declaration Saboteur\nTypes:Creature Punglynd\nPower:2\nToughness:3\n" +
 		"T:Mode$ AttackerDeclaration | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ Damage\n" +
 		"SVar:Damage$ DealDamage | NumDmg$ 1 | Affected$ OpponentLife | Location$ Source | SubAbility$ Penalty\n" +
-		"SVar:Penalty$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ Test combat penalty. | Effect$ LoseGold | Timing$ NextTurn | Recipient$ OpponentAtLocation | AmountFrom$ CombatDecision.OpponentLifeDamage"),
+		"SVar:Penalty$ CreateDelayedEffect | TriggerEvent$ CombatCompleted | TriggerLocation$ Source | Location$ Source | Lifetime$ Once | ResolutionCondition$ ControllerWonCombat | LingeringText$ Test combat penalty. | Effect$ LoseGold | Timing$ NextTurn | Recipient$ OpponentAtLocation | AmountFrom$ CombatDecision.OpponentLifeDamage"),
 	"lki trigger source": (
 		"Name:LKI Trigger Source\nColor:Red\nTypes:Creature Witness\nPower:2\nToughness:20\n" +
 		"T:Mode$ StartAttack | ValidCard$ Card.Self | ExhaustsOnUse$ False | Execute$ PowerHit\n" +
@@ -139,7 +139,7 @@ const DEFINITIONS: Dictionary = {
 	"necromancer's hand": (
 		"Name:Necromancer's Hand\nManaCost:0\nTypes:Spell\nK:Free\nLocationChoice:Strongest\n" +
 		"GeneralTiming:AfterLieutenants\n" +
-		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ If the Necromancer wins combat there this turn, steal three random cards from the player's graveyard into the Necromancer's graveyard. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
+		"E:$ CreateDelayedEffect | TriggerEvent$ CombatCompleted | TriggerLocation$ Source | Location$ Source | Lifetime$ Once | ResolutionCondition$ ControllerWonCombat | LingeringText$ When combat resolves, if I won, steal three random cards from the player's graveyard into the Necromancer's graveyard. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
 	"wrath of above": (
 		"Name:Wrath of Above\nManaCost:3\nTypes:Spell\n" +
 		"CC:$ LocationDanger>=5\nCC:$ LocationCount>=4:Creature+YouCtrl\n" +

@@ -1,8 +1,10 @@
 extends RefCounted
 class_name SourceCardView
 
-## Read characteristics from the permitted live card or its selected exit snapshot.
+## Read live characteristics from the card or frozen characteristics from its
+## selected, centrally recorded exit snapshot.
 var _card: CardData
+var _data: GameData
 var _snapshot: LastKnownInformation
 
 var zone: GameZone.e:
@@ -19,7 +21,7 @@ var toughness: int:
 		return _snapshot.toughness if _snapshot else _card.toughness
 var cost: int:
 	get:
-		return _snapshot.cost if _snapshot else _card.goldCost
+		return _snapshot.cost if _snapshot else _card.effective_gold_cost()
 var countdown: int:
 	get:
 		return _snapshot.countdown if _snapshot else _card.countdown
@@ -56,11 +58,28 @@ var keywords: Array[String]:
 var colors: Array[int]:
 	get:
 		var result: Array[int] = []
-		result.assign(_snapshot.colors if _snapshot else _card.colors)
+		if _snapshot:
+			result.assign(_snapshot.colors)
+		else:
+			result.assign(_card.get_effective_colors())
 		return result
 var location_index: int:
 	get:
-		return _snapshot.location_index if _snapshot else GameZone.location_index_of(_card.current_zone)
+		return _snapshot.location_index if _snapshot \
+			else GameZone.location_index_of(_card.current_zone)
+var combat_column: int:
+	get:
+		if _snapshot:
+			return _snapshot.combat_column
+		return _data.get_combat_column(_card) if _data else -1
+var combat_size: int:
+	get:
+		return _snapshot.combat_size if _snapshot else _card.get_combat_size()
+var was_combatant: bool:
+	get:
+		if _snapshot:
+			return _snapshot.was_combatant
+		return combat_column >= 0
 var player_controlled: bool:
 	get:
 		return _snapshot.player_controlled if _snapshot else _card.playerControlled
@@ -82,6 +101,7 @@ static func resolve_in_data(card: CardData, data: GameData, permitted_zones: Arr
 		return null
 	var view: SourceCardView = SourceCardView.new()
 	view._card = card
+	view._data = data
 	if not state["live"]:
 		view._snapshot = state["snapshot"]
 	return view

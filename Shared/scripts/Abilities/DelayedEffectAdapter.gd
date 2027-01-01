@@ -31,10 +31,17 @@ static func from_event(event: Effect.GameEventScript, game: MatchRuntime) -> Lin
 	var timing: String = event.parameters.get("Timing", parameters.get("Timing", "Trigger"))
 	var recipient: String = event.parameters.get("Recipient", parameters.get("Recipient", "Controller"))
 	var lifetime: String = event.parameters.get("Lifetime", "")
+	var resolution_condition: String = event.parameters.get("ResolutionCondition", "")
+	var cancel_trigger: String = event.parameters.get("CancelTrigger", "")
 	if timing not in ["Trigger", "EndOfTurn", "BeginningOfTurn", "NextTurn"] \
 			or recipient not in ["Controller", "OpponentAtLocation", "Player", "LieutenantAtLocation"] \
-			or lifetime not in ["", "Once", "OnceThisTurn", "EndOfTurn"]:
+			or lifetime not in ["", "Once", "OnceThisTurn", "EndOfTurn"] \
+			or cancel_trigger not in ["", "EndOfTurn"] \
+			or (cancel_trigger == "EndOfTurn" and name == "EndOfTurn"):
 		return _invalid("unsupported timing, recipient or lifetime")
+	if not resolution_condition.is_empty() \
+			and (name != "CombatCompleted" or resolution_condition != "ControllerWonCombat"):
+		return _invalid("unsupported delayed resolution condition")
 	if recipient == "LieutenantAtLocation" and (index < 0 or index >= game.data.lieutenant_datas.size()):
 		return _invalid("recipient requires a Lieutenant at this location")
 	var controller: int = event.eventOwner
@@ -50,12 +57,15 @@ static func from_event(event: Effect.GameEventScript, game: MatchRuntime) -> Lin
 	ability.source_zones = event.parameters.get(CardAbility.SOURCE_ZONES,
 		Effect.default_source_zones()).duplicate()
 	ability.controller = controller
+	if resolution_condition == "ControllerWonCombat":
+		ability.resolution_filters = {"Winner": 1 if controller == Effect.GameEventScript.Owner.PLAYER else -1}
 	ability.controller_role = str(event.parameters.get("eventOwnerRole", "")) \
 		if controller == Effect.GameEventScript.Owner.OPPONENT else ""
 	ability.description = text
 	ability.cleanup_at_end_of_turn = lifetime != "Once"
 	ability.one_shot = lifetime != "EndOfTurn"
 	ability.remove_on_capture = remove_on_capture
+	ability.cancel_trigger_event = StringName(cancel_trigger)
 	ability.require_display_at_resolution = not text.is_empty() \
 		and (name == "EndOfTurn" or remove_on_capture)
 	if lifetime.is_empty() and not text.is_empty() and ability.game_event_trigger == TriggeredAbility.GameEventType.CARD_DIED:
@@ -77,7 +87,7 @@ static func from_event(event: Effect.GameEventScript, game: MatchRuntime) -> Lin
 			ability.scope_filters = {"LocationIndex": index}
 		if wins_combat:
 			ability.trigger_filters = {"Winner": 1 if controller == Effect.GameEventScript.Owner.PLAYER else -1}
-			ability.expire_after_scope_event = true
+			ability.expire_after_scope_event = lifetime == "Once"
 		ability.remove_display_on_trigger = true
 		ability.cancel_on_presentation_failure = true
 	elif name == "EndOfTurn" and not text.is_empty():

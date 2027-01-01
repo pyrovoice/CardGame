@@ -25,9 +25,8 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 			return []
 		if not require_owner():
 			return []
-		game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER),
+		applied_amount = game_context.apply_location_damage(location_index, damage, event.parameters.get("PlayerDamage", event.eventOwner == Owner.PLAYER),
 			event.source, event.parameters.get("Cause", "Effect") == "Combat")
-		applied_amount = maxi(damage, 0)
 		applied_data = {"amount": applied_amount, "location_index": location_index}
 		return []
 	var event_targets: Array = event.parameters.get("Targets", [])
@@ -57,5 +56,5 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 		}
 		if event.eventOwner != Owner.UNASSIGNED:
 			details["controller_is_player"] = event.eventOwner == Owner.PLAYER
-		await game_context.emit_game_event(TriggeredAbility.GameEventType.DAMAGE_DEALT, target, details)
+		await emit_game_event(game_context, TriggeredAbility.GameEventType.DAMAGE_DEALT, target, details)
 	return [target]

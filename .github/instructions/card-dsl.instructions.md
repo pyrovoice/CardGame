@@ -33,14 +33,34 @@ applyTo: "Cards/**/*.txt"
 - Executable examples and regression tests: `Test/ControllerTestManager.gd` and other focused tests in `Test/`.
 
 Engine-only configuration is not automatically supported card syntax. For delayed effects, trace the DSL through the adapter to the wrapper and nested effect, including when values are bound and when targets are revalidated.
+`T:Mode$ Phase | Phase$ BeginningOfTurn | Execute$ ForestColor` uses the normal
+beginning-of-turn event (not `Mode$ TurnStarted`).
+`SVar:ForestColor$ AddColor | Defined$ Self | Colors$ Blue,Red,White | Choice$ Random`
+permanently adds one randomly selected currently absent color to the source.
+`Colors$` requires a nonempty comma-separated list of `Blue`, `Black`, `Green`,
+`White`, or `Red`; invalid or empty entries reject the whole card. Duplicate
+entries do not weight the choice. Only `Defined$ Self`, `Choice$ Random`, and
+`Duration$ Permanent` (the default) are supported; other selectors, choice
+controls, and durations are rejected. Effective colors, including in-play
+`AllColors`, are excluded when the event applies, after replacements; an empty
+eligible set does nothing. The source must still be live in its permitted source
+zones when resolving, including after replacements; last-known information alone
+cannot receive a color. Gained base colors survive turns and all zone changes.
 Prefer `K:Elusive`; a standalone `Elusive` line in `CardText` is also recognized for legacy cards. Other mentions of the word do not grant the keyword.
 `CreateDelayedEffect` accepts `RemoveOnCapture$ True` or `False` (default `False`) to expire the effect when its bound location is captured.
+`CancelTrigger$ EndOfTurn` adds a separately queued end-of-turn trigger that removes
+that particular lingering effect if it is still present. Its primary trigger must
+not be `EndOfTurn`. Use `Lifetime$ Once` to avoid separate silent turn cleanup.
 Its `TriggerValid$` controller criteria (`YouCtrl`, `OppCtrl`) use the lingering effect's registered controller, not the source card's owner or later controller. Death candidates use their battlefield exit snapshot.
 
 `Mode$ AttackerDeclaration` fires for fighters at the declared location on the
 first combat-button click, after the formation is committed. `StartAttack` remains a
 legacy alias. `WouldFight` and `Strikes` fire in the second-click combat step;
 `Phase$ EndOfCombat` fires during post-combat, before the capture step.
+For a delayed effect that resolves after the next combat regardless of outcome,
+use `TriggerEvent$ CombatCompleted | TriggerLocation$ Source | Lifetime$ Once`;
+add `ResolutionCondition$ ControllerWonCombat` to apply its effect only on a win.
+`ControllerWinsCombat | Lifetime$ OnceThisTurn` instead waits for a win that turn.
 `MoveCard` accepts `Camp` and `Combat` as location-relative noncombatant and
 combatant selectors. At the same location these change participation, not the
 card's physical zone, and do not emit zone-change events. Joining combat through
@@ -63,6 +83,47 @@ revalidate the selected cards at resolution.
 `SourceValidTargets` and `ValidTgts` declare separate source and recipient roles.
 Both use the same selection mechanism; the source is chosen first so recipient
 counts can depend on `Card.SourceTarget.Power`.
+
+`ReduceCost` accepts `Defined$ LastDrafted` or `Affected$ Card.Remembered`.
+Its `Duration$` is `Permanent` by default, or `EndOfTurn` or `UntilPlayed`.
+Until-played reductions follow each affected card across zones and turns and
+are removed only when that card is successfully played. Reductions stack.
+`IncreaseCost` also supports `Origin$` with `ValidCard$` and `Choice$`; its
+until-played adjustments stack with reductions and are consumed after payment.
+`Hand.OpponentAtLocation` selects the opposing hand at the source's location,
+relative to the captured controller of a triggered ability.
+`Affected$ StrongestOpponent | ValidCards$ Creature.OppCtrl | Location$ Source`
+selects a highest-power opponent at resolution, not a preselected target.
+`SpreadDamage` requires `Location$ Source`; `ValidCards$` selects which
+creatures it can hit and defaults to `Creature.OppCtrl` for legacy cards.
+Explicit filters may select creatures controlled by either side. Controller
+filters use the ability controller captured when the ability triggered. Any
+unassigned damage goes to that opposing location's life.
+`MoveCard | Strongest$ True | Location$ Source` selects a random highest-power
+opponent matching `ValidCards$` at the source's location. Use
+`Destination$ Hand.TargetController` to move it to its controller's hand.
+
+Unless a card specifies otherwise, sacrifices are creatures controlled by the
+paying player and can come from any location.
+An explicit controller filter such as `Card.OppCtrl` overrides that default.
+`Count N` requires exactly N sacrifices; `MinCount N` allows N or more.
+Static sacrifice-cost restrictions are checked before payment begins. Once payment
+starts, replacements may prevent part of it; pay as much as possible and treat
+the cost as paid. Paid-card characteristics are captured before replacements.
+`Power:2*Paid.Sacrifices` and `Toughness:2*Paid.Sacrifices` apply permanent
+entry modifiers based on the number paid. X-based stats likewise gain permanent
+entry modifiers from the paid X. Cards display their current stats in every zone,
+including zero before those modifiers are gained.
+An effect with `ForEach$ Paid.Sacrifices.Colors.Red` resolves once per paid
+sacrifice with that effective color, re-evaluating affected cards each time.
+The same selector supports Green, Blue, White and Black, and the Replacements
+and Recycled payment collections. Each repetition makes its own resolution-time
+choices; those choices may select the same card in different repetitions.
+Targeted repetitions choose targets independently when their effect is queued,
+and different repetitions may target the same card. A spell or activated ability
+cannot choose repeated targets based on its own payment: use a separate triggered
+or `WhenYouDo` effect after the relevant action has completed. Do not preview
+unresolved payment or effect outcomes to select targets.
 
 Sacrifice costs use one normalized `Sacrifice` instruction with `target`,
 `count`, `location`, and `controller` parameters. `Sac<Self>` sacrifices the source;

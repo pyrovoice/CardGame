@@ -26,7 +26,16 @@ class Compiled:
 			return []
 		var result: Array[CardData] = []
 		for branch: Array in _branches:
+			var default_controller: Variant = evaluation.get("default_controller_is_player")
+			var explicit_controller: bool = false
+			for condition: Dictionary in branch:
+				for term: Dictionary in condition["terms"]:
+					if term["kind"] in ["YouCtrl", "You Control", "OppCtrl", "Opponent Control"]:
+						explicit_controller = true
 			for card: CardData in pool:
+				if default_controller != null and not explicit_controller \
+						and CardFilter._controller(card, candidate_view) != default_controller:
+					continue
 				var matches_branch: bool = true
 				for condition: Dictionary in branch:
 					if not CardFilter._matches_condition(card, condition, source, candidate_view, evaluation):
@@ -85,10 +94,11 @@ static func _compile_condition(text: String) -> Dictionary:
 	if criterion.begins_with("Card."):
 		var property: String = criterion.trim_prefix("Card.").get_slice(".", 0)
 		if not property in ["Any", "Self", "Other", "YouCtrl", "OppCtrl", "You Control",
-				"Opponent Control", "NonToken", "HasReplace", "Instant", "Sorcery"] \
+				"Opponent Control", "NonToken", "HasReplace", "Frozen", "Instant", "Sorcery"] \
 				and not CardData.isValidCardTypeString(property) \
 				and not NUMERIC_CRITERIA.has(property) and not property.begins_with("Name<") \
-				and not property.begins_with("Power>") and not property.begins_with("Toughness>"):
+				and not property.begins_with("Power>") and not property.begins_with("Toughness>") \
+				and property != "Multicolor":
 			return {}
 	criterion = criterion.trim_prefix("Card.")
 	var terms: Array[Dictionary] = []
@@ -161,6 +171,12 @@ static func _matches_term(card: CardData, term: Dictionary, source: CardData,
 			return token if kind == "Token" else not token
 		"HasReplace":
 			return _has_replace(card, view)
+		"Frozen":
+			return "Frozen" in view.keywords if view and view.is_for(card) \
+				else card.has_keyword("Frozen")
+		"Multicolor":
+			return view.colors.size() > 1 if view and view.is_for(card) \
+				else card.get_effective_colors().size() > 1
 		"Name":
 			return _name(card, view).nocasecmp_to(term["value"]) == 0
 		"Number":
@@ -203,4 +219,4 @@ static func _has_replace(card: CardData, view: SourceCardView) -> bool:
 static func _value(card: CardData, property: String, view: SourceCardView) -> int:
 	if view and view.is_for(card):
 		return int(view.get(property))
-	return card.goldCost if property == "cost" else int(card.get(property))
+	return card.effective_gold_cost() if property == "cost" else int(card.get(property))

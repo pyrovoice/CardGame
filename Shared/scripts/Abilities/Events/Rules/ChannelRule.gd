@@ -9,6 +9,9 @@ func can_begin(game_context: MatchRuntime) -> bool:
 	if game_context.game_data.get_card_zone(card) != GameZone.e.HAND_PLAYER:
 		print("Cannot channel a card outside the player's hand")
 		return false
+	if card.has_keyword("Ephemeral"):
+		print("Cannot channel an Ephemeral card")
+		return false
 	if game_context.game_data.channeling_remaining.value <= 0:
 		print("Cannot channel a card with no uses remaining")
 		return false
@@ -27,6 +30,6 @@ func apply(game_context: MatchRuntime) -> Array[CardData]:
 	game_context.game_data.channeling_remaining.value -= 1
 	game_context.game_data.add_gold(1)
 	applied_data = {"origin_zone": GameZone.e.HAND_PLAYER, "target": card}
-	await game_context.emit_game_event(TriggeredAbility.GameEventType.CARD_CHANNELED, card)
+	await emit_game_event(game_context, TriggeredAbility.GameEventType.CARD_CHANNELED, card)
 	game_context.unregister_card_abilities(card)
 	return [card]

@@ -23,12 +23,13 @@ class ValueBinding:
 
 ## These fields comprise the persistent configuration, for *all* owned abilities.
 const STATE_FIELDS: Array[String] = [
-	"instructions", "timing_event", "scope_filters", "trigger_filters",
+	"instructions", "timing_event", "scope_filters", "trigger_filters", "resolution_filters",
 	"expire_after_scope_event", "not_before_turn", "delay_turns", "follow_up", "schedule_context",
 	"location_index", "recipient_location_index", "display_card", "require_display_at_resolution",
 	"remove_display_on_trigger", "remove_on_capture", "cancel_on_presentation_failure", "controller",
 	"controller_role", "source_controller", "source_controller_role", "source_zones",
 	"present_trigger", "one_shot", "cleanup_at_end_of_turn",
+	"cancel_trigger_event",
 	"game_event_trigger", "effect_type", "effect_parameters",
 	"trigger_conditions", "description", "exhausted", "refreshes_on_turn_start",
 	"exhausts_on_use", "is_one_time", "_used_up", "presentation_member",
@@ -42,6 +43,7 @@ var timing_event: StringName = &""
 ## Equality predicates on context paths. Scope limits both triggering and expiry.
 var scope_filters: Dictionary = {}
 var trigger_filters: Dictionary = {}
+var resolution_filters: Dictionary = {}
 var expire_after_scope_event: bool = false
 var not_before_turn: int = 0
 var delay_turns: int = 0
@@ -68,6 +70,10 @@ var source_zones: Array = []
 var present_trigger: bool = true
 var one_shot: bool = true
 var cleanup_at_end_of_turn: bool = false
+## An independent queued trigger removes this registration when it resolves.
+var cancel_trigger_event: StringName = &""
+## Set only on the transient queued cancellation, never on a persisted effect.
+var cancellation_target: LingeringEffect
 var presentation_group_id: int = 0
 var state_record: Dictionary = {}
 var controller_generation: int = -1
@@ -165,6 +171,8 @@ func refresh() -> void:
 	_sync_state()
 
 func is_player_facing() -> bool:
+	if cancellation_target:
+		return true
 	if not present_trigger:
 		return false
 	for instruction: Dictionary in instructions:
@@ -183,12 +191,40 @@ func is_attached_to(game: MatchRuntime) -> bool:
 		and controller_generation == game.lingering_controller.generation
 
 func can_resolve(game: MatchRuntime) -> bool:
+	if cancellation_target:
+		return is_attached_to(game) and cancellation_target in game.lingering_controller.effects \
+			and (not cancellation_target.display_card or cancellation_target.has_display(game))
 	return is_attached_to(game) and (not require_display_at_resolution or has_display(game)) \
 		and (not remove_on_capture or self in game.lingering_controller.effects)
 
 func on_timing_event(name: StringName, context: Dictionary) -> void:
+	if cancel_trigger_event == name and not cancel_trigger_event.is_empty():
+		_queue_cancellation(context)
 	if timing_event == name:
 		_queue_game_event(null, null, null, context)
+
+func _queue_cancellation(event_details: Dictionary) -> void:
+	var game: MatchRuntime = game_ref.get_ref() as MatchRuntime if game_ref else null
+	if not game or game.is_gameplay_cancelled() or not is_attached_to(game) \
+			or self not in game.lingering_controller.effects:
+		return
+	if display_card and not has_display(game):
+		game.lingering_controller.unregister(self)
+		return
+	var trigger: LingeringEffect = LingeringEffect.new(real_source)
+	trigger.cancellation_target = self
+	trigger.game_ref = weakref(game)
+	trigger.controller_generation = controller_generation
+	trigger.description = "At end of turn, remove this lingering effect."
+	var details: Dictionary = event_details.duplicate(true)
+	details["event_type"] = cancel_trigger_event
+	var context: Dictionary = {
+		"EventContext": details,
+		"TriggerPresentationTicket": PresentationTicket.new(),
+	}
+	if display_card:
+		context["PresentationOrigin"] = game.presentation.capture_combat_lingering_origin(display_card, location_index)
+	game.trigger_queue.add_resolvable(display_card if display_card else real_source, trigger, context)
 
 func _queue_game_event(event_card_data: CardData, from_zone: Variant,
 		to_zone: Variant, event_details: Dictionary) -> void:
@@ -246,6 +282,8 @@ func _queue_game_event(event_card_data: CardData, from_zone: Variant,
 		details["SourceControllerRole"] = "" if source_is_player else source_role
 	details["ScheduleContext"] = schedule_context.duplicate(true)
 	var context: Dictionary = {"EventContext": details, "TriggerPresentationTicket": ticket}
+	if game.event_resolution_context:
+		context["ResolutionContext"] = game.event_resolution_context.for_trigger()
 	context[CardAbility.SOURCE_ZONES] = source_zones.duplicate()
 	var recipient_index: int = int(event_details.get("LocationIndex", event_details.get("OriginLocationIndex", -1)))
 	if recipient_index < 0:
@@ -371,7 +409,7 @@ static func binding_value_matches(parameter: String, value: Variant) -> bool:
 	if parameter in ["Amount", "NumCard", "NumCards", "Num", "NumDamage", "PowerBonus", "ToughnessBonus"]:
 		return value is int
 	if parameter == "Duration":
-		return (value is String or value is StringName) and value in Effect.DURATIONS
+		return (value is String or value is StringName) and (value in Effect.DURATIONS or value == "UntilPlayed")
 	if parameter in ["TokenScript", "Types", "KW"]:
 		return value is String or value is StringName
 	return true
@@ -381,6 +419,18 @@ func resolve_queued(game: MatchRuntime, context: Dictionary) -> OperationResult:
 		return OperationResult.new(OperationResult.Status.CANCELLED)
 	if not can_resolve(game):
 		return OperationResult.new(OperationResult.Status.PREVENTED)
+	if cancellation_target:
+		game.lingering_controller.unregister(cancellation_target)
+		return OperationResult.new(OperationResult.Status.COMPLETED)
+	var event_context: Dictionary = context.get("EventContext", {})
+	for path: String in resolution_filters:
+		if context_value(event_context, path) == null:
+			push_error("LingeringEffect: missing resolution condition value " + path)
+			_finish_retained_resolution(game)
+			return OperationResult.new(OperationResult.Status.FAILED)
+	if not matches_filters(resolution_filters, event_context):
+		_finish_retained_resolution(game)
+		return OperationResult.new(OperationResult.Status.COMPLETED)
 	var resolution_condition: String = trigger_conditions.get(TriggerCondition.RESOLUTION_CONDITION, "")
 	if not resolution_condition.is_empty() and not game.abilities.evaluateCondition(
 			resolution_condition, real_source, game, null, source_zones):
@@ -430,7 +480,7 @@ func resolve_queued(game: MatchRuntime, context: Dictionary) -> OperationResult:
 		var execution_context: Dictionary = context.duplicate()
 		execution_context[CardAbility.SOURCE_ZONES] = source_zones.duplicate()
 		execution_context.erase("LingeringInstructions")
-		var resolution_context: ResolutionContext = ResolutionContext.from_parameters(parameters).snapshot()
+		var resolution_context: ResolutionContext = ResolutionContext.from_parameters(context).snapshot()
 		resolution_context.bind_interaction(game.interactions)
 		if _active_cancellation:
 			_active_cancellation.parent = resolution_context.cancellation

@@ -558,8 +558,8 @@ func resolve_encounter(zone: GameZone.e) -> void:
 	await _game.outcomes.flush_post_combat_captures()
 	_game.playerControlLock.removeLock(lock)
 
-func get_creatures_in_front(card: CardData) -> Array[CardData]:
-	return _resolver.get_creatures_in_front(card)
+func get_creatures_in_front(card: CardData, source_view: SourceCardView = null) -> Array[CardData]:
+	return _resolver.get_creatures_in_front(card, source_view)
 
 func exchange_positions(first: CardData, second: CardData) -> bool:
 	var first_zone: GameZone.e = _game.game_data.get_card_zone(first)

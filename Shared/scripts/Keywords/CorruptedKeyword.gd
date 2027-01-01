@@ -26,9 +26,10 @@ func on_apply(card: CardData, game: MatchRuntime) -> void:
 	print("☠️ [CORRUPTED] Applying to: ", card.cardName)
 
 	# 1. Grant +1/+1 per gold cost.
-	if card.goldCost > 0:
-		CardModifier.modify_card(card, "stats", {"power": card.goldCost, "toughness": card.goldCost}, "Permanent")
-		print("  ⚔️  +", card.goldCost, "/+", card.goldCost, " (cost ", card.goldCost, ")")
+	var cost: int = card.effective_gold_cost()
+	if cost > 0:
+		CardModifier.modify_card(card, "stats", {"power": cost, "toughness": cost}, "Permanent")
+		print("  ⚔️  +", cost, "/+", cost, " (cost ", cost, ")")
 
 	# 2. Switch control to the player
 	card.playerOwned       = !card.playerOwned

@@ -243,9 +243,9 @@ static func resolve_affected(parameters: Dictionary, source_card_data: CardData,
 		return ResolutionContext.from_parameters(parameters).remembered_cards
 	if parameters.get("Affected", "") == "Card.InFrontOfMe":
 		var source_view: SourceCardView = resolve_source_view(parameters, source_card_data, game_context)
-		if not source_view or not source_view.is_live:
+		if not source_view:
 			return []
-		return game_context.get_creatures_in_front(source_card_data)
+		return game_context.get_creatures_in_front(source_card_data, source_view)
 	return []
 
 func prepare_continuation(parameters: Dictionary, previous_result: Dictionary) -> Dictionary:
@@ -328,6 +328,10 @@ static func resolve_power_formula(value: String, source: CardData, game: MatchRu
 		var source_view: SourceCardView = resolve_source_view(parameters, source, game)
 		if source_view and source_view.is_live and parameters.has(XCost.CONTEXT_VALUE):
 			return source.power_for_x(int(parameters[XCost.CONTEXT_VALUE]))
+		var context: ResolutionContext = ResolutionContext.from_parameters(parameters)
+		if source_view and source_view.is_live and not GameZone.is_in_play(source_view.zone) \
+				and context.paid_card == source and context.paid_cost:
+			return source.power_for_x(context.paid_cost.x)
 		return source_view.power if source_view else null
 	return null
 
@@ -379,6 +383,10 @@ static func parse_destination(destination_str: String, is_player_controlled: boo
 	return GameZone.battlefield_zone_for(0, is_player_controlled)
 
 static func try_parse_destination(destination_str: String, is_player_controlled: bool) -> GameZone.e:
+	if destination_str == "Hand.OpponentAtLocation":
+		return GameZone.e.HAND_COMMANDER if is_player_controlled else GameZone.e.HAND_PLAYER
+	if destination_str == "Hand.TargetController":
+		return GameZone.e.HAND_PLAYER if is_player_controlled else GameZone.e.HAND_COMMANDER
 	# Handle explicit .Player / .Opponent / .Controller suffix
 	var explicit_player: bool = is_player_controlled
 	var zone_name: String = destination_str
@@ -434,6 +442,7 @@ func make_selection_request(pool: Array[CardData], parameters: Dictionary,
 			_event_creation_failed = true
 			return null
 		request.with_count(limits["max"]).with_min_count(limits["min"]).with_max_count(limits["max"])
+		request.with_display_counts(limits["min"], limits["display_max"])
 	return request
 
 func select_cards(request: SelectionRequest, choice: String, context: EffectExecutionContext) -> Array[CardData]:
@@ -501,7 +510,8 @@ static func _player_choice_limits(parameters: Dictionary, requested: int, pool_s
 		if report_errors:
 			push_error("Effect: inconsistent player choice bounds")
 		return {}
-	return {"min": minimum, "max": mini(maximum, pool_size)}
+	var display_max: int = upper_bound if mode == "atleast" and requested >= 0 else maximum
+	return {"min": minimum, "max": mini(maximum, pool_size), "display_max": display_max}
 
 ## Bind target counts when targets are selected, not when the effect resolves.
 ## Return both the frozen values and the same constraints used for card choices.
@@ -533,4 +543,5 @@ static func target_choice_constraints(parameters: Dictionary, source: CardData,
 	for key: String in ["ChoiceMode", "ChoiceMin", "ChoiceMax"]:
 		if values.has(key):
 			frozen[key] = values[key]
-	return {"parameters": frozen, "min": limits["min"], "max": limits["max"]}
+	return {"parameters": frozen, "min": limits["min"], "max": limits["max"],
+		"display_max": limits["display_max"]}

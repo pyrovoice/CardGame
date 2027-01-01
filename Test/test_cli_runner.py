@@ -19,6 +19,29 @@ class CliRunnerTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_resolve_godot_on_windows(self):
+        with tempfile.TemporaryDirectory() as home:
+            desktop = Path(home) / "Desktop"
+            desktop.mkdir()
+            executable = desktop / "Godot_v4.8-stable_win64.exe"
+            executable.touch()
+            with mock.patch.object(run_tests.sys, "platform", "win32"), \
+                    mock.patch.object(run_tests.Path, "home", return_value=Path(home)), \
+                    mock.patch.object(run_tests.shutil, "which", return_value=None):
+                self.assertEqual(run_tests.resolve_godot(run_tests.MACOS_GODOT), str(executable))
+                self.assertEqual(run_tests.resolve_godot("godot"), str(executable))
+                self.assertEqual(run_tests.resolve_godot("custom.exe"), "custom.exe")
+                (desktop / "Godot_other_win64.exe").touch()
+                with self.assertRaises(ValueError):
+                    run_tests.resolve_godot(run_tests.MACOS_GODOT)
+
+    def test_resolve_godot_preserves_non_windows_and_path(self):
+        with mock.patch.object(run_tests.sys, "platform", "darwin"):
+            self.assertEqual(run_tests.resolve_godot(run_tests.MACOS_GODOT), run_tests.MACOS_GODOT)
+        with mock.patch.object(run_tests.sys, "platform", "win32"), \
+                mock.patch.object(run_tests.shutil, "which", return_value="C:\\tools\\godot.exe"):
+            self.assertEqual(run_tests.resolve_godot("godot"), "C:\\tools\\godot.exe")
+
     def test_run_godot_parses_result(self):
         record = {"suite": "controller", "tests": ["test_example"]}
         output = "game output\n" + run_tests.PREFIX + json.dumps(record) + "\n"

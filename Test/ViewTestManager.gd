@@ -457,7 +457,7 @@ func test_trigger_presentation_animates_from_expiring_lingering() -> bool:
 	game.runtime.presentation = port
 	var source: CardData = game.runtime.createCardData(CardLoaderAL.parse_card_data(
 		"Name:Expiring lingering\nTypes:Spell\n" +
-		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ Gain gold. | Effect$ AddGold | Amount$ 1"),
+		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | Lifetime$ Once | LingeringText$ Gain gold. | Effect$ AddGold | Amount$ 1"),
 		GameZone.e.HAND_PLAYER, true)
 	var location: CombatLocationData = game.game_data.get_combat_location(0)
 	if not assert_test_true(await game.runtime.tryPlayCard(source, GameZone.e.COMBAT_PLAYER_1, null, false),
@@ -1254,7 +1254,7 @@ func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bo
 	port.trigger_policy = GameScenePresentation.TriggerPolicy.SHOW
 	var hand: CardData = game.runtime.createCardData(CardLoaderAL.parse_card_data(
 		"Name:Postcombat Hand fixture\nTypes:Spell\n" +
-		"E:$ CreateDelayedEffect | TriggerEvent$ ControllerWinsCombat | Location$ Source | LingeringText$ After an opponent combat win, steal three cards. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
+		"E:$ CreateDelayedEffect | TriggerEvent$ CombatCompleted | TriggerLocation$ Source | Location$ Source | Lifetime$ Once | ResolutionCondition$ ControllerWonCombat | LingeringText$ After an opponent combat win, steal three cards. | Effect$ MoveCard | Origin$ Graveyard.Opponent | Destination$ Graveyard.Controller | Choice$ Random | ValidCard$ Card | NumCard$ 3"),
 		GameZone.e.HAND_AGGRO, false)
 	var location: CombatLocationData = game.game_data.get_combat_location(0)
 	if not assert_test_true(await game.runtime.tryPlayCard(hand, GameZone.e.COMBAT_OPPONENT_1, null, false),
@@ -1284,19 +1284,18 @@ func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bo
 			return card.current_zone == GameZone.e.GRAVEYARD_OPPONENT)]))
 	var completed: Array[bool] = []
 	_run_post_combat_presentation(completed)
-	if outcome == -1:
-		var display: Card = await _wait_for_trigger_display()
-		if not assert_test_not_null(display, "Winning Hand must be presented in the real postcombat path"):
-			return false
-		if not assert_test_equal([display.cardData.cardName, display.cardData.text_box, completed.is_empty(),
-				captures.is_empty(), location.reset_revision, game.game_data.fight_result(0)],
-				["Postcombat Hand fixture", hand_display.text_box, true, true, 0, -1],
-				"Trigger presentation must precede stealing and deferred capture after recording the opponent win"):
-			return false
-		if not assert_test_true(cards.all(func(card: CardData) -> bool:
-				return card.current_zone == GameZone.e.GRAVEYARD_PLAYER),
-				"Every stealable card must remain in the player's graveyard during presentation"):
-			return false
+	var display: Card = await _wait_for_trigger_display()
+	if not assert_test_not_null(display, "Hand must be presented after every combat outcome"):
+		return false
+	if not assert_test_equal([display.cardData.cardName, display.cardData.text_box, completed.is_empty(),
+			captures.is_empty(), location.reset_revision, game.game_data.fight_result(0)],
+			["Postcombat Hand fixture", hand_display.text_box, true, true, 0, outcome],
+			"Combat completion must be presented before the conditional effect resolves"):
+		return false
+	if not assert_test_true(cards.all(func(card: CardData) -> bool:
+			return card.current_zone == GameZone.e.GRAVEYARD_PLAYER),
+			"Every stealable card must remain in the player's graveyard during presentation"):
+		return false
 	for attempt: int in range(400):
 		if not completed.is_empty():
 			break
@@ -1322,10 +1321,10 @@ func _verify_hand_trigger_presentation(outcome: int, cancel: bool = false) -> bo
 func test_trigger_presentation_hand_win_precedes_steal_and_capture() -> bool:
 	return await _verify_hand_trigger_presentation(-1)
 
-func test_trigger_presentation_hand_loss_does_not_prompt() -> bool:
+func test_trigger_presentation_hand_loss_resolves_without_stealing() -> bool:
 	return await _verify_hand_trigger_presentation(1)
 
-func test_trigger_presentation_hand_tie_does_not_prompt() -> bool:
+func test_trigger_presentation_hand_tie_resolves_without_stealing() -> bool:
 	return await _verify_hand_trigger_presentation(0)
 
 func _verify_conditional_continuation_presentation(queued: bool) -> bool:
@@ -1771,10 +1770,10 @@ func test_generic_x_cost_prompt_controls_and_cancellation() -> bool:
 			break
 		await test_runner.get_tree().process_frame
 	if not assert_test_equal([
-			cast_results, card.x_value, card.current_zone, game.game_data.player_gold.getValue(),
+			cast_results, card.current_zone, game.game_data.player_gold.getValue(),
 			view.x_adjust_buttons.any(func(button: Button) -> bool: return button.visible),
 			game.interactions.is_busy(),
-		], [[true], 5, GameZone.e.BATTLEFIELD_PLAYER_1, 0, false, false],
+		], [[true], GameZone.e.BATTLEFIELD_PLAYER_1, 0, false, false],
 			"Confirming the displayed X must pay 1+X and release the prompt controls"):
 		return false
 	return true
@@ -1815,12 +1814,12 @@ func test_ritualist_minimum_x_prompt_and_selection() -> bool:
 		if not results.is_empty():
 			break
 		await test_runner.get_tree().process_frame
-	if not assert_test_equal([results, card.x_value, card.power, card.toughness, card.current_zone,
+	if not assert_test_equal([results, card.power, card.toughness, card.current_zone,
 			game.game_data.player_gold.value, game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size(),
 			game.game_data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size(),
 			view.x_adjust_buttons.any(func(button: Button) -> bool: return button.visible),
 			game.interactions.is_busy()],
-			[[true], 1, 2, 2, GameZone.e.BATTLEFIELD_PLAYER_2, 2, 0, 5, false, false],
+			[[true], 2, 2, GameZone.e.BATTLEFIELD_PLAYER_2, 2, 0, 5, false, false],
 			"Confirming the minimum casts the real card, pays both costs, and closes the prompt"):
 		return false
 	for _index: int in range(10):
@@ -1846,11 +1845,11 @@ func test_ritualist_minimum_x_prompt_and_selection() -> bool:
 		if not second_results.is_empty():
 			break
 		await test_runner.get_tree().process_frame
-	return assert_test_equal([second_results, second.x_value, second.power, second.toughness,
+	return assert_test_equal([second_results, second.power, second.toughness,
 			second.current_zone, game.game_data.player_gold.value,
 			game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size(),
 			game.game_data.get_cards_in_zone(GameZone.e.EXILE_PLAYER).size(), game.interactions.is_busy()],
-			[[true], 2, 4, 4, GameZone.e.BATTLEFIELD_PLAYER_3, 0, 0, 15, false],
+			[[true], 4, 4, GameZone.e.BATTLEFIELD_PLAYER_3, 0, 0, 15, false],
 			"Selecting X=2 in the prompt pays its full gold and Recycle costs")
 
 # === VIEW TESTS (Animation and visual feedback tests) ===
@@ -2418,6 +2417,7 @@ func test_graveyard_selection_offers_ordinary_and_tracked_exile_cards() -> bool:
 		game.cancelSelection()
 		return false
 	(shown[tracked] as Card2D).card_clicked.emit(shown[tracked])
+	game.selection_manager.validate_selection()
 	for _frame: int in range(3):
 		if not results.is_empty():
 			break
@@ -2941,13 +2941,11 @@ func test_hand_group_card_data_compares_ability_state() -> bool:
 func test_hand_group_card_data_compares_effective_state() -> bool:
 	var first := CardData.new()
 	var second := CardData.new()
-	first.power_is_x = true
-	second.power_is_x = true
-	first.x_value = 1
-	second.x_value = 2
+	first.power = 1
+	second.power = 2
 	if not assert_test_false(first.is_equal(second), "Different effective power must prevent grouping"):
 		return false
-	second.x_value = 1
+	second.power = 1
 	second.countdown = 1
 	return assert_test_false(first.is_equal(second), "Different countdown state must prevent grouping")
 
@@ -6621,6 +6619,12 @@ func test_prompt_coordinator_uses_independent_explicit_requests() -> bool:
 	var other_result: Variant = await game.prompts.select_cards(other_request)
 	if not assert_test_equal(other_result, [other], "A second prompt must use its own explicit request"):
 		return false
+	var invalid: SelectionRequest = SelectionRequest.new().with_pool([first]).with_preselected([first]) \
+		.with_selection_validator(func(_cards: Array) -> bool: return false)
+	if not assert_test_null(await game.prompts.select_cards(invalid), "Direct prompts must reject invalid preselected cards"):
+		return false
+	if not assert_test_null(await game.start_card_selection(invalid), "Runtime selections must reject invalid preselected cards"):
+		return false
 	if not assert_test_false(game.interactions.is_busy(), "Direct prompt entry must release the shared session"):
 		return false
 	return assert_test_equal(game.game_view._btn_stack.size(), 1, "Preselected prompt must not acquire persistent controls")
@@ -6716,6 +6720,7 @@ func test_managed_selection_restores_source_and_releases_commands() -> bool:
 	if not assert_test_false(game.can_player_issue_commands(), "Selection owns input until cleanup completes"):
 		return false
 	game.selection_manager.handle_card_click(game.game_view.get_card_view(target))
+	game.selection_manager.validate_selection()
 	if not assert_test_equal(results, [[target]], "Selection should return its chosen cards"):
 		return false
 	if not assert_test_false(game.interactions.is_busy(), "A standalone selection must release its session"):
@@ -6801,6 +6806,7 @@ func test_managed_cast_failed_payment_restores_hand() -> bool:
 		game.cancelSelection()
 		return false
 	game.selection_manager.handle_card_click(game.game_view.get_card_view(target))
+	game.selection_manager.validate_selection()
 	for _frame: int in range(120):
 		if not results.is_empty():
 			break
@@ -7224,14 +7230,121 @@ func test_merchant_skips_unpayable_optional_recycle() -> bool:
 		return false
 	return assert_test_equal(game.game_data.get_cards_in_zone(GameZone.e.GRAVEYARD_PLAYER).size(), 2, "Unpayable Recycle must not consume any cards")
 
-func test_managed_selection_immediate_confirmation_releases_session() -> bool:
-	var request: SelectionRequest = SelectionRequest.new().with_count(0)
-	var result: Variant = await game.start_card_selection(request)
-	if not assert_test_equal(result, [], "Immediate completion must not lose the selection result"):
+func test_managed_selection_requires_explicit_confirmation_and_releases_session() -> bool:
+	var card: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var request: SelectionRequest = SelectionRequest.new().with_pool([card]).optional()
+	var results: Array = []
+	_run_managed_selection(results, request)
+	if not await waitForSelectionStart(30):
+		return assert_test_true(false, "An optional selection with a candidate must present Validate and Cancel controls")
+	if not assert_test_true(game.game_view.main_action_button.visible
+			and not game.game_view.main_action_button.disabled
+			and game.game_view.secondary_action_button.visible
+			and game.game_view.secondary_action_button.text == "Cancel"
+			and results.is_empty(),
+			"A complete empty choice must stay open with both Validate and Cancel available"):
+		game.cancelSelection()
+		return false
+	game.game_view.main_action_button.pressed.emit()
+	for _frame: int in range(30):
+		if not results.is_empty():
+			break
+		await test_runner.get_tree().process_frame
+	if not assert_test_equal(results, [[]], "Explicit Validate must publish the empty selection"):
 		return false
 	if not assert_test_false(game.selection_manager.is_selecting(), "Immediate completion must clean up selection UI"):
 		return false
 	return assert_test_true(game.can_player_issue_commands(), "Immediate completion releases its session")
+
+func test_selection_prompt_displays_configured_count_bounds() -> bool:
+	var pool: Array[CardData] = []
+	for index: int in range(4):
+		pool.append(createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP))
+	var effect: Effect = EffectFactory.create_effect(EffectType.Type.ADD_TYPE)
+	var cases: Array[Dictionary] = [
+		{"parameters": {"Choice": "Player", "NumCard": 2}, "count": "2"},
+		{"parameters": {"Choice": "Player", "NumCard": 3, "ChoiceMin": 1, "ChoiceMode": "UpTo"},
+			"count": "1 to 3"},
+		{"parameters": {"Choice": "Player", "NumCard": 5, "ChoiceMode": "UpTo"},
+			"count": "up to 5"},
+		{"parameters": {"Choice": "Player", "NumCard": 3, "ChoiceMode": "AtLeast"},
+			"count": "3+"},
+	]
+	for spec: Dictionary in cases:
+		var request: SelectionRequest = effect.make_selection_request(pool, spec["parameters"])
+		var results: Array = []
+		_run_managed_selection(results, request)
+		if not await waitForSelectionStart(30):
+			return assert_test_true(false, "Count-bounded selection must open")
+		var expected: String = "Choose %s Card (0/%s)" % [spec["count"], spec["count"]]
+		if not assert_test_equal(game.game_view.main_action_button.text, expected,
+				"Selection prompt must show the configured count rather than the available pool size"):
+			game.cancelSelection()
+			return false
+		game.selection_manager.handle_card_click(game.game_view.get_card_view(pool[0]))
+		expected = "Choose %s Card (1/%s)" % [spec["count"], spec["count"]]
+		if not assert_test_equal(game.game_view.main_action_button.text, expected,
+				"Selection progress must retain the configured count"):
+			game.cancelSelection()
+			return false
+		game.cancelSelection()
+		for _frame: int in range(30):
+			if not results.is_empty():
+				break
+			await test_runner.get_tree().process_frame
+		if not assert_test_equal(results, [null], "Cancelling each selection must release its session"):
+			return false
+	var requirement := TargetRequirement.new("target", "Creature",
+		{"NumCard": 1, "ChoiceMode": "AtLeast", "ChoiceMax": 5})
+	var target_request: SelectionRequest = requirement.make_request(pool[0], game.runtime)
+	var target_selection := PlayerSelection.new(target_request, target_request.pool, "target")
+	return assert_test_equal(target_selection.get_requirement_description(), "Target 1 to 5 Creature",
+		"Target selections must preserve an explicit maximum even when the pool is smaller")
+
+func test_selection_validator_disables_invalid_composite_choice_until_explicit_decision() -> bool:
+	var first: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var second: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_1_PLAYER_CAMP)
+	var third: CardData = createCardFromName("Goblin", GameZone.e.LOCATION_2_PLAYER_CAMP)
+	var validator: Callable = func(cards: Array) -> bool:
+		return not (first in cards and second in cards)
+	var request: SelectionRequest = SelectionRequest.new().with_pool([first, second, third]) \
+		.with_count(2).with_selection_validator(validator).with_context("composite_sacrifice")
+	var results: Array = []
+	_run_managed_selection(results, request)
+	if not await waitForSelectionStart(30):
+		return assert_test_true(false, "Composite sacrifice choice must start interactively")
+	if not assert_test_true(game.game_view.main_action_button.disabled
+			and game.game_view.secondary_action_button.visible
+			and game.game_view.secondary_action_button.text == "Cancel",
+			"Validate begins disabled while preserving the Cancel action"):
+		game.cancelSelection()
+		return false
+	game.selection_manager.handle_card_click(game.game_view.get_card_view(first))
+	game.selection_manager.handle_card_click(game.game_view.get_card_view(second))
+	if not assert_test_true(game.selection_manager.current_selection.selected_cards.size() == 2
+			and not request.accepts(game.selection_manager.current_selection.selected_cards)
+			and game.game_view.main_action_button.disabled
+			and results.is_empty(),
+			"A full but compositionally invalid sacrifice set must remain open and non-validatable"):
+		game.cancelSelection()
+		return false
+	game.selection_manager.handle_card_click(game.game_view.get_card_view(second))
+	game.selection_manager.handle_card_click(game.game_view.get_card_view(third))
+	if not assert_test_true(request.accepts(game.selection_manager.current_selection.selected_cards)
+			and not game.game_view.main_action_button.disabled
+			and results.is_empty(),
+			"A valid complete set must enable Validate without resolving automatically"):
+		game.cancelSelection()
+		return false
+	game.game_view.secondary_action_button.pressed.emit()
+	for _frame: int in range(30):
+		if not game.selection_manager.is_selecting():
+			break
+		await test_runner.get_tree().process_frame
+	return assert_test_true(results.size() == 1 and results[0] == null
+			and not game.selection_manager.is_selecting()
+			and game.can_player_issue_commands(),
+			"Cancel remains available after the selection becomes valid and releases input")
 
 func test_managed_selection_can_cancel_when_it_starts() -> bool:
 	var source: CardData = createCardFromName("Goblin", GameZone.e.HAND_PLAYER)
@@ -7254,6 +7367,11 @@ func test_managed_ability_selection_success_releases_parent() -> bool:
 	if not await waitForSelectionStart(30):
 		return false
 	game.selection_manager.handle_card_click(game.game_view.get_card_view(victim))
+	if not assert_test_true(not game.game_view.main_action_button.disabled and results.is_empty(),
+			"A valid sacrifice must wait for explicit confirmation"):
+		game.cancelSelection()
+		return false
+	game.game_view.main_action_button.pressed.emit()
 	var deadline: int = Time.get_ticks_msec() + 2000
 	while results.is_empty() and Time.get_ticks_msec() < deadline:
 		await test_runner.get_tree().process_frame
@@ -8073,11 +8191,14 @@ func test_extra_hand_hover_uses_hand_screen_position() -> bool:
 	var template: CardData = CardLoaderAL.parse_card_data(
 		"Name:Extra hand hover fixture\nTypes:Legendary Creature\nPower:1\nToughness:1")
 	var slot: ExtraDeckSlot = game.runtime.create_extra_deck_slot(template)
-	var data: CardData = slot.template
+	var template_data: CardData = slot.template
 	await game._toggleExtraDeckView()
 	await _wait_for_formation_preview()
-	var card: Card = game.game_view.get_card_view(data)
+	var card: Card = game.game_view.get_card_view(template_data)
 	if not assert_test_not_null(card, "The extra-deck slot must have a visible hand card"):
+		return false
+	if not assert_test_true(card.extra_deck_slot == slot,
+			"The displayed template card must be associated with its separate extra-deck slot"):
 		return false
 	if not assert_test_true(game.game_view.can_start_player_card_movement(card),
 			"A ready extra-hand card must be available for hover"):
@@ -8378,6 +8499,7 @@ func test_lieutenant_hidden_hand_mixed_selection_uses_card_data() -> bool:
 		return false
 	selected_view.card_clicked.emit(selected_view)
 	await game.get_tree().process_frame
+	game.selection_manager.validate_selection()
 	return assert_test_equal(results, [[hidden]], "Visualizer must select the actual hidden CardData")
 
 func test_lieutenant_ai_casts_from_count_only_hand() -> bool:
@@ -8822,6 +8944,31 @@ func test_compact_hand_stats_layout_updates_and_transitions() -> bool:
 	return assert_test_true(spell_view.is_small and spell_view.card_2d.small_text_background.visible
 			and not spell_view.card_2d.power_background.visible and not spell_view.stats_badge.visible,
 			"Compact noncreature spells must show small text without creature stats")
+
+func test_paid_x_stats_display_current_values_after_return_to_hand() -> bool:
+	var template: CardData = CardLoaderAL.parse_card_data(
+		"Name:Displayed X fixture\nManaCost:X\nTypes:Creature\nPower:2X\nToughness:3X")
+	if not assert_test_not_null(template, "The displayed X fixture must parse"):
+		return false
+	var data: CardData = game.createCardData(template, GameZone.e.HAND_PLAYER, true)
+	await _wait_for_formation_preview()
+	var card: Card = game.game_view.get_card_view(data)
+	if not assert_test_equal([card.card_2d.power_label.text, card.card_2d.toughness_label.text],
+			["0", "0"], "An unplayed X card displays its zero current stats"):
+		return false
+	game.runtime.data.player_gold.value = 5
+	var selections := MatchSelections.CardPlaySelections.new()
+	selections.x_value = 2
+	if not assert_test_true(await game.runtime.tryPlayCard(data, GameZone.e.LOCATION_1_PLAYER_CAMP, selections),
+			"The X card must be played before testing its retained stats"):
+		return false
+	await game.execute_move_card(data, GameZone.e.HAND_PLAYER)
+	await _wait_for_formation_preview()
+	card = game.game_view.get_card_view(data)
+	if not assert_test_not_null(card, "The returned card must have a hand view"):
+		return false
+	return assert_test_equal([card.card_2d.power_label.text, card.card_2d.toughness_label.text],
+		["4", "6"], "The returned card displays its retained paid-X modifiers")
 
 func test_card_text_minimum_font_setting_applies_to_full_views() -> bool:
 	var setting: String = Card2D.MINIMUM_TEXT_FONT_SIZE_SETTING

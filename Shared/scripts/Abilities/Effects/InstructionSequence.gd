@@ -32,6 +32,8 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 		parameters["eventOwnerRole"] = context.owner_role
 	parameters["ResolutionContext"] = context
 	parameters["PreviousResult"] = context.previous_result.to_dictionary()
+	if parameters.has("ForEach"):
+		return await _run_repeated(effect, parameters, source, game, context)
 	Effect._resolve_previous_values(parameters)
 	var unsupported_extra_deck_move: bool = cast_move_authorization == null and effect is MoveCardEffect \
 		and Effect.try_parse_destination(str(parameters.get("Origin", "")), true) == GameZone.e.EXTRA_DECK_PLAYER \
@@ -51,7 +53,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	var choice: String = str(parameters.get("Choice", "")).to_lower()
 	if not unsupported_extra_deck_move and not explicit_targets_invalid and not parameters.has("_SelectValidCardTargets") \
 			and not parameters.has("Targets") and not parameters.has(EXPLICIT_TARGET_FILTER) \
-			and not parameters.has("Target") and parameters.has("ValidCards") \
+			and not parameters.has("Target") and not parameters.has("Affected") and parameters.has("ValidCards") \
 			and (choice == "player" or (choice == "random" and parameters.has("NumCard"))):
 		parameters["Targets"] = TargetResolver.resolve_targets(parameters, source, game)
 		parameters["_SelectValidCardTargets"] = true
@@ -144,8 +146,6 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 			return OperationResult.new(OperationResult.Status.CANCELLED)
 		if not effect._event_creation_failed and not events.is_empty():
 			step.status = OperationResult.Status.COMPLETED
-			# Group only the visual flights. Each event still resolves separately,
-			# including replacements, zone notifications and outcome records.
 			var batch_graveyard_moves: bool = effect.get_script().resource_path == \
 				"res://Shared/scripts/Abilities/Effects/MoveCardEffect.gd" and events.size() > 1
 			for candidate: Effect.GameEventScript in events:
@@ -177,6 +177,8 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 				await game.presentation.finish_movement_batch()
 			if step.status == OperationResult.Status.CANCELLED:
 				return step
+		elif effect._event_creation_failed:
+			step.status = _merge_failure_status(step.status, OperationResult.Status.FAILED)
 		elif declined or effect._event_creation_declined:
 			step.status = OperationResult.Status.DECLINED
 		context.remembered_cards = step.affected_cards.duplicate()
@@ -225,6 +227,7 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 	if not continuation.is_empty():
 		var next_parameters: Dictionary = ResolutionContext.derive_instruction(parameters, continuation["parameters"])
 		if continuation["queued"]:
+			next_parameters["ResolutionContext"] = context.for_queued_continuation()
 			var combat_context: Dictionary = game.combat.ending_context()
 			if not combat_context.is_empty():
 				next_parameters["CombatEndingContext"] = combat_context
@@ -240,6 +243,94 @@ static func run(effect: Effect, parameters: Dictionary, source: CardData, game: 
 				if not next_result.success:
 					step.status = _merge_failure_status(step.status, next_result.status)
 	return step
+
+static func _run_repeated(effect: Effect, parameters: Dictionary, source: CardData,
+		game: MatchRuntime, context: ResolutionContext) -> OperationResult:
+	var iterations: Dictionary = _iteration_entries(parameters, context)
+	if not iterations["valid"]:
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var instruction: Dictionary = parameters.duplicate()
+	instruction.erase("ForEach")
+	instruction.erase("subAbility_effect_type")
+	instruction.erase("subAbility_parameters")
+	instruction.erase("subAbility_mode")
+	var bindings_value: Variant = instruction.get(MatchSelections.TARGET_BINDINGS)
+	if instruction.has(MatchSelections.TARGET_BINDINGS) and not bindings_value is MatchSelections.TargetBindings:
+		push_error("InstructionSequence: invalid target bindings")
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var target_bindings: MatchSelections.TargetBindings = bindings_value
+	instruction.erase(MatchSelections.TARGET_BINDINGS)
+	if instruction.get("_SelectValidCardTargets", false):
+		instruction.erase("_SelectValidCardTargets")
+		instruction.erase("Targets")
+	if target_bindings and target_bindings.target_groups.size() != iterations["entries"].size():
+		push_error("InstructionSequence: target group count does not match the instruction repetitions")
+		return OperationResult.new(OperationResult.Status.FAILED)
+	var step := OperationResult.new(OperationResult.Status.COMPLETED)
+	var previous_iteration: Dictionary = context.iteration_entry
+	var index: int = 0
+	for entry: Dictionary in iterations["entries"]:
+		context.iteration_entry = entry
+		var current: Dictionary = instruction.duplicate()
+		if target_bindings:
+			current.merge(target_bindings.parameters_for(index), true)
+		var result: OperationResult = await run(effect, current, source, game)
+		step.events.append_array(result.events)
+		step.affected_cards.append_array(result.affected_cards)
+		index += 1
+		if not result.success:
+			step.status = _merge_failure_status(step.status, result.status)
+		if context.is_cancelled() or result.status == OperationResult.Status.CANCELLED:
+			step.status = OperationResult.Status.CANCELLED
+			break
+	context.iteration_entry = previous_iteration
+	if step.status == OperationResult.Status.CANCELLED:
+		return step
+	context.remembered_cards = step.affected_cards.duplicate()
+	context.previous_result.affected_cards = step.affected_cards.duplicate()
+	var continuation: Dictionary = effect.prepare_continuation(parameters, context.previous_result.to_dictionary())
+	if not continuation.is_empty():
+		var next_parameters: Dictionary = ResolutionContext.derive_instruction(parameters, continuation["parameters"])
+		if continuation["queued"]:
+			next_parameters["ResolutionContext"] = context.for_queued_continuation()
+			var combat_context: Dictionary = game.combat.ending_context()
+			if not combat_context.is_empty():
+				next_parameters["CombatEndingContext"] = combat_context
+			game.trigger_queue.add_resolvable(source, {
+				"type": "InstructionContinuation", "effect_type": continuation["effect_type"]
+			}, next_parameters)
+		else:
+			var next_effect: Effect = EffectFactory.create_effect(continuation["effect_type"])
+			if next_effect:
+				var next_result: OperationResult = await run(next_effect, next_parameters, source, game)
+				step.events.append_array(next_result.events)
+				step.affected_cards.append_array(next_result.affected_cards)
+				if not next_result.success:
+					step.status = _merge_failure_status(step.status, next_result.status)
+	return step
+
+static func _iteration_entries(parameters: Dictionary, context: ResolutionContext) -> Dictionary:
+	if not parameters.has("ForEach"):
+		return {"valid": true, "entries": [{}]}
+	var path: PackedStringArray = str(parameters["ForEach"]).split(".")
+	var colors: Dictionary = {"Red": CardData.CardColor.RED, "Green": CardData.CardColor.GREEN,
+		"Blue": CardData.CardColor.BLUE, "White": CardData.CardColor.WHITE, "Black": CardData.CardColor.BLACK}
+	if path.size() != 4 or path[0] != "Paid" or path[2] != "Colors" \
+			or path[1] not in ["Sacrifices", "Replacements", "Recycled"] or not colors.has(path[3]):
+		push_error("InstructionSequence: unsupported ForEach '" + str(parameters["ForEach"]) + "'")
+		return {"valid": false, "entries": []}
+	var selected: Array[Dictionary] = []
+	if context.paid_cost:
+		var entries: Array[Dictionary]
+		match path[1]:
+			"Sacrifices": entries = context.paid_cost.sacrifices
+			"Replacements": entries = context.paid_cost.replacements
+			"Recycled": entries = context.paid_cost.recycled
+		for entry: Dictionary in entries:
+			var characteristics: LastKnownInformation = entry["characteristics"]
+			if colors[path[3]] in characteristics.colors:
+				selected.append(entry)
+	return {"valid": true, "entries": selected}
 
 static func _revalidate_explicit_targets(parameters: Dictionary, source: CardData, game: MatchRuntime) -> bool:
 	if parameters.has(EXPLICIT_TARGET_FILTER):

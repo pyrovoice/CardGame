@@ -1,0 +1,16 @@
+Name:Holy Mamorigami
+Color:Green White Blue Red
+Rarity:Legendary Mythic
+Types:Creature Legendary Mamorigami
+Power:0
+Toughness:1
+AC:$ SacrificePermanent | ValidCard$ Creature.YouCtrl+Multicolor | Count 1
+S:AB$ AllColors
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ CreateMamorigami
+SVar:CreateMamorigami$ CreateCard | Pool$ Mamorigami | ValidCard$ Mamorigami+Card.Cost.1 | NumCard$ 1 | Destination$ Battlefield | Location$ Source
+Refresh:Mode$ TurnStart
+
+CardTextSmall: 
+CardText: To play me, sacrifice a multicolored creature you control.
+When I enter, create a random 1-cost Mamorigami in play.
+Refresh on turn starts

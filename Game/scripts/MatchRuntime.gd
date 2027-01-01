@@ -14,6 +14,7 @@ signal timed_effect_event(name: StringName, context: Dictionary)
 signal card_drawn(card_data: CardData, event_context: Dictionary)
 signal card_changed_zones(card_data: CardData, from_zone: GameZone.e, to_zone: GameZone.e)
 var zone_event_revision: int = -1
+var event_resolution_context: ResolutionContext
 signal strike(card_data: CardData)
 signal card_channeled(card_data: CardData)
 signal end_of_combat(card_data: CardData, zone: GameZone.e)
@@ -80,6 +81,7 @@ const GameEventScript = preload("res://Shared/scripts/Abilities/Events/GameEvent
 func _init(presentation_port: MatchPresentation, initial_data: GameData = null) -> void:
 	presentation = presentation_port
 	data = initial_data if initial_data != null else GameData.new()
+	between_turns.connect(_refresh_turn_start_slots)
 	_player_resources_lost_signal = data.player_resources_lost
 	_player_resources_lost_signal.connect(_on_player_resources_lost)
 	outcomes = MatchOutcomeRules.new(self)
@@ -102,6 +104,11 @@ func _on_player_resources_lost(amount: int) -> void:
 				and _matches_refresh_event(slot, "LoseHeartOrArmor", "Player"):
 			slot.refresh_remaining = maxi(0, slot.refresh_remaining - amount)
 	presentation.refresh_highlights()
+
+func _refresh_turn_start_slots() -> void:
+	for slot: ExtraDeckSlot in data.get_extra_deck_slots():
+		if slot.template.refresh_event == "TurnStart":
+			slot.refresh_remaining = 0
 
 func _matches_refresh_event(slot: ExtraDeckSlot, event_type: String, event_player: String) -> bool:
 	if slot.template.refresh_event != event_type:
@@ -163,6 +170,9 @@ func _present_selection(session: InteractionCoordinator.Session, request: Select
 	if not session.is_open:
 		return null
 	if not request.preselected.is_empty():
+		if not request.accepts(request.preselected):
+			push_warning("Selection rejected invalid preselected cards")
+			return null
 		return request.preselected.duplicate()
 	# An empty-pool confirmation is still a genuine pay/decline choice.
 	if not request.pool.is_empty() or request.confirm_text.is_empty():
@@ -171,8 +181,9 @@ func _present_selection(session: InteractionCoordinator.Session, request: Select
 		if request.pool.size() < minimum:
 			return null
 		if maximum == 0 or request.pool.is_empty():
-			return []
-		if minimum == maximum and request.pool.size() == minimum:
+			return [] if request.accepts([]) else null
+		if minimum > 0 and minimum == maximum and request.pool.size() == minimum \
+				and request.accepts(request.pool):
 			return request.pool.duplicate()
 	return await _show_prompt(session, presentation.select_cards.bind(request))
 
@@ -278,7 +289,7 @@ func tryPayAndSelectsForCardPlay(card: CardData, selections: MatchSelections.Car
 func start_card_selection(request: SelectionRequest) -> Variant:
 	return await select_cards(request)
 
-func _getSpellTargetsIfRequired(card: CardData, preselected: Array[CardData] = []) -> MatchSelections.SpellTargetBindings:
+func _getSpellTargetsIfRequired(card: CardData, preselected: Array[CardData] = []) -> MatchSelections.TargetBindings:
 	return await casting.select_spell_targets(card, preselected)
 
 func resolve_effect(effect: Effect, parameters: Dictionary, source: CardData) -> OperationResult:
@@ -298,7 +309,12 @@ func emit_game_event(type: TriggeredAbility.GameEventType, card, context: Dictio
 	if is_gameplay_cancelled():
 		return
 	trigger_queue.begin_batch()
-	_dispatch_game_event(type, card, context)
+	var previous_context: ResolutionContext = event_resolution_context
+	event_resolution_context = context.get("ResolutionContext")
+	var event_details: Dictionary = context.duplicate()
+	event_details.erase("ResolutionContext")
+	_dispatch_game_event(type, card, event_details)
+	event_resolution_context = previous_context
 	await resolution.resolve_immediate(interactions.cancellation_scope())
 	trigger_queue.end_batch()
 	await resolve_queue()
@@ -312,8 +328,8 @@ func emit_timing_event(name: StringName, context: Dictionary = {}) -> void:
 	trigger_queue.end_batch()
 	await resolve_queue()
 
-func get_creatures_in_front(card: CardData) -> Array[CardData]:
-	return combat.get_creatures_in_front(card)
+func get_creatures_in_front(card: CardData, source_view: SourceCardView = null) -> Array[CardData]:
+	return combat.get_creatures_in_front(card, source_view)
 
 func exchange_card_positions_in_combat(first: CardData, second: CardData) -> bool:
 	return combat.exchange_positions(first, second)
@@ -338,18 +354,19 @@ func _check_battle_end() -> bool:
 		battle_finished.emit(result == MatchOutcomeRules.Result.VICTORY)
 	return true
 
-func apply_location_damage(index: int, damage: int, by_player: bool, source: CardData = null, combat_damage: bool = false) -> void:
+func apply_location_damage(index: int, damage: int, by_player: bool, source: CardData = null, combat_damage: bool = false) -> int:
 	if is_gameplay_cancelled():
-		return
+		return 0
 	var location: CombatLocationData = data.get_combat_location(index)
 	if not location:
-		return
-	outcomes.apply_location_damage(index, damage, by_player, combat_damage)
-	if damage > 0:
+		return 0
+	var applied_damage: int = outcomes.apply_location_damage(index, damage, by_player, combat_damage)
+	if applied_damage > 0:
 		if combat_damage:
-			presentation.combat_location_damage(index, damage, by_player, source)
+			presentation.combat_location_damage(index, applied_damage, by_player, source)
 		else:
-			presentation.location_damage(index, damage, by_player)
+			presentation.location_damage(index, applied_damage, by_player)
+	return applied_damage
 
 func create_extra_deck_slot(template: CardData, player_owned: bool = true) -> ExtraDeckSlot:
 	if not template:
@@ -470,7 +487,7 @@ func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardDa
 		destination_zone: GameZone.e, context: ResolutionContext,
 		spell_source_targets: Array[CardData] = [], spell_target_groups: Array = [],
 		spell_target_parameters: Array[Dictionary] = []) -> OperationResult:
-	var movement_source: CardData = cardData if context else null
+	var movement_source: CardData = cardData if context and not context.preserve_null_cast_source else null
 	# Handle spells differently - they cast their effects then go to graveyard
 	if cardData.hasType(CardData.CardType.SPELL):
 		var spell_source_zone: GameZone.e = game_data.get_card_zone(cardData)
@@ -482,7 +499,8 @@ func _execute_card_play_instance(cardData: CardData, spell_targets: Array[CardDa
 		if cast_location < 0:
 			cast_location = 0 if cardData.playerControlled else GameZone.location_index_of(_default_combat_zone_for_opponent_card(cardData))
 		cardData.last_battlefield_location = cast_location
-		await emit_game_event(TriggeredAbility.GameEventType.SPELL_CAST, cardData)
+		await emit_game_event(TriggeredAbility.GameEventType.SPELL_CAST, cardData,
+			{"ResolutionContext": context} if context and context.paid_card == cardData else {})
 		if is_gameplay_cancelled():
 			return OperationResult.new(OperationResult.Status.CANCELLED)
 		var cast: OperationResult = await _executeSpellWithTargets(
@@ -541,6 +559,8 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData],
 
 	# Execute each spell effect with targets
 	var target_index = 0
+	var bindings := MatchSelections.TargetBindings.new(OperationResult.Status.COMPLETED,
+		targets, source_targets, target_groups, target_parameters)
 	var context: ResolutionContext = resolution_context.snapshot() if resolution_context else ResolutionContext.new()
 	context.bind_interaction(interactions)
 	if context.event_owner == GameEventScript.Owner.UNASSIGNED:
@@ -561,41 +581,11 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData],
 		effect_parameters[CardAbility.SOURCE_ZONES] = source_zones.duplicate()
 		if cast_location >= 0 and not effect_parameters.has("SourceLocationIndex"):
 			effect_parameters["SourceLocationIndex"] = cast_location
-		var effect_targets = []
-		var power_source_target: CardData = null
-
 		print("🔍 [SPELL] Effect ", target_index + 1, ": ", EffectType.type_to_string(effect_type))
 		print("  requires_target: ", Effect.requires_target(effect_parameters))
 		print("  current target_index: ", target_index)
-
-		# Assign targets to effects that need them
-		if Effect.requires_target(effect_parameters):
-			if target_index < target_groups.size():
-				effect_targets = target_groups[target_index].duplicate()
-				effect_parameters[InstructionSequence.EXPLICIT_TARGET_FILTER] = str(
-					effect_parameters.get("ValidTargets", ""))
-				effect_parameters[InstructionSequence.EXPLICIT_TARGET_POOL] = "Spell"
-				effect_parameters["Targets"] = effect_targets.duplicate()
-				if target_index < target_parameters.size():
-					effect_parameters.merge(target_parameters[target_index], true)
-			elif target_index < targets.size() and targets[target_index] != null:
-				effect_targets = [targets[target_index]]
-				effect_parameters[InstructionSequence.EXPLICIT_TARGET_FILTER] = str(
-					effect_parameters.get("ValidTargets", ""))
-				effect_parameters[InstructionSequence.EXPLICIT_TARGET_POOL] = "Spell"
-			if not str(effect_parameters.get("SourceValidTargets", "")).is_empty():
-				effect_parameters[InstructionSequence.EXPLICIT_TARGET_CASTER_RELATIVE] = true
-				if target_index < source_targets.size():
-					power_source_target = source_targets[target_index]
-				effect_parameters["PowerSourceTarget"] = power_source_target
-				effect_parameters[InstructionSequence.EXPLICIT_POWER_SOURCE_FILTER] = str(
-					effect_parameters["SourceValidTargets"])
-			target_index += 1
-			print("  ✅ Assigned target: ", effect_targets[0].cardName if effect_targets.size() > 0 else "none")
-		else:
-			print("  ⚠️ No target assigned")
-
-		var result: OperationResult = await _executeSpellEffectWithTargets(cardData, effect_type, effect_parameters, effect_targets)
+		target_index = ActionTargets.bind_sequence(effect_parameters, target_index, bindings, true)
+		var result: OperationResult = await _executeSpellEffectWithTargets(cardData, effect_type, effect_parameters, [])
 		cast.events.append_array(result.events)
 		if result.status == OperationResult.Status.CANCELLED or context.is_cancelled():
 			cast.status = OperationResult.Status.CANCELLED
@@ -603,7 +593,6 @@ func _executeSpellWithTargets(cardData: CardData, targets: Array[CardData],
 
 	print("✨ Finished casting spell: ", cardData.cardName)
 	return cast
-
 
 func _executeSpellEffectWithTargets(cardData: CardData, effect_type: EffectType.Type, effect_parameters: Dictionary, targets: Array) -> OperationResult:
 	print("🔍 [SPELL EFFECT] Executing ", EffectType.type_to_string(effect_type))
@@ -761,6 +750,9 @@ func _dispatch_game_event(event_type: TriggeredAbility.GameEventType, card_data,
 		TriggeredAbility.GameEventType.END_OF_TURN_CLEANUP:
 			end_of_turn_cleanup.emit()
 			lingering_controller.cleanup_end_of_turn()
+			game_data.clear_card_cost_reductions("EndOfTurn")
+			for location: CombatLocationData in game_data.combatLocationDatas:
+				location.reset_location_shields()
 		TriggeredAbility.GameEventType.BEGINNING_OF_TURN:
 			beginning_of_turn.emit(card_data)
 		TriggeredAbility.GameEventType.STRIKE:

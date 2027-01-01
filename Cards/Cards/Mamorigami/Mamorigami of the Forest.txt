@@ -1,0 +1,15 @@
+Name:Mamorigami of the Forest
+Color:Green
+Rarity:Common
+ManaCost:1
+Types:Creature Mamorigami
+Power:0
+Toughness:1
+K:Duplicate 2
+T:Mode$ CardEnters | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ ForestDiscount
+SVar:ForestDiscount$ AddCastDiscount | ValidCards$ Creature+Card.Cost.1 | Amount$ 1
+T:Mode$ Phase | Phase$ BeginningOfTurn | Execute$ ForestColor
+SVar:ForestColor$ AddColor | Defined$ Self | Colors$ Blue,Red,White | Choice$ Random
+CardTextSmall: 
+CardText: When I enter, the next 1-cost creature you play costs 1 less to play this turn.
+At the beginning of turn, I randomly gain a color among blue, red and white that I do not currently have.

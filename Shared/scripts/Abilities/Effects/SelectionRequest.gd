@@ -28,6 +28,9 @@ var is_optional: bool = false        ## If true, 0 selections still counts as co
 # ── UI labels ─────────────────────────────────────────────────────────────────
 var confirm_text: String = ""        ## Custom label for the Confirm button (empty = auto-generated)
 var description: String = ""         ## Human-readable label shown in the selection description text
+var display_min_count: int = -1      ## -1 = use effective bounds
+var display_max_count: int = -1      ## -1 = no configured upper bound when display_min_count is set
+var display_count_options: Array[String] = []
 
 # ── Routing / injection ───────────────────────────────────────────────────────
 var result_key: String = "PlayerSelection"  ## Key injected into effect parameters on completion
@@ -39,6 +42,11 @@ var casting_card: CardData = null    ## Card being cast — drives casting anima
 var preselected: Array[CardData] = [] ## Pre-selected cards that bypass the UI entirely
 var result_parameters: Dictionary = {} ## Count values frozen when this request is prepared.
 var cancellation_target: InteractionCoordinator.CancellationScope ## Optional resolution-local cancellation propagation
+## Optional, side-effect-free predicate over the complete proposed selection,
+## for constraints that cannot be expressed as independent count and pool rules
+## (for example, costs with multiple sacrifice requirements). It may be called
+## after every selection change as well as when the final answer is revalidated.
+var selection_validator: Callable = Callable()
 
 # ── Builder methods ───────────────────────────────────────────────────────────
 
@@ -64,6 +72,15 @@ func with_confirm_text(t: String) -> SelectionRequest:
 func with_description(d: String) -> SelectionRequest:
 	description = d; return self
 
+func with_display_counts(minimum: int, maximum: int) -> SelectionRequest:
+	display_min_count = minimum
+	display_max_count = maximum
+	return self
+
+func with_display_count_options(options: Array[String]) -> SelectionRequest:
+	display_count_options = options.duplicate()
+	return self
+
 func with_result_key(k: String) -> SelectionRequest:
 	result_key = k; return self
 
@@ -79,6 +96,9 @@ func with_source_card(c: CardData) -> SelectionRequest:
 
 func with_preselected(p: Array[CardData]) -> SelectionRequest:
 	preselected = p; return self
+
+func with_selection_validator(validator: Callable) -> SelectionRequest:
+	selection_validator = validator; return self
 
 # ── Resolved constraints (used by PlayerSelection) ───────────────────────────
 
@@ -101,4 +121,8 @@ func accepts_cards(cards: Array) -> bool:
 	return true
 
 func accepts(cards: Array) -> bool:
-	return accepts_count(cards) and accepts_cards(cards)
+	if not accepts_count(cards) or not accepts_cards(cards):
+		return false
+	if selection_validator.is_valid() and not bool(selection_validator.call(cards)):
+		return false
+	return true
